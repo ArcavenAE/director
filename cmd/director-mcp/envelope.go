@@ -7,8 +7,12 @@ package main
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 )
+
+// wakeNow is the one value of the envelope's wake field.
+const wakeNow = "now"
 
 type Sender struct {
 	AgentID   string `json:"agent_id"`
@@ -48,9 +52,13 @@ type Envelope struct {
 	Performative   string    `json:"performative"`
 	Content        Content   `json:"content"`
 	ReplyBy        string    `json:"reply_by,omitempty"`
-	ExpiresAt      string    `json:"expires_at,omitempty"`
-	SentAt         string    `json:"sent_at"`
-	Trace          struct {
+	// Wake is the sender's optional raise: "now" makes the receiver classify the
+	// message act (classify.go). It never lowers a message, and "now" is the only
+	// value (aae-orc-admvc, party record 4ptdd-director-cue-2026-11-12, T2).
+	Wake      string `json:"wake,omitempty"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+	SentAt    string `json:"sent_at"`
+	Trace     struct {
 		OtelTraceparent any `json:"otel_traceparent"`
 	} `json:"trace"`
 }
@@ -74,6 +82,9 @@ func (e *Envelope) validate() error {
 	}
 	if !performatives[e.Performative] {
 		return errors.New("unknown performative: " + e.Performative)
+	}
+	if e.Wake != "" && e.Wake != wakeNow {
+		return errors.New("wake must be " + wakeNow + " when set, got " + strconv.Quote(e.Wake))
 	}
 	if e.Recipient.Address == "" {
 		return errors.New("recipient.address required")
