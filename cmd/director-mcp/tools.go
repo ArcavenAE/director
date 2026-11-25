@@ -64,7 +64,7 @@ func toolCatalog(gcfg *globalConfig, cueOn bool) []toolDef {
 					"refs":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "pointers: bd:, finding:, file:, url:, pr:"},
 					"in_reply_to":  str("optional message_id being answered"),
 					"reply_by":     str("optional RFC3339 deadline"),
-					"wake":         str("optional: the only value is now. It makes the receiving seat treat this message as one to act on at once, and it never lowers a message. Send it on a gate or a stop; a body that starts with GATE and carries no wake gets a wake_warning on the result."),
+					"wake":         str("optional: the only value is now. It makes the receiving seat treat this message as one to act on at once, and it never lowers a message. Send it on a gate or an order that must be read at once, so the raise rides on the envelope and not on the body text; a body that starts with GATE and carries no wake gets a wake_warning on the result."),
 					"ask":          str("optional: the intake id (I-<n>) of the operator ask this send answers. When the send is accepted, the shim writes the relay-log entry for it (ask, recipient, text, message id). An id that is not in asks.jsonl refuses the send. One recipient only; not for broadcast addresses."),
 					"kind":         str("optional, with ask: relay, ruling, build, research, question or answer. Defaults to relay when ask is set."),
 					"workspace":    str("optional recipient workspace. Omit and it is resolved from the recipient's live presence; a send to a recipient with no live presence is then refused, not silently misdelivered. Set it to address a known mailbox (no live presence) verbatim; the send is then refused unless a durable consumer filters that subject with that exact filter, or cold is true. Ignored for a global:// address, whose subject carries no workspace."),
@@ -359,7 +359,7 @@ func toolSend(ctx context.Context, bus *Bus, raw json.RawMessage) (any, error) {
 		"note":       "accepted is not delivered or read; the recipient reports those (R-08)",
 	}
 	if e.Wake == "" && gateBody(e.Content.Data) {
-		out["wake_warning"] = "this body starts with GATE and carries no wake field: the recipient may hold it as routine mail. Send gates and stops with wake: now"
+		out["wake_warning"] = "this body starts with GATE and carries no wake field: a receiver that classifies from the envelope and does not read the body text will not raise it. Send gates with wake: now, so the raise does not depend on the body"
 	}
 	// What the recipient's presence row says about its cue, so a send to a seat
 	// the cue will not wake is not silent (director#719).

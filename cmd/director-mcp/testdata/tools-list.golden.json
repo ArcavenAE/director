@@ -45,7 +45,7 @@
             "type": "string"
           },
           "wake": {
-            "description": "optional: the only value is now. It makes the receiving seat treat this message as one to act on at once, and it never lowers a message. Send it on a gate or a stop; a body that starts with GATE and carries no wake gets a wake_warning on the result.",
+            "description": "optional: the only value is now. It makes the receiving seat treat this message as one to act on at once, and it never lowers a message. Send it on a gate or an order that must be read at once, so the raise rides on the envelope and not on the body text; a body that starts with GATE and carries no wake gets a wake_warning on the result.",
             "type": "string"
           },
           "workspace": {
