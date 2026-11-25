@@ -78,6 +78,12 @@ func TestWakeValuesOtherThanNowAreRejected(t *testing.T) {
 			t.Errorf("the refusal of wake %q does not name the field: %v", v, err)
 		}
 	}
+	// An explicit empty wake reads as absent: it is accepted and puts no key on the wire.
+	if e, err := wakeSend(t, map[string]any{"to": "agent://t/a", "performative": "INFORM", "text": "x", "wake": ""}); err != nil {
+		t.Errorf("an explicit empty wake was refused: %v", err)
+	} else if b, _ := json.Marshal(e); strings.Contains(string(b), `"wake"`) {
+		t.Errorf("an explicit empty wake reached the wire: %s", b)
+	}
 	for _, v := range []string{"later", "NOW"} {
 		raw := `{"schema_version":1,"message_id":"01X","performative":"INFORM","recipient":{"address":"agent://t/a"},"content":{"type":"text","data":"x"},"wake":"` + v + `"}`
 		var e Envelope
@@ -137,6 +143,7 @@ func TestWakeNeverLowersAMessage(t *testing.T) {
 		{"CANCEL with a wake value that is not now stays act", "CANCEL", "stop", "never", "", classAct},
 		{"body GATE line with a wake value that is not now stays act", "INFORM", "GATE a/b#1 @abc draft", "later", "", classAct},
 		{"plain INFORM with a wake value that is not now stays routine", "INFORM", "status", "later", "", classRoutine},
+		{"plain INFORM with a future reply_by and no wake is routine", "INFORM", "status", "", future, classRoutine},
 		{"plain INFORM with a future reply_by and wake now is act", "INFORM", "status", "now", future, classAct},
 	}
 	for _, c := range cases {
@@ -203,7 +210,21 @@ func TestSendWarnsOnAGateBodyThatCarriesNoWake(t *testing.T) {
 	if out := send(base("status: working", "")); out["wake_warning"] != nil {
 		t.Errorf("a plain body warns: %v", out["wake_warning"])
 	}
-	if out := send(base("done; the GATE follows", "")); out["wake_warning"] != nil {
-		t.Errorf("a body that does not start with GATE warns: %v", out["wake_warning"])
+	// The warning follows the GATE branch of gateLine (look.go), on the first
+	// non-empty line: a leading space still warns; Pre-GATE, WORD and GATEWAY do not.
+	for body, want := range map[string]bool{
+		"  GATE x":               true,
+		"\n\nGATE x":             true,
+		"GATE":                   true,
+		"GATEWAY x":              false,
+		"Pre-GATE v2 x":          false,
+		"WORD x":                 false,
+		"done; the GATE follows": false,
+		"done.\nGATE x":          false,
+	} {
+		out := send(base(body, ""))
+		if got := out["wake_warning"] != nil; got != want {
+			t.Errorf("body %q: warns = %v, want %v", body, got, want)
+		}
 	}
 }
