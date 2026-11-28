@@ -19,11 +19,16 @@ does not refresh itself, and nothing reads it as a gate (ADR-007).
 
 Private names, as dash-writer and lane-ledger read them, from $DIRECTOR_STATE/dash-withhold.txt (whole words,
 any case): a value from marvel or the cluster list that holds one reads "withheld". A list that is absent,
-unreadable or wider than 0600 fails closed: no session rows, no reporting seat, and none of marvel's own error
-or unexpected output are drawn. Account labels and vitals text are still drawn then. The page is for the host it
-is written on: it can carry account keys and home paths, so do not publish it.
+unreadable or wider than 0600 fails closed: no session rows, no reporting seat, no account label or window, no
+reset, observed or sample time, no vitals detail or line, and none of marvel's own error or unexpected output
+are drawn. Percent used, time to reset and each threshold's name and state are still drawn.
 
-dash-writer, beside this script, supplies the cluster list, the table parser, the list reader and the clock.
+marvel's error text and an unexpected output line also go through dash-writer's free-text check: one that holds a
+URL, an "@" or a token-shaped string is withheld, and the GAP still names the read. A path alone is drawn. The
+page is for the host it is written on: it can carry account keys and home paths, so do not publish it.
+
+dash-writer, beside this script, supplies the cluster list, the table parser, the list reader, the free-text
+check and the clock.
 
 Environment: DIRECTOR_STATE (default $HOME/.director/state), DASH_MARVEL (default marvel), DASH_MARVEL_TIMEOUT
 (seconds for each marvel call, 1 to 60, default 20). DWS_NOW overrides the clock only with DWS_TEST_CLOCK=1.
@@ -89,9 +94,18 @@ class Mask:
     def __init__(self, dash):
         names, self.why = dash.load_withhold()
         self.hold = [re.compile(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(n), re.I) for n in names or []]
+        self.reason = dash.free_text_reason
 
     def __call__(self, text):
         return "withheld" if any(p.search(text) for p in self.hold) else text
+
+    def private(self, text):
+        """For a value the list filters and that is drawn only with a usable list."""
+        return self(text) if self.why is None else "withheld"
+
+    def free_text_refused(self, text):
+        """marvel's free text, by dash-writer's check; the private names are the caller's, through the mask."""
+        return self.reason(text, [], paths=False) is not None
 
 
 class Cluster:
@@ -104,13 +118,15 @@ class Cluster:
         self.gaps = 0
 
     def gap(self, read, why, theirs=None):
-        """A GAP line: `why` is this script's own words; `theirs` is marvel's text, drawn only with a usable list."""
+        """A GAP line: `why` is this script's own words; `theirs` is marvel's text, drawn only with a usable list
+        and only when the free-text check passes it. The whole text is checked, then cut to ERROR_MAX."""
         self.gaps += 1
-        if theirs is not None:
-            if self.mask.why is None:
-                why = f"{why}: {self.mask(theirs)}" if why else self.mask(theirs)
-            else:
+        if theirs:
+            if self.mask.why is not None or self.mask.free_text_refused(theirs):
                 why = f"{why or 'failed'}; marvel's text withheld"
+            else:
+                shown = self.mask(theirs)[:ERROR_MAX]
+                why = f"{why}: {shown}" if why else shown
         return f'<p class="gap">{esc(f"GAP {read}: {why}")}</p>'
 
 
@@ -146,7 +162,7 @@ def marvel(dash, args):
             break  # the help text that follows an error is not the error
         if line.strip():
             said.append(clean(line))
-    text = " ".join(said)[:ERROR_MAX]
+    text = " ".join(said)
     return None, ("", text) if text else (f"failed: exit {p.returncode}, no message", None)
 
 
@@ -192,12 +208,13 @@ def vitals_block(dash, c):
     thresholds = doc.get("thresholds")
     if not isinstance(thresholds, list):
         return c.gap("vitals", "the document has no thresholds list")
-    rows = [[c.mask(clean(t[f])) for f in VITALS_FIELDS] for t in thresholds
+    draw = {"name": c.mask, "state": c.mask, "detail": c.mask.private, "line": c.mask.private}
+    rows = [[draw[f](clean(t[f])) for f in VITALS_FIELDS] for t in thresholds
             if isinstance(t, dict) and all(isinstance(t.get(f), str) for f in VITALS_FIELDS)]
     parts = []
     at = doc.get("at")
     if isinstance(at, str):
-        parts.append(f'<p class="note">{esc("Sampled at " + c.mask(clean(at)))}</p>')
+        parts.append(f'<p class="note">{esc("Sampled at " + c.mask.private(clean(at)))}</p>')
     else:
         parts.append(c.gap("vitals", "the sample has no time"))
     if rows:
@@ -232,9 +249,10 @@ def quota_block(dash, c, t_now):
     for _, r in latest.values():
         resets, session = r.get("resets_at"), r.get("session")
         session = clean(session) if isinstance(session, str) and session else "-"
-        rows.append([c.mask(clean(r["account"])), c.mask(clean(r["window"])), f"{r['used_percent']:g}%",
-                     time_to_reset(resets, t_now), c.mask(clean(resets)) if isinstance(resets, str) else "-",
-                     c.mask(clean(r["at"])), c.mask(session) if c.mask.why is None else "withheld"])
+        private = c.mask.private
+        rows.append([private(clean(r["account"])), private(clean(r["window"])), f"{r['used_percent']:g}%",
+                     time_to_reset(resets, t_now), private(clean(resets)) if isinstance(resets, str) else "-",
+                     private(clean(r["at"])), private(session)])
     parts = []
     if rows:
         parts.append(table(QUOTA_HEADER, rows))
@@ -255,7 +273,7 @@ def sessions_block(dash, c):
         return "\n".join(parts)
     rows, bad = dash.parse_table(out, HEADER)
     if rows is None:
-        first = clean(out.split("\n", 1)[0])[:ERROR_MAX]
+        first = clean(out.split("\n", 1)[0])
         parts.append(c.gap("sessions", "the table header was not the one asked for", first))
         return "\n".join(parts)
     if c.mask.why is None:
