@@ -319,7 +319,15 @@ rm -f "$state/dash-withhold.txt"
 MARVEL_TIMEOUT=1 run
 has "with no list the sessions block says it is withheld, and why" sessions alpha "Sessions withheld" "dash-withhold.txt absent"
 lacks "with no list no session, team, role or seat name is drawn, the reporting seat included" "$NAMES"
-has "with no list the quota is still drawn, its reporting seat withheld" host alpha "acct-long /CANARY-less/one" "seven_day" "42.5%" "+1d5h" "withheld"
+# What the list filters in the strip: account labels, windows, reset and observed stamps, vitals detail and line.
+FILTERED='acct-|seven_day|five_hour|2026-11-29T|2026-11-28T1[127]:|2026-11-28T17:59|6\.4 GiB|over 50% of total|12\.0 GiB|no line|0\.9 GiB'
+closed() { # $1 = the branch, as the labels name it
+  line "$1: the quota keeps percent and time to reset, with account, window, stamps and seat withheld" host alpha 'withheld|withheld|42.5%|+1d5h|withheld|withheld|withheld'
+  line "$1: a vitals threshold keeps its name and state, with detail and line withheld" host alpha 'swap used|over|withheld|withheld'
+  has "$1: the sample time is withheld" host alpha "Sampled at withheld"
+  lacks "$1: no account label, window, stamp, vitals detail or vitals line is anywhere in the page source" "$FILTERED"
+}
+closed "with no list"
 lacks "with no list an unexpected sessions line is not quoted" 'SOMETHING-ELSE'
 has "with no list that cluster still shows its sessions GAP" sessions gamma "GAP sessions:"
 has "with no list a failed sessions read is a GAP with the fixed word failed" sessions beta "GAP sessions:" "failed"
@@ -333,10 +341,12 @@ putlist; chmod 644 "$state/dash-withhold.txt"; MARVEL_TIMEOUT=1 run
 has "a list wider than 0600 withholds the sessions" sessions alpha "Sessions withheld" "dash-withhold.txt mode"
 lacks "a list wider than 0600 draws no name" "$NAMES"
 lacks "a list wider than 0600 draws none of marvel's error text" "$MARVELS"
+closed "a list wider than 0600"
 rm -f "$state/dash-withhold.txt"; mkdir "$state/dash-withhold.txt"; MARVEL_TIMEOUT=1 run
 has "an unreadable list withholds the sessions" sessions alpha "Sessions withheld" "dash-withhold.txt unreadable"
 lacks "an unreadable list draws no name" "$NAMES"
 lacks "an unreadable list draws none of marvel's error text" "$MARVELS"
+closed "an unreadable list"
 rmdir "$state/dash-withhold.txt"; putlist
 printf '     NAME     ADDRESS\n*    zzpriv   x\n' >"$tables/config-list"
 echo "Error: no session zzpriv-1 here" >"$tables/zzpriv.sessions.err"; cp "$tables/delta.vitals" "$tables/zzpriv.vitals"; cp "$tables/delta.readings" "$tables/zzpriv.readings"
@@ -344,6 +354,32 @@ run
 has "a cluster named with a listed name is still drawn, as withheld" host withheld "withheld"
 has "an error holding a listed name is still a GAP, its text withheld" sessions withheld "GAP sessions:" "withheld"
 lacks "neither the cluster name nor the error carries the listed name" 'zzpriv'
+
+# ------------------------------------------------------------------------------ marvel's free text, the list usable
+# As dash-writer's free_text_reason: a URL or a token-shaped string is not drawn. A path alone is drawn, and a
+# path must not hide a URL or a token behind it.
+printf '     NAME     ADDRESS\n%s\n%s\n%s\n' '*    urls     x' '     paths    x' '     blank    x' >"$tables/config-list"
+echo "Error: dial https://CANARYUSER:CANARYPASS@host.invalid/api: refused" >"$tables/urls.vitals.err"
+echo "Error: login failed for CANARYMAIL@host.invalid" >"$tables/urls.readings.err"
+echo "Error: bad credential ghp_CANARYSHORT rejected" >"$tables/urls.sessions.err"
+echo "Error: open /Users/someone/run.sock: see https://CANARYBEHIND.invalid" >"$tables/paths.vitals.err"
+python3 -c 'print("Error: " + "word " * 120 + "ghp_CANARYLATE end")' >"$tables/paths.readings.err"
+printf 'NAME  https://CANARYHEADER@host.invalid\nx     y\n' >"$tables/paths.sessions"
+echo "Error: open /Users/someone/run.sock: no such file" >"$tables/blank.vitals.err"
+echo "Error: key QUJDREVGR0hJSktMTU5PUFFSU1RVVldY rejected" >"$tables/blank.readings.err"
+printf '\nx     y\n' >"$tables/blank.sessions"
+run
+WITHHELD="marvel's text withheld"
+line "an error holding a URL with userinfo is a GAP with its text withheld" host urls "GAP vitals: failed; $WITHHELD"
+line "an error holding an address with @ is a GAP with its text withheld" host urls "GAP account-readings: failed; $WITHHELD"
+line "an error holding a token is a GAP with its text withheld" sessions urls "GAP sessions: failed; $WITHHELD"
+line "a path in front of a URL does not let the URL through" host paths "GAP vitals: failed; $WITHHELD"
+line "a token past the 500 characters drawn still withholds the text" host paths "GAP account-readings: failed; $WITHHELD"
+line "an unexpected sessions line holding a URL is withheld, and the GAP keeps its reason" sessions paths "GAP sessions: the table header was not the one asked for; $WITHHELD"
+line "a long token-shaped run with no prefix withholds the text" host blank "GAP account-readings: failed; $WITHHELD"
+has "an error holding only a path is still drawn" host blank "GAP vitals:" "Error: open /Users/someone/run.sock: no such file"
+lacks "no URL or token from marvel's text is anywhere in the page source" 'CANARYUSER|CANARYPASS|CANARYMAIL|CANARYSHORT|CANARYBEHIND|CANARYLATE|CANARYHEADER|QUJDREVG'
+line "an unexpected sessions output with a blank first line leaves no empty colon" sessions blank "GAP sessions: the table header was not the one asked for"
 
 # ------------------------------------------------------------------------------ the page's own words, one cluster
 printf '     NAME     ADDRESS\n*    delta    x\n' >"$tables/config-list"
@@ -377,6 +413,8 @@ run --help
 
 # ------------------------------------------------------------------------------ installed
 grep -Eq '^install_one .*skills/director/scripts/seats-page"' "$repo/install.sh" && ok "install.sh installs seats-page beside dash-writer" || bad "install.sh installs seats-page beside dash-writer"
+grep -F 'are installed by `install.sh`' "$repo/skills/director/SKILL.md" | grep -qF '`seats-page`' && ok "SKILL.md names seats-page among the installed scripts" || bad "SKILL.md names seats-page among the installed scripts"
+grep -E '^[[:space:]]+director/bin/' "$repo/scripts/verify-install.sh" | grep -qF 'director/bin/seats-page' && ok "verify-install.sh checks the seats-page install target" || bad "verify-install.sh checks the seats-page install target"
 
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]
