@@ -28,7 +28,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$here/director-tape-bus"
-for tool in nats-server nats python3; do
+for tool in nats-server nats python3 pgrep; do
   command -v "$tool" >/dev/null || { echo "$tool not on PATH"; exit 2; }
 done
 
@@ -37,7 +37,7 @@ ok()  { echo "PASS $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1${2:+ -- $2}"; fail=$((fail+1)); }
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/tape-bus-verify.XXXXXX")"
-mkdir -p "$work/home"
+mkdir -p "$work/home" "$work/clihome"
 pids=()
 cleanup() { for p in "${pids[@]:-}"; do kill -TERM "$p" 2>/dev/null || true; done; }
 trap cleanup EXIT
@@ -55,10 +55,41 @@ tbenv() {
   local extra=()
   while [[ "$1" != "--" ]]; do extra+=("$1"); shift; done
   shift
-  env -i PATH="$PATH" HOME="$work/home" TMPDIR="$work" "${extra[@]}" bash "$script" "$@"
+  env -i PATH="$PATH" HOME="$work/home" TMPDIR="$work" ${extra[@]+"${extra[@]}"} bash "$script" "$@"
 }
 field() { sed -n "s/^$1=//p" "$2" | head -n 1; }
-N() { env -i PATH="$PATH" HOME="$work/home" nats -s "$1" "${@:2}"; }
+# N URL ARGS...: the nats CLI, in a home of its own so that a context it writes
+# cannot be mistaken for one the script wrote. It dials loopback only and never a
+# live port, whatever URL a script printed: anything else is refused here.
+N() {
+  local url="$1" port
+  port="${url##*:}"
+  if [[ ! "$url" =~ ^nats://127\.0\.0\.1:[0-9]+$ ]]; then
+    echo "refusing to dial '$url': not a loopback nats URL" >&2; return 97
+  fi
+  for p in $LIVE_PORTS; do
+    if [[ "$port" == "$p" ]]; then echo "refusing to dial the live port $p" >&2; return 97; fi
+  done
+  env -i PATH="$PATH" HOME="$work/clihome" nats -s "$url" "${@:2}"
+}
+# adopt OUTPUT: a start that was refused should print nothing, but one that
+# wrongly succeeded has left a server running; end it with the others.
+adopt() {
+  local d
+  d="$(printf '%s\n' "$1" | sed -n 's/^TAPE_BUS_DIR=//p' | head -n 1)"
+  if [[ -n "$d" && -f "$d/pid" ]]; then pids+=("$(cat "$d/pid")"); fi
+  return 0
+}
+# servers: how many nats-server processes run now, for any user of this host.
+servers() { { pgrep -x nats-server || true; } | wc -l | tr -d ' '; }
+# child_home PID: the HOME the process was started with.
+child_home() {
+  if [[ -r "/proc/$1/environ" ]]; then
+    tr '\0' '\n' <"/proc/$1/environ" | sed -n 's/^HOME=//p' | head -n 1
+  else
+    ps eww -p "$1" 2>/dev/null | tr ' ' '\n' | sed -n 's/^HOME=//p' | head -n 1
+  fi
+}
 
 # start_bus NAME [env...]: start, keeping its output in $work/NAME.out; sets URL, DIR, PID.
 URL=""; DIR=""; PID=""
@@ -77,7 +108,8 @@ alive() { kill -0 "$1" 2>/dev/null; }
 # A listener that counts connections: a stand-in for a live bus.
 decoy_start() {
   cat >"$work/decoy.py" <<'PY'
-import socket, sys
+import signal, socket, sys
+signal.alarm(600)
 s = socket.socket()
 s.bind(("127.0.0.1", 0))
 s.listen(16)
@@ -102,10 +134,10 @@ case_start() {
   have || { bad "$name" "scripts/director-tape-bus is missing"; return; }
   if ! start_bus main; then bad "$name" "start exited nonzero: $(cat "$work/main.err")"; return; fi
   local port="${URL##*:}"
-  [[ "$URL" =~ ^nats://127\.0\.0\.1:[0-9]+$ ]] || { bad "$name" "NATS_URL was '$URL'"; return; }
-  [[ -d "$DIR" ]] || { bad "$name" "TAPE_BUS_DIR '$DIR' is not a directory"; return; }
-  for p in $LIVE_PORTS; do [[ "$port" != "$p" ]] || { bad "$name" "drew the live port $p"; return; }; done
-  N "$URL" server check connection >/dev/null 2>&1 || { bad "$name" "no answer at $URL"; return; }
+  [[ "$URL" =~ ^nats://127\.0\.0\.1:[0-9]+$ ]] || { bad "$name" "NATS_URL was '$URL'"; URL=""; return; }
+  [[ -d "$DIR" ]] || { bad "$name" "TAPE_BUS_DIR '$DIR' is not a directory"; URL=""; return; }
+  for p in $LIVE_PORTS; do [[ "$port" != "$p" ]] || { bad "$name" "drew the live port $p"; URL=""; return; }; done
+  N "$URL" server check connection >/dev/null 2>&1 || { bad "$name" "no answer at $URL"; URL=""; return; }
   ok "$name"
 }
 
@@ -121,11 +153,11 @@ case_streams() {
   [[ -n "$audit" ]] || { bad "$name" "AGENT_AUDIT is missing"; return; }
   [[ -n "$state" ]] || { bad "$name" "the AGENT_STATE bucket is missing"; return; }
   local got
-  got="$(printf '%s' "$inbox" | python3 -I -c 'import json,sys; c=json.load(sys.stdin)["config"]; print(",".join(sorted(c["subjects"])), c["storage"], c["max_age"])')"
+  got="$(printf '%s' "$inbox" | python3 -I -c 'import json,sys; c=json.load(sys.stdin)["config"]; print(",".join(sorted(c["subjects"])), c["storage"], c["max_age"])')" || got=ERR
   [[ "$got" == "agent.*.*.*.inbox,agent.*.*.role.*.inbox file 604800000000000" ]] || { bad "$name" "AGENT_INBOX is '$got'"; return; }
-  got="$(printf '%s' "$audit" | python3 -I -c 'import json,sys; c=json.load(sys.stdin)["config"]; print(",".join(c["subjects"]), c["storage"])')"
+  got="$(printf '%s' "$audit" | python3 -I -c 'import json,sys; c=json.load(sys.stdin)["config"]; print(",".join(c["subjects"]), c["storage"])')" || got=ERR
   [[ "$got" == "agent.audit file" ]] || { bad "$name" "AGENT_AUDIT is '$got'"; return; }
-  got="$(printf '%s' "$state" | python3 -I -c 'import json,sys; c=json.load(sys.stdin)["config"]; print(c["max_age"], c["storage"])')"
+  got="$(printf '%s' "$state" | python3 -I -c 'import json,sys; c=json.load(sys.stdin)["config"]; print(c["max_age"], c["storage"])')" || got=ERR
   [[ "$got" == "90000000000 file" ]] || { bad "$name" "AGENT_STATE is '$got'"; return; }
   ok "$name"
 }
@@ -150,6 +182,10 @@ case_scratch() {
   [[ -d "$DIR/store" ]] || { bad "$name" "no store directory under $DIR"; return; }
   [[ -s "$DIR/server.log" ]] || { bad "$name" "no server log under $DIR"; return; }
   [[ -d "$work/home/.config/nats" ]] && { bad "$name" "something wrote a nats context under the caller's HOME"; return; }
+  local child_home_dir
+  child_home_dir="$(child_home "$PID")"
+  [[ -n "$child_home_dir" ]] || { bad "$name" "could not read the HOME of server pid $PID"; return; }
+  [[ "$child_home_dir" == "$DIR"/* ]] || { bad "$name" "the server's HOME is '$child_home_dir', not under $DIR"; return; }
   ok "$name"
 }
 
@@ -190,13 +226,13 @@ case_ports() {
   have || { bad "$name" "scripts/director-tape-bus is missing"; return; }
   local p out
   for p in $LIVE_PORTS; do
-    if out="$(tbenv DIRECTOR_TAPE_BUS_PORT="$p" -- start 2>&1)"; then bad "$name" "start accepted the live port $p"; return; fi
-    [[ "$out" == *"$p"* ]] || { bad "$name" "the refusal of $p does not name it: $out"; return; }
+    if out="$(tbenv DIRECTOR_TAPE_BUS_PORT="$p" -- start 2>&1)"; then adopt "$out"; bad "$name" "start accepted the live port $p"; return; fi
+    printf '%s' "$out" | grep -qE "(^|[^0-9])$p([^0-9]|$)" || { bad "$name" "the refusal of $p does not name it: $out"; return; }
   done
   [[ -s "$work/decoy.port" ]] || decoy_start
   local before; before="$(decoy_hits)"
-  if out="$(tbenv DIRECTOR_TAPE_BUS_PORT="$decoy_port" -- start 2>&1)"; then bad "$name" "start accepted a port in use"; return; fi
-  [[ "$out" == *"$decoy_port"* ]] || { bad "$name" "the in-use refusal does not name the port: $out"; return; }
+  if out="$(tbenv DIRECTOR_TAPE_BUS_PORT="$decoy_port" -- start 2>&1)"; then adopt "$out"; bad "$name" "start accepted a port in use"; return; fi
+  printf '%s' "$out" | grep -qE "(^|[^0-9])$decoy_port([^0-9]|$)" || { bad "$name" "the in-use refusal does not name the port: $out"; return; }
   [[ "$(decoy_hits)" == "$before" ]] || { bad "$name" "the in-use check connected to the port"; return; }
   local free
   free="$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
@@ -248,8 +284,12 @@ case_refusals() {
   [[ "$rc" == "2" ]] || { bad "$name" "without nats-server on PATH start exited $rc, not 2"; return; }
   [[ "$out" == *nats-server* ]] || { bad "$name" "the refusal does not name nats-server: $out"; return; }
   mkdir -p "$work/full"; : >"$work/full/keep"
-  if out="$(tb start --dir "$work/full" 2>&1)"; then bad "$name" "start accepted a non-empty --dir"; return; fi
+  local before after
+  before="$(servers)"
+  if out="$(tb start --dir "$work/full" 2>&1)"; then adopt "$out"; bad "$name" "start accepted a non-empty --dir"; return; fi
+  after="$(servers)"
   [[ ! -e "$work/full/pid" ]] || { bad "$name" "start wrote into the non-empty directory"; return; }
+  [[ "$after" == "$before" ]] || { bad "$name" "a nats-server started anyway: $before before, $after after"; return; }
   ok "$name"
 }
 
