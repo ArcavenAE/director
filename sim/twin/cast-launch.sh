@@ -27,6 +27,20 @@ set -euo pipefail
 # The wardrobe install root: a clean, read-only checkout at the commit the
 # operator names (precondition 1 wants a tag; until one exists WARDROBE_REF
 # records the sha the twin was cast from, and the spawn line carries tree=).
+#
+# Default, when WARDROBE_ROOT is unset (aae-orc-s0qqb): the active wardrobe pack in
+# the sideshow store, <store>/packs/wardrobe/current/contents, where the store is
+# $SIDESHOW_HOME or else $HOME/.local/share/sideshow (sideshow's SideshowDir). The
+# current link is resolved here to its version folder, so slice.sh is handed
+# .../packs/wardrobe/<version>/contents and a spawn line never records the word
+# current. When that folder does not exist, the checkout path below stays the default.
+if [[ -z "${WARDROBE_ROOT:-}" ]]; then
+  ss_packs="${SIDESHOW_HOME:-$HOME/.local/share/sideshow}/packs/wardrobe"
+  if ss_ver="$(readlink "$ss_packs/current")" && [[ -n "$ss_ver" ]]; then
+    [[ "$ss_ver" == /* ]] || ss_ver="$ss_packs/$ss_ver"
+    [[ -d "$ss_ver/contents/roles" ]] && WARDROBE_ROOT="${ss_ver%/}/contents"
+  fi
+fi
 WARDROBE_ROOT="${WARDROBE_ROOT:-$HOME/.local/share/wardrobe/contents}"
 # ~/.director is already this tool's on-host home: the leaf seed lives under
 # ~/.director/nats/, the hub's own state under ~/.director/nats-global/. The
