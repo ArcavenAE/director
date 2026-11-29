@@ -1,6 +1,7 @@
 # What this workflow does not cover, so a green check is read for what it is:
 #   - scripts/: its verifiers (verify-install.sh and director-install) are not run here;
-#     verify-skill-ledger.sh is, in the skill-verifiers job. draft-sweep and its verifier live in skills/director/scripts/.
+#     verify-skill-ledger.sh is, in the skill-verifiers job, and verify-director-tape-bus.sh is,
+#     in the hub-verifiers job (it runs in CI only, never on a fleet host). draft-sweep and its verifier live in skills/director/scripts/.
 #   - sim/twin/verify-cast-roles-test.sh runs in the cast-roles job over fixtures only; the real
 #     manifests are in a private repository, so run sim/twin/verify-cast-roles.sh on them by hand.
 #   - sim/twin/verify-cast-launch.sh is not run here; the recipes job runs its cases 4 and 6
@@ -168,8 +169,9 @@ jobs:
           persist-credentials: false
 
       - name: Install nats-server and the nats CLI
-        # Both verifiers exit 2 when nats-server, nats, jq or python3 is not on
-        # PATH; jq and python3 ship on the runner image. The nats-server pin is
+        # The hub verifiers exit 2 when nats-server, nats, jq or python3 is not on
+        # PATH, and the tape bus verifier when nats-server, nats, python3 or pgrep is not;
+        # jq, python3 and pgrep ship on the runner image. The nats-server pin is
         # the Go job's. The CLI is pinned the same way: bump the version and
         # the checksum together, taking the checksum from the release's
         # SHA256SUMS. Each download is checked before it is unpacked.
@@ -196,11 +198,11 @@ jobs:
           "${RUNNER_TEMP}/nats-bin/nats" --version
 
       - name: Run each hub verifier with bash
-        # Both, one at a time, even after a failure, so one run shows every miss.
+        # All three, one at a time, even after a failure, so one run shows every miss.
         run: |
           set -uo pipefail
           failed=()
-          for f in probe/nats-global-tier/hub/verify-provision-raise.sh probe/nats-global-tier/hub/verify-start-provision.sh; do
+          for f in probe/nats-global-tier/hub/verify-provision-raise.sh probe/nats-global-tier/hub/verify-start-provision.sh scripts/verify-director-tape-bus.sh; do
             echo "::group::${f}"
             if bash "$f"; then echo "ok ${f}"; else echo "::error file=${f}::${f} failed"; failed+=("$f"); fi
             echo "::endgroup::"
