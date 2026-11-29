@@ -44,8 +44,8 @@ except OSError:
 }
 
 pick_port() {
-  local i port
-  for i in $(seq 1 50); do
+  local port
+  for _ in $(seq 1 50); do
     port="$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
     is_live_port "$port" && continue
     echo "$port"; return 0
@@ -122,8 +122,8 @@ EOF
   printf '%s\n' "$pid" >"$dir/pid"
   printf 'NATS_URL=%s\n' "$url" >"$dir/url"
 
-  local up="" i
-  for i in $(seq 1 100); do
+  local up=""
+  for _ in $(seq 1 100); do
     if ! alive "$pid"; then break; fi
     if cli "$dir" -s "$url" server check connection >/dev/null 2>&1; then up=1; break; fi
     sleep 0.1
@@ -185,8 +185,7 @@ stop() {
     die "pid $pid in $dir/pid is not the server of this bus ($cmd); leaving it running"
   fi
   kill -TERM "$pid"
-  local i
-  for i in $(seq 1 50); do alive "$pid" || break; sleep 0.1; done
+  for _ in $(seq 1 50); do alive "$pid" || break; sleep 0.1; done
   if alive "$pid"; then
     kill -KILL "$pid" 2>/dev/null || true
     for _ in $(seq 1 20); do alive "$pid" || break; sleep 0.1; done
