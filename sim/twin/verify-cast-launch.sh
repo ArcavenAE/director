@@ -239,7 +239,11 @@ else
   bad "a cast with an absolute current link" "$(cat "$root/out/stderr")"
 fi
 
-# an explicit WARDROBE_ROOT still wins over the store
+# an explicit WARDROBE_ROOT still wins over the store. The earlier casts left their
+# own record in $root/out/slice.args (same root), and store_cast clears only
+# claude.args, so clear the record first: a stale one would let this case pass when
+# the store overrode the explicit root (the store's stub writes elsewhere).
+rm -f "$root/out/slice.args"
 if store_cast SIDESHOW_HOME="$store" WARDROBE_ROOT="$root/wardrobe/contents"; then
   [[ "$(head -n 1 "$root/out/slice.args")" == "$root/wardrobe/contents" ]] \
     && ok "WARDROBE_ROOT set: it wins over the sideshow store" \
