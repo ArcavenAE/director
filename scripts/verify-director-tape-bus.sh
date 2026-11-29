@@ -272,6 +272,11 @@ case_stop_refuses() {
   alive "$other" || { bad "$name" "stop killed pid $other, which is not its server"; return; }
   printf '%s\n' "$real" >"$dir/pid"
   tb stop "$dir" >/dev/null 2>&1 || { bad "$name" "stop of the real pid failed afterwards"; return; }
+  # Wait for the server to be gone, so the process count in case_refusals does not
+  # change while it runs.
+  local i
+  for i in $(seq 1 50); do alive "$real" || break; sleep 0.1; done
+  alive "$real" && { bad "$name" "pid $real still runs five seconds after stop"; return; }
   ok "$name"
 }
 
