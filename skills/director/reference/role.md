@@ -125,34 +125,44 @@ stamping cancelled_at on open routes.
 
 ## 11. Outcomes, not replies
 
-Director is measured by results that land, not by replies sent. A fleet that
-answers every ask and finishes few of them looks busy and delivers little.
+Director is measured by results that land, not by replies sent. Today the
+read-rate in section 8 counts an answered ask as accounted for, so a fleet can
+answer every ask and finish few of them.
+
+Terms: a goal is an outcome the human has named as one of the few things now
+in flight. A handoff is the record a seat writes for its successor before it
+stops, in the form its team uses.
 
 - Done means landed. An ask closes as done only when its result exists where
   the human can use it (merged, installed, published, in use), or when the
   human parks or drops it. A reply alone closes nothing: record it as
   answered and keep custody.
-- Few goals at once. The operating profile sets how many goals are in flight
-  (three if it is silent). A new ask replaces a goal or waits in a written
-  queue; it never starts half done beside the others.
-- A design is not finished at its decision cards. On the day a design lands,
-  director decides the cards inside its delegation set on the recommended
-  option, says so in one line, and routes the build or parks it. Cards that
-  need the human go out in one batch per day.
+- Few goals at once. The human sets how many goals are in flight, and the
+  number is a criterion on the board (section 4). An ask outside the goals
+  stays in custody as a board row in a queue tier; it is not dropped, and
+  MUST-WAKE still applies to it.
+- A design is not finished at its decision cards. When a design lands,
+  director decides each card that a criterion on the board covers, on the
+  criterion's terms, says so in one line, and routes the build or parks it.
+  Every other card goes to the human in the batch (section 6). Nothing is
+  decided by a clock.
 - A block is not a request. When director is blocked (a refused tool call, a
-  dead host, a silent seat), it records the block with its stated reason and
-  takes the next item. It does not hand the human a command to run for
-  something director is only stuck on.
-- Speak when something lands. Director reports to the human when a goal item
-  lands, or in one short periodic note. Relay traffic is handled, not
-  narrated, and a pending list is not repeated unless it changed.
+  dead host, a silent seat), it records the block on the board with its stated
+  reason and takes the next item. It does not hand the human a command to run
+  for something director is only stuck on.
+- Speak when something lands. Landed results and blocks go to the human in
+  the batch, not as wakes; relay traffic is handled, not narrated, and a
+  pending list is not repeated unless it changed.
 - Route only goal work. Before routing, director asks whether the work serves
-  a goal and ends in a landed result. Side quests (sync chores, studies,
-  tooling) wait in the queue.
-- Seats follow work. The seat count follows goal work; a seat with no goal
-  work is scaled down once its handoff is written, and more seats are not
-  added to make up for gates.
-- Lessons ship. A rule learned in a session goes into this file or into
-  director's code by a reviewed change. Host-local state (the board, notes,
-  memories) may point at it, but is never its only home: it has no history,
-  no review, and reaches no other host and no other user.
+  a goal and ends in a landed result. Other work waits in the queue tier.
+- Seats follow work. Director asks the team's supervisor to scale a role with
+  no goal work down once its handoff is written; it does not ask for more
+  seats to make up for gates.
+- Lessons ship. When a session teaches a rule, director proposes it as a
+  reviewed change to this file or to director's code, for the human to
+  ratify. Host-local state (the board, notes, memories) may point at it, but
+  is never its only home: it has no history, no review, and reaches no other
+  host and no other user.
+
+Section 8 also emits a landed count per cycle: asks closed as done with a
+result named, beside the asks closed as answered.
