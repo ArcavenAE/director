@@ -7,7 +7,7 @@
 
 director already learns a great deal and keeps very little of it where a later seat can find it, while reading far more than it needs on every sweep. This design gives director a few cheap reads of kos at the moments where they pay, one narrow use of the code graph, and a set of removals, so the change is less process for director rather than more.
 
-The short version: director never writes kos, it routes a finding to a seat only when the operator's goal contract allows it, rulings stay in the text that acts on them, the code graph checks a builder's file-count claim and nothing else, and director stops reading 668 KB of board history on every sweep.
+The short version: director never writes kos, it routes a finding to a seat only when director's own goal-work rule allows it, rulings stay in the text that acts on them, the code graph checks a builder's file-count claim and nothing else, and director stops reading 668 KB of board history on every sweep.
 
 ## 1. What was checked
 
@@ -25,7 +25,7 @@ Each line was checked with one command on kinu on 2026-11-30. The full list, wit
 | P8 | what `refs` prints | documents, not occurrences (`src/facts/read.rs:37`, `item: "document"`), and it may leave out the declaring file |
 | P9 | who owns a repo | prose in `CAST_SCOPE` strings in `ops/teams/*/*.yaml`; no machine-readable field, no CODEOWNERS |
 | P10 | where fleet rulings live | the three director ruling ids `.claude/rules` cites appear in neither asks.jsonl nor board.md; asks.jsonl has no ruling field |
-| P11 | the operator's contract | board.md lines 1 to 27 (the operator's contract of 2026-11-28 and 2026-11-29), item 6: director routes only goal work that produces a landed result, and routes no studies, cleanup or tooling side quests |
+| P11 | director's rule on goal work | `skills/director/reference/role.md`: "Route only goal work. Before routing, director asks whether the work serves a goal and ends in a landed result. Other work waits for a goal slot." The same section keeps an ask outside the goals as a board row waiting for a goal slot |
 | P12 | board.md shape | no open section; lines 1 to 27 are the contract, the rest is dated history to 2026-09-19 |
 
 ## 2. Learning: where each thing director learns goes
@@ -50,7 +50,7 @@ The rule underneath is the subject test the orc already uses: a record lives wit
 
 A trigger is any of: the second instance of one class, the operator saying "capture this", or a measured result.
 
-- `[P]` A trigger becomes work only under the operator's contract (P11, item 6). director routes the finding when the operator said "capture this", or when its subject is one of the three goals. Otherwise director writes one dated line on board.md, below the contract block, naming the class, its instances and their sources, and stops. A later instance or a free goal slot picks it up from that line.
+- `[P]` A trigger becomes work only under director's rule to route only goal work (P11, `role.md`). director routes the finding when the operator said "capture this", or when its subject is one of the goals in flight. Otherwise director writes one dated line on board.md, below the contract block, naming the class, its instances and their sources, and stops. A later instance or a free goal slot picks it up from that line.
 
 ### 2.3 What director reads before routing
 
@@ -114,7 +114,7 @@ Four short sections in `skills/director/SKILL.md`: the table in section 2, the t
 
 ## 7. Proposed tickets (not filed)
 
-Flat, with edges. None is goal work, so none takes a builder from goal 2. Each waits for a free slot unless director rules otherwise.
+Flat, with edges. None is goal work, so none takes a builder from goal work. Each waits for a free slot unless director rules otherwise.
 
 | ticket | does | depends on |
 |---|---|---|
@@ -144,7 +144,7 @@ Each recommendation is valid until 2026-12-07; the architect seat re-checks it t
 The record is at `_bmad-output/party-mode/director-kos-i897-4ptdd-2026-11-30/` in the aae-orc checkout on kinu (gitignored): premises with commands, each round's brief, replies and tally, and the architect's checks on panelist claims.
 
 - **Panel:** Marta (records and placement), Remy (context and memory), Orla (team topology), Evalyn (measurement). Remy and Evalyn sat on the code graph design party (kos#244, #245, #247). Seats were picked from the pool descriptions without the casting ceremony, to keep the time band; that is a degrade from that party's method.
-- **Rounds:** round 1 positions; round 2 forced vote on eight items; round 3 on the owner map, which had split 2-2; round 4 on one item found after round 3 (the contract conflict). All four rounds ran. Every item closed, and no split is open.
-- **Votes:** rulings in their acting text 4-0; `kos ask` only for "found before" 3-1 (Marta: no kos verb at all); no misroute baseline now 4-0; read the contract block, not the board, 4-0; code graph for claim checks only 3-0, with Marta abstaining as outside her square (forced lean: none until measured); no owner map now 4-0, after Marta and Orla changed from "propose it" when no recorded misroute was found; the three triggers 4-0; the landed.md phrase only 4-0; contract item 6 wins over the trigger 4-0.
+- **Rounds:** round 1 positions; round 2 forced vote on eight items; round 3 on the owner map, which had split 2-2; round 4 on one item found after round 3 (the conflict with director's goal-work rule). All four rounds ran. Every item closed, and no split is open.
+- **Votes:** rulings in their acting text 4-0; `kos ask` only for "found before" 3-1 (Marta: no kos verb at all); no misroute baseline now 4-0; read the contract block, not the board, 4-0; code graph for claim checks only 3-0, with Marta abstaining as outside her square (forced lean: none until measured); no owner map now 4-0, after Marta and Orla changed from "propose it" when no recorded misroute was found; the three triggers 4-0; the landed.md phrase only 4-0; director's goal-work rule wins over the trigger 4-0.
 - **Withdrawn in the party:** a two-labeler misroute baseline of 50 asks before any kos step (Evalyn), since no kos step enters routing; it applies if a later design proposes one. A size bound on board.md (Remy). A finding-path field in asks.jsonl (Marta).
 - **Noted for a separate ask:** the contract block's subject is director's behavior, so its home may be `SKILL.md`, with a pointer from board.md (Marta).
