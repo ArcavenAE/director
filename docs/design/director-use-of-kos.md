@@ -3,7 +3,7 @@
 - **Date:** 2026-11-30.
 - **Status:** design for director's ruling. Nothing is built or changed by this document. Requirements are tagged `[P]` (provisional). Tickets in section 7 are proposed and not filed.
 - **Owner:** director, for `skills/director/SKILL.md` and its own records.
-- **Commission:** I-897.design (operator: "then do the same with kos (learning and code graph both)"), run by the architect seat as a party of four rounds.
+- **Commission:** the operator, 2026-11-30 ("then do the same with kos (learning and code graph both)"), run by the architect seat as a party of four rounds.
 
 director already learns a great deal and keeps very little of it where a later seat can find it, while reading far more than it needs on every sweep. This design gives director a few cheap reads of kos at the moments where they pay, one narrow use of the code graph, and a set of removals, so the change is less process for director rather than more.
 
@@ -21,7 +21,7 @@ Each line was checked with one command on kinu on 2026-11-30. The full list, wit
 | P4 | the orc relocations index | names director 15 times; 8 orc nodes whose subject is director have waited since 2026-09-10 |
 | P5 | kos verbs on kinu | `kos ask` (ranked retrieval over a graph); `kos facts refs`, `impls`, `dependents`; no owner verb |
 | P6 | trial savings | 6.36% (marvel) and 1.54% (ThreeDoors) of a fresh subagent's whole run; 6,208 and 1,434 working tokens absolute |
-| P7 | director's own code store | the I-892 trial's director Go ingest failed; director's root has no `go.mod` (only `cmd/director-mcp`, `probe/leaf-fabric/fabtool`) |
+| P7 | director's own code store | the code graph trial's director Go ingest failed; director's root has no `go.mod` (only `cmd/director-mcp`, `probe/leaf-fabric/fabtool`) |
 | P8 | what `refs` prints | documents, not occurrences (`src/facts/read.rs:37`, `item: "document"`), and it may leave out the declaring file |
 | P9 | who owns a repo | prose in `CAST_SCOPE` strings in `ops/teams/*/*.yaml`; no machine-readable field, no CODEOWNERS |
 | P10 | where fleet rulings live | the three director ruling ids `.claude/rules` cites appear in neither asks.jsonl nor board.md; asks.jsonl has no ruling field |
@@ -34,7 +34,7 @@ The rule underneath is the subject test the orc already uses: a record lives wit
 
 | what director learns | where it goes | as what |
 |---|---|---|
-| an operator ruling that binds the fleet | the rule file, ADR or `SKILL.md` that acts on it | verbatim, with ruler, date and bus id (the I-456 precedent) |
+| an operator ruling that binds the fleet | the rule file, ADR or `SKILL.md` that acts on it | verbatim, with ruler, date and bus id (as the 2026-11-12 move of seat-memory rulings into rule files did) |
 | a director ruling | the same; one not yet acted on by any text stays in the ask or bus message it came in | no new store |
 | a supervisor or operator correction of a seat | that seat's role text or fragment in wardrobe, by PR | a rule line |
 | an operator correction of director | `skills/director/SKILL.md`, by PR | a rule line |
@@ -88,7 +88,7 @@ Not kos's job, and nothing is proposed now. kos knows repo, file and symbol, not
 
 1. **The whole-board read on every sweep.** `SKILL.md` step 2 (line 88) reads all of board.md, 668,294 bytes, roughly 150k to 170k tokens if read whole (bytes over four; not measured). Change it to read the contract block (lines 1 to 27) and the focus file. The history stays where it is and is read on demand.
 2. **The two ruling ledgers.** Stop writing `rulings.jsonl` (1 row) and `operator-rulings-log.jsonl` (4 rows). Move their five rows into the rule text that acts on them, and leave a pointer line at each file. Deleting either file is the operator's act.
-3. **The I-456 memory candidates.** Finish triaging `i456-kinu-director-ruling-memories.txt` (its own header: "Triage before moving; some are lessons"), then archive it with a pointer.
+3. **The seat-memory ruling candidates.** Finish triaging the 2026-11-12 candidates file in director's state (its own header: "Triage before moving; some are lessons"), then archive it with a pointer.
 4. **Anything not added.** No kos or code-graph call in the sweep or on every review, no metric or threshold on graph use, no owner verb in kos, no director-written kos (`.claude/rules/diagnostic-not-gate.md`).
 
 ## 5. What to add
@@ -121,7 +121,7 @@ Flat, with edges. None is goal work, so none takes a builder from goal 2. Each w
 | T-skill-read | `SKILL.md` step 2 reads the contract block and the focus file; records the sweep's read size in bytes before and after | |
 | T-skill-kos | `SKILL.md` gains sections 2, 2.2, 2.3 and 2.4 of this design | |
 | T-ledgers | the five rows of the two ruling ledgers go into their acting rule text; pointer lines at both files | |
-| T-i456 | finish the I-456 triage; archive the file with a pointer | |
+| T-memories | finish the seat-memory candidates triage; archive the file with a pointer | |
 | T-skill-graph | `SKILL.md` gains section 3.1 | aae-orc-hypo3 |
 
 T-skill-read and T-skill-kos touch the same file, so they are one PR or a chain, never parallel siblings.
@@ -143,7 +143,7 @@ Each recommendation is valid until 2026-12-07; the architect seat re-checks it t
 
 The record is at `_bmad-output/party-mode/director-kos-i897-4ptdd-2026-11-30/` in the aae-orc checkout on kinu (gitignored): premises with commands, each round's brief, replies and tally, and the architect's checks on panelist claims.
 
-- **Panel:** Marta (records and placement), Remy (context and memory), Orla (team topology), Evalyn (measurement). Remy and Evalyn sat on I-895. Seats were picked from the pool descriptions without the casting ceremony, to keep the time band; that is a degrade from the I-895 method.
+- **Panel:** Marta (records and placement), Remy (context and memory), Orla (team topology), Evalyn (measurement). Remy and Evalyn sat on the code graph design party (kos#244, #245, #247). Seats were picked from the pool descriptions without the casting ceremony, to keep the time band; that is a degrade from that party's method.
 - **Rounds:** round 1 positions; round 2 forced vote on eight items; round 3 on the owner map, which had split 2-2; round 4 on one item found after round 3 (the contract conflict). All four rounds ran. Every item closed, and no split is open.
 - **Votes:** rulings in their acting text 4-0; `kos ask` only for "found before" 3-1 (Marta: no kos verb at all); no misroute baseline now 4-0; read the contract block, not the board, 4-0; code graph for claim checks only 3-0, with Marta abstaining as outside her square (forced lean: none until measured); no owner map now 4-0, after Marta and Orla changed from "propose it" when no recorded misroute was found; the three triggers 4-0; the landed.md phrase only 4-0; contract item 6 wins over the trigger 4-0.
 - **Withdrawn in the party:** a two-labeler misroute baseline of 50 asks before any kos step (Evalyn), since no kos step enters routing; it applies if a later design proposes one. A size bound on board.md (Remy). A finding-path field in asks.jsonl (Marta).
