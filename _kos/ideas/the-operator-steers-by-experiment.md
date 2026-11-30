@@ -2,7 +2,7 @@
 
 - **Status:** idea (pre-hypothesis, no commitment). Operator, 2026-11-30.
 - **Subject:** director (what it shows the operator, and when it asks). The cases an agent reasons from are an OBJECT from kos; the seats that do the work are OBJECTS from wardrobe and marvel. Filed in the director graph per the subject test.
-- **Related:** kos idea `cases-not-rules`; wardrobe idea `judgment-seat`; marvel idea `a-smaller-shape`.
+- **Related:** kos idea `cases-not-rules`; wardrobe idea `judgment-seat`; marvel idea `a-smaller-shape`; kos idea `the-cycle-is-an-account-not-a-generator`.
 
 The operator, verbatim: "this collaboration between AI and human is deeply flawed. But i believe two things: that there is merit to what we've done, even if critical parts are deeply flawed, and that something else, possibly several innovations are required".
 
@@ -51,6 +51,9 @@ framing is "part of the lie". The reason is in the quotes above: the large
 picture is known, the details are discovered, so no one can state them first.
 This pair, the first framing and the correction, is a case in the sense of kos
 idea `cases-not-rules`.
+
+Idea `the-cycle-is-an-account-not-a-generator` (kos) records that this
+framing, too, swapped one tidy cycle for another.
 
 ## Open questions
 
