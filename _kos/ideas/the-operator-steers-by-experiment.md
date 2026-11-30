@@ -44,9 +44,10 @@ for the judgment before the evidence exists.
 
 ## The rejected first version
 
-The first framing of this idea was "the operator states what good looks like
-before work starts, and looks at the thing itself; approvals and unblocking stop
-being the main use of the operator's attention." The operator's correction: that
+The first framing of this idea was "The operator states what good looks like
+before work starts and looks at the thing itself (the page, the video, the
+diff), not at a question about it. Approvals and unblocking stop being the main
+use of the operator's attention." The operator's correction: that
 framing is "part of the lie". The reason is in the quotes above: the large
 picture is known, the details are discovered, so no one can state them first.
 This pair, the first framing and the correction, is a case in the sense of kos
