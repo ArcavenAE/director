@@ -17,10 +17,10 @@ Each line was checked with one command on kinu on 2026-11-30. The full list, wit
 |---|---|---|
 | P1 | director's skill mentions kos | 0 mentions in `skills/director/SKILL.md` (52,651 bytes) |
 | P2 | where director's records are | `~/.director/state`: board.md 668,294 bytes (4,285 lines), landed.md 67 lines, asks.jsonl 1,507 rows, rulings.jsonl 1 row (2026-10-12), operator-rulings-log.jsonl 4 rows |
-| P3 | who writes `director/_kos` | 37 findings, 16 ideas, 6 briefs, 21 nodes; every commit since 2026-10-29 by a seat or the operator identity by PR, none by director |
+| P3 | who writes `director/_kos` | at director main fae8514: 37 findings, 19 ideas, 6 probe briefs, 16 nodes (1 bedrock, 12 frontier, 3 graveyard); every commit since 2026-10-29 by a seat or the operator identity by PR, none by director |
 | P4 | the orc relocations index | names director 15 times; 8 orc nodes whose subject is director have waited since 2026-09-10 |
 | P5 | kos verbs on kinu | `kos ask` (ranked retrieval over a graph); `kos facts refs`, `impls`, `dependents`; no owner verb |
-| P6 | trial savings | 6.36% (marvel) and 1.54% (ThreeDoors) of a fresh subagent's whole run; 6,208 and 1,434 working tokens absolute |
+| P6 | trial savings | 87,422 tokens is the null baseline (an agent that only replied "ready"). The saving over the grep arm's whole run is 6,208 of 97,581 tokens (6.36%, marvel) and 1,434 of 93,223 (1.54%, ThreeDoors) |
 | P7 | director's own code store | the code graph trial's director Go ingest failed; director's root has no `go.mod` (only `cmd/director-mcp`, `probe/leaf-fabric/fabtool`) |
 | P8 | what `refs` prints | documents, not occurrences (`src/facts/read.rs:37`, `item: "document"`), and it may leave out the declaring file |
 | P9 | who owns a repo | prose in `CAST_SCOPE` strings in `ops/teams/*/*.yaml`; no machine-readable field, no CODEOWNERS |
@@ -74,7 +74,7 @@ Ask status, board state, landed lines, ruling text, operator prose that is not a
 ### 3.2 Where a call is not worth it
 
 - **Blast radius before routing a review.** Routing needs a repo and a team; `refs` gives files. It is also a question type the trial did not test. Not proposed.
-- **The standing sweep, and every review.** No measured saving exists for director. The 6.36% and 1.54% are against a fresh subagent's 87,422-token run, and director asks inline from a long context. Quote no saving for director.
+- **The standing sweep, and every review.** No measured saving exists for director. The 6.36% and 1.54% are savings over a fresh subagent's whole grep run (P6), and director asks inline from a long context. Quote no saving for director.
 - **director's own repo.** No store until kos ships below-root Go loads (aae-orc-81dfr, kos#245), since director has no root module (P7).
 - **A repo with no current store, or a question the diff already answers.**
 
@@ -93,7 +93,7 @@ Not kos's job, and nothing is proposed now. kos knows repo, file and symbol, not
 
 ## 5. What to add
 
-Four short sections in `skills/director/SKILL.md`: the table in section 2, the trigger and the contract rule (2.2), the read before routing (2.3), and the one code-graph use (3.1). One free-text phrase on a landed.md line that produced knowledge: "filed as <repo>:<path> (<PR>)". No schema change and no new file.
+Text in `skills/director/SKILL.md`, in three PRs (section 7): the table in section 2 with who writes (2.1), the trigger and the goal-work rule (2.2), the read before routing (2.3), the never-write list (2.4), the misroute line (3.3, D-9), and one free-text phrase on a landed.md line that produced knowledge, "filed as <repo>:<path> (<PR>)" (D-12), in T-skill-kos; the one code-graph use (3.1) in T-skill-graph; the sweep read (D-11) in T-skill-read. No schema change and no new file.
 
 ## 6. Requirements
 
@@ -119,12 +119,12 @@ Flat, with edges. None is goal work, so none takes a builder from goal work. Eac
 | ticket | does | depends on |
 |---|---|---|
 | T-skill-read | `SKILL.md` step 2 reads the contract block and the focus file; records the sweep's read size in bytes before and after | |
-| T-skill-kos | `SKILL.md` gains sections 2, 2.2, 2.3 and 2.4 of this design | |
+| T-skill-kos | `SKILL.md` gains sections 2, 2.1, 2.2, 2.3 and 2.4 of this design, the misroute line (3.3, D-9) and the landed.md phrase (D-12) | T-skill-read (same file) |
 | T-ledgers | the five rows of the two ruling ledgers go into their acting rule text; pointer lines at both files | |
 | T-memories | finish the seat-memory candidates triage; archive the file with a pointer | |
-| T-skill-graph | `SKILL.md` gains section 3.1 | aae-orc-hypo3 |
+| T-skill-graph | `SKILL.md` gains section 3.1 | aae-orc-hypo3, T-skill-kos (same file) |
 
-T-skill-read and T-skill-kos touch the same file, so they are one PR or a chain, never parallel siblings.
+T-skill-read, T-skill-kos and T-skill-graph all edit `SKILL.md`, so they are a chain in that order, never parallel siblings.
 
 ## 8. Rulings asked of director
 
