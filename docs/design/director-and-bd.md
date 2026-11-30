@@ -1,9 +1,9 @@
 # director and bd: one key, one reader, and less to keep
 
 - **Date:** 2026-11-30
-- **Status:** design for review. Nothing is built. Every requirement is provisional (`[P]`) until director rules; the rulings needed are in section 6.
+- **Status:** design for review. Nothing is built. Every requirement is provisional (`[P]`). Director ruled the two split items on 2026-11-30 (section 6).
 - **Author:** team arcaven, role architect, on a director commission (I-896).
-- **Method:** a 4ptdd party of four panelists (bd internals, records, operator attention, adoption), closed at round 3 of 4 by a forced vote. Two items stayed split 2 to 2 and are rulings here (section 6).
+- **Method:** a 4ptdd party of four panelists (bd internals, records, operator attention, adoption), closed at round 3 of 4 by a forced vote. Two items stayed split 2 to 2, and director ruled both (section 6).
 
 A supervisor who wants to know which ticket an ask became, or whether an ask's work is done, answers it by hand today, because director and bd share no key. bd already cites asks (316 open items name an `I-nnn`), but only in prose, and director almost never cites bd (14 lines of the ask ledger, 7 of 160 board rows). This design adds one key that the filing seat writes and one read-only reader in director, removes two parts of an earlier idea that would have added work, and leaves the rest of director's records as they are.
 
@@ -39,36 +39,30 @@ Each line was checked with one command; director main is `fae8514`, bd is the li
 
 ## 4. What to add
 
-- `[P]` **The ask key.** A seat that files a ticket for an ask writes the ask id on the ticket, in the form ruled under R-A. Director never writes it.
+- `[P]` **The ask key.** A seat that files a ticket for an ask writes the ask id on the ticket as a `Refs: I-nnn` line (R-A). Director never writes it.
 - `[P]` **One reader.** dws derives a row's `bd:` links from the key, read-only, and a derived link enters the row's observed state like a typed one, so refresh can still say "moved". dws becomes the first reader of the `ask:` link type.
 - `[P]` **The unclosed asks.** A supervisor samples 20 of the 287 asks with no close recorded and counts how many were finished and never closed. Then one read-only join of the 287 ids against bd's `I-nnn` citations lists proposed closes. Nothing closes by itself and no ticket is filed.
 - `[P]` **Proxy cost.** For a month, count the requests a seat makes to its supervisor for a bd read. That count decides whether a snapshot is ever worth building.
 
 ## 5. Proposed tickets (not filed)
 
-Flat, with the edges listed.
+Flat, with the edges listed. The five tickets stay unfiled; the operator reads the design before any of it is built, since it changes how director works.
 
 | Ticket | Scope | Depends on |
 |---|---|---|
-| T1 | the filing rule for the ask key, in the form R-A rules, stated where seats file tickets | R-A |
+| T1 | the filing rule for the ask key, a `Refs: I-nnn` line (R-A), stated where seats file tickets | |
 | T2 | dws derives `bd:` links from the key, into observed state, with tests | T1 |
 | T3 | the 20-ask sample and the read-only join of the 287, as a list of proposed closes | |
 | T4 | the note on the idea file withdrawing its two parts | |
 | T5 | the 2026-12-29 read: key share, derived links, `class:` share, proxy count, and the idle-shadow decision | T1, T2 |
 
-## 6. Rulings needed (director)
+## 6. Rulings (director, 2026-11-30)
 
-Each recommendation is valid until 2026-12-14; the architect re-checks it then.
+Director ruled both split items on 2026-11-30 (01M8NFWW6T).
 
-- **R-A, the form of the ask key.** Split 2 to 2.
-  - (a) a label `ask:I-nnn`: exact, held in the labels table, and immune to `I-23` matching inside `I-230`.
-  - (b) a `Refs: I-nnn` line in the description: the habit already exists on 57 open items and adds no new convention.
-  - Recommended: (b), read with an anchored pattern (`Refs:`, then `I-`, digits and a word boundary), because it asks seats for nothing new. Its weakness is that it depends on how the author types it; T5 measures that.
-- **R-E, the 897 old untouched bd items.** Split 2 to 2.
-  - (a) leave them; nothing goes to the operator;
-  - (b) one proposal, offered once, with "leave them" as the default and a sell-by date.
-  - Recommended: (a). The backlog grows at intake, and a one-time decision spends operator attention without changing intake.
-- **R-F, the kill bar for T1 and T2.** On 2026-12-29: if fewer than 20 percent of new tickets for asks carry the key, or dws has derived no link, the key and its reader are removed. The 20 percent figure is the panel's judgement (one panelist proposed 25), not a measured baseline. Recommended: 20 percent, re-read with the first month's numbers.
+- **R-A, the form of the ask key. Ruled:** "a `Refs: I-nnn` line with an anchored pattern, as recommended; no new label convention." The line is read with an anchored pattern (`Refs:`, then `I-`, digits and a word boundary). The vote was split 2 to 2: (a) a label `ask:I-nnn`, exact and held in the labels table; (b) a `Refs: I-nnn` line, a habit already on 57 open items. Its weakness is that it depends on how the author types it; T5 measures that.
+- **R-E, the 897 old untouched bd items. Ruled:** "leave the old untouched bd items alone, as recommended." The vote was split 2 to 2: (a) leave them; (b) one proposal to the operator, offered once, defaulting to "leave them".
+- **R-F, the kill bar for T1 and T2. Not ruled; the panel's judgement.** On 2026-12-29: if fewer than 20 percent of new tickets for asks carry the key, or dws has derived no link, the key and its reader are removed. The 20 percent figure is the panel's judgement (one panelist proposed 25), not a measured baseline. Recommended: 20 percent, re-read with the first month's numbers. This recommendation is valid until 2026-12-14; the architect re-checks it then.
 
 ## 7. Dissent
 
