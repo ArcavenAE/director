@@ -64,7 +64,7 @@ Each recommendation is valid until 2026-12-14; the architect re-checks it then.
   - (a) a label `ask:I-nnn`: exact, held in the labels table, and immune to `I-23` matching inside `I-230`.
   - (b) a `Refs: I-nnn` line in the description: the habit already exists on 57 open items and adds no new convention.
   - Recommended: (b), read with an anchored pattern (`Refs:`, then `I-`, digits and a word boundary), because it asks seats for nothing new. Its weakness is that it depends on how the author types it; T5 measures that.
-- **R-E, the 897 old untouched items.** Split 2 to 2.
+- **R-E, the 897 old untouched bd items.** Split 2 to 2.
   - (a) leave them; nothing goes to the operator;
   - (b) one proposal, offered once, with "leave them" as the default and a sell-by date.
   - Recommended: (a). The backlog grows at intake, and a one-time decision spends operator attention without changing intake.
@@ -73,7 +73,7 @@ Each recommendation is valid until 2026-12-14; the architect re-checks it then.
 ## 7. Dissent
 
 - R-A (a): the bd and records panelists. A text key drifts with typing; the label is exact.
-- R-E (b): the records and adoption panelists. Leaving 897 items open by silence is a decision nobody made.
+- R-E (b): the records and adoption panelists. Leaving the 897 old untouched bd items open by silence is a decision nobody made.
 - First reader: the records panelist would also show the key in the ask ledger's display, because only 29 of 897 asks reach a board row.
 - idle-shadow: the attention panelist would cut the class filter now, since it has read near empty since it shipped.
 
