@@ -15,11 +15,11 @@ Each line was checked with one command; director main is `fae8514`, bd is the li
 - The director skill names bd only as something it reads: `SKILL.md:105` and `:116-117` say freebusy and idle-shadow write no bd record, `:117-121` read `bd ready` and the label convention, and `:171` and `:224` report bd links; `reference/*.md` never mention bd.
 - dws keeps what it last observed for each link and detects a move by comparing with it (`dws:443`, `dws:875-885`). That copy of bd status is the move detector, not a stale cache.
 - `dbi` reads each ticket's `description` to match it against an idea's path (`dbi:425-430`), which the board lifecycle relies on.
-- dws types `ask:` links but does not read them: "ask: is typed but not read until W5" (`dws:812-813`).
+- In dws an operator ask id travels as an `intake:I-<n>` link on a row; an `ask:` link is a Desk card id, not an ask id (`dws:51-53`, `INTAKE_LINK` at `dws:780`). `ask:` links are read today (`dws:1808`, `:3327`); the comment at `dws:812-813` that calls them unread is out of date.
 - idle-shadow (470 lines) pairs items by a `class:` label and a seat-eligibility file that "has no source in director yet" (`idle-shadow:53-55`). 8 of 1,903 open items carry a `class:` label.
 - bd, where "open" means status `open` throughout: 1,903 open, 1,462 closed. Weeks 37 to 47 created 2,114 items and closed 901 (Sunday-start weeks, MySQL `week()` mode 0; ISO weeks give 2,001 and 861), so intake runs about 2.3 times closure either way. 1,270 open items have not been updated since 2026-11-01; 897 of them were also created before 2026-10-01. 2 open items have an assignee; 8 items are in progress, and 6 of those have one.
 - The ask-to-ticket join today: 314 open items cite an `I-nnn` in description or notes; 57 of them in a `Refs: I-nnn` line. No item has an `ask:` label.
-- director's own figures (read by director, "greps and field counts, not an audit"): 897 asks, 570 answered, 287 with no close recorded; 681 link a relay entry and 29 a board row; 14 ask-ledger lines and 7 of 160 board rows mention a bd id.
+- director's own figures (read by director, "greps and field counts, not an audit"): 897 asks, 570 answered, 287 with no close recorded, and 40 closed another way (not-an-ask, carded, superseded or folded, `dws:48`); 681 link a relay entry and 29 a board row; 14 ask-ledger lines and 7 of 160 board rows mention a bd id.
 - A seat on a host that is not bd's cannot read bd without the bd password, and bd credentials are not rotated before the NATS redesign (operator, 2026-11-07, I-259).
 
 ## 2. What stays as it is
@@ -40,7 +40,7 @@ Each line was checked with one command; director main is `fae8514`, bd is the li
 ## 4. What to add
 
 - `[P]` **The ask key.** A seat that files a ticket for an ask writes the ask id on the ticket as a `Refs: I-nnn` line (R-A). Director never writes it.
-- `[P]` **One reader.** dws derives a row's `bd:` links from the key, read-only, and a derived link enters the row's observed state like a typed one, so refresh can still say "moved". dws becomes the first reader of the `ask:` link type.
+- `[P]` **One reader.** For each `intake:I-<n>` link on a row, dws derives the row's `bd:` links from the tickets whose key names that `I-<n>`, read-only, and a derived link enters the row's observed state like a typed one, so refresh can still say "moved". `ask:` links are Desk card ids and are not part of this join.
 - `[P]` **The unclosed asks.** A supervisor samples 20 of the 287 asks with no close recorded and counts how many were finished and never closed. Then one read-only join of the 287 ids against bd's `I-nnn` citations lists proposed closes. Nothing closes by itself and no ticket is filed.
 - `[P]` **Proxy cost.** For a month, count the requests a seat makes to its supervisor for a bd read (T5). That count decides whether a snapshot is ever worth building.
 
@@ -51,7 +51,7 @@ Flat, with the edges listed. The five tickets stay unfiled; the operator reads t
 | Ticket | Scope | Depends on |
 |---|---|---|
 | T1 | the filing rule for the ask key, a `Refs: I-nnn` line (R-A), stated where seats file tickets | |
-| T2 | dws derives `bd:` links from the key, into observed state, with tests | T1 |
+| T2 | dws derives `bd:` links from the key, joined on the row's `intake:I-<n>` links (not `ask:`, which holds card ids), into observed state, with tests | T1 |
 | T3 | the 20-ask sample and the read-only join of the 287, as a list of proposed closes | |
 | T4 | the note on the idea file withdrawing its two parts | |
 | T5 | the 2026-12-29 reading: key share, derived links, `class:` share and the month's bd proxy-request count; it proposes, never applies, the idle-shadow removal (code, seat-eligibility file and the `SKILL.md:116-127` text) and the R-F removal | T1, T2 |
