@@ -1,0 +1,82 @@
+# director and bd: one key, one reader, and less to keep
+
+- **Date:** 2026-11-30
+- **Status:** design for review. Nothing is built. Every requirement is provisional (`[P]`) until director rules; the rulings needed are in section 6.
+- **Author:** team arcaven, role architect, on a director commission (I-896).
+- **Method:** a 4ptdd party of four panelists (bd internals, records, operator attention, adoption), closed at round 3 of 4 by a forced vote. Two items stayed split 2 to 2 and are rulings here (section 6).
+
+A supervisor who wants to know which ticket an ask became, or whether an ask's work is done, answers it by hand today, because director and bd share no key. bd already cites asks (316 open items name an `I-nnn`), but only in prose, and director almost never cites bd (14 lines of the ask ledger, 7 of 160 board rows). This design adds one key that the filing seat writes and one read-only reader in director, removes two parts of an earlier idea that would have added work, and leaves the rest of director's records as they are.
+
+## 1. Premises, checked 2026-11-30
+
+Each line was checked with one command; director main is `fae8514`, bd is the live server.
+
+- director reads bd in three places and writes it nowhere: `skills/director/scripts/idle-shadow` (`bd ready`, counts and ids), `dws` (`bd show` for a row's `bd:` link, `dws:903-909`) and `dbi` (`bd sql`, `dbi:248`). A grep of `cmd/` and `skills/` for `bd create`, `update`, `close` or `dep` finds nothing.
+- The director skill's `SKILL.md` and `reference/*.md` never mention bd.
+- dws keeps what it last observed for each link and detects a move by comparing with it (`dws:443`, `dws:875-885`). That copy of bd status is the move detector, not a stale cache.
+- `dbi` reads each ticket's `description` to match it against an idea's path (`dbi:425-430`), which the board lifecycle relies on.
+- dws types `ask:` links but does not read them: "ask: is typed but not read until W5" (`dws:812-813`).
+- idle-shadow (470 lines) pairs items by a `class:` label and a seat-eligibility file that "has no source in director yet" (`idle-shadow:53-55`). 8 of 1,903 open items carry a `class:` label.
+- bd: 1,903 open, 1,462 closed. Weeks 37 to 47 created 2,114 items and closed 901, so intake runs about 2.3 times closure. 1,270 open items have not been updated since 2026-11-01; 897 of them were also created before 2026-10-01. 8 open items have an assignee and 8 are in progress.
+- The ask-to-ticket join today: 316 open items cite an `I-nnn` in description or notes; 57 of them in a `Refs: I-nnn` line. No item has an `ask:` label.
+- director's own figures (read by director, "greps and field counts, not an audit"): 897 asks, 570 answered, 287 with no close recorded; 681 link a relay entry and 29 a board row; 14 ask-ledger lines and 7 of 160 board rows mention a bd id.
+- A seat on a host that is not bd's cannot read bd without the bd password, and bd credentials are not rotated before the NATS redesign (operator, 2026-11-07, I-259).
+
+## 2. What stays as it is
+
+- `[P]` director reads bd and does not write it. Seats file and close tickets; director reads and proposes.
+- `[P]` Asks stay out of bd. An ask is an event with a requester, a reply and an expiry; the ask ledger keeps it. A ticket is filed only when someone intends to close the work, by the fleet's existing three-layer defect rule.
+- `[P]` dws keeps its observed link state, and dbi keeps its description read. Both were proposed for removal in round 1 and withdrawn once checked (section 1).
+- `[P]` The backlog is an intake problem, and director does not own it. The confirm-close diagnostic stays where it is (`aq hygiene`).
+- `[P]` No bd snapshot is built for seats that cannot reach bd. The supervisor proxy stays, and proxy requests are counted for a month before anything is built.
+
+## 3. What to remove
+
+- `[P]` Two parts of the idea `_kos/ideas/bd-for-agent-task-tracking.md` are withdrawn, and the idea file gets a note saying so:
+  - "an ask that closes an analysis opens one bd item per resulting piece": it multiplies intake that already runs at 2.3 times closure, and it files work nobody has committed to close;
+  - "routes and claims live in bd": 8 items carry an assignee, routes are messages, and a route in bd would be a second copy of what the ask ledger holds.
+- `[P]` idle-shadow's pairing half is measured, not cut yet: if fewer than 20 percent of items created between 2026-11-30 and 2026-12-29 carry a `class:` label, the pairing step and its seat-eligibility file are removed. The class filter stays as the instrument that measures it. Dissent: section 7.
+
+## 4. What to add
+
+- `[P]` **The ask key.** A seat that files a ticket for an ask writes the ask id on the ticket, in the form ruled under R-A. Director never writes it.
+- `[P]` **One reader.** dws derives a row's `bd:` links from the key, read-only, and a derived link enters the row's observed state like a typed one, so refresh can still say "moved". dws becomes the first reader of the `ask:` link type.
+- `[P]` **The unclosed asks.** A supervisor samples 20 of the 287 asks with no close recorded and counts how many were finished and never closed. Then one read-only join of the 287 ids against bd's `I-nnn` citations lists proposed closes. Nothing closes by itself and no ticket is filed.
+- `[P]` **Proxy cost.** For a month, count the requests a seat makes to its supervisor for a bd read. That count decides whether a snapshot is ever worth building.
+
+## 5. Proposed tickets (not filed)
+
+Flat, with the edges listed.
+
+| Ticket | Scope | Depends on |
+|---|---|---|
+| T1 | the filing rule for the ask key, in the form R-A rules, stated where seats file tickets | R-A |
+| T2 | dws derives `bd:` links from the key, into observed state, with tests | T1 |
+| T3 | the 20-ask sample and the read-only join of the 287, as a list of proposed closes | |
+| T4 | the note on the idea file withdrawing its two parts | |
+| T5 | the 2026-12-29 read: key share, derived links, `class:` share, proxy count, and the idle-shadow decision | T1, T2 |
+
+## 6. Rulings needed (director)
+
+Each recommendation is valid until 2026-12-14; the architect re-checks it then.
+
+- **R-A, the form of the ask key.** Split 2 to 2.
+  - (a) a label `ask:I-nnn`: exact, held in the labels table, and immune to `I-23` matching inside `I-230`.
+  - (b) a `Refs: I-nnn` line in the description: the habit already exists on 57 open items and adds no new convention.
+  - Recommended: (b), read with an anchored pattern (`Refs:`, then `I-`, digits and a word boundary), because it asks seats for nothing new. Its weakness is that it depends on how the author types it; T5 measures that.
+- **R-E, the 897 old untouched items.** Split 2 to 2.
+  - (a) leave them; nothing goes to the operator;
+  - (b) one proposal, offered once, with "leave them" as the default and a sell-by date.
+  - Recommended: (a). The backlog grows at intake, and a one-time decision spends operator attention without changing intake.
+- **R-F, the kill bar for T1 and T2.** On 2026-12-29: if fewer than 20 percent of new tickets for asks carry the key, or dws has derived no link, the key and its reader are removed. The 20 percent figure is the panel's judgement (one panelist proposed 25), not a measured baseline. Recommended: 20 percent, re-read with the first month's numbers.
+
+## 7. Dissent
+
+- R-A (a): the bd and records panelists. A text key drifts with typing; the label is exact.
+- R-E (b): the records and adoption panelists. Leaving 897 items open by silence is a decision nobody made.
+- First reader: the records panelist would also show the key in the ask ledger's display, because only 29 of 897 asks reach a board row.
+- idle-shadow: the attention panelist would cut the class filter now, since it has read near empty since it shipped.
+
+## 8. Record
+
+The party record (casting call, three rounds of briefs, replies and checks, the tally) is kept by the architect seat and is available to director on request.
