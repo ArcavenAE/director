@@ -19,8 +19,10 @@ bad() { echo "FAIL $1${2:+ -- $2}"; fail=$((fail+1)); }
 
 # One case per call, so every miss shows in one run. Each prints its reason on a miss.
 # The program sits in its own function: bash 3.2 misreads a here-document inside $(...).
+# It exits 3 on a miss, so a broken program (any other status) reads as broken and not
+# as a finding about the template. -I keeps the working directory off its import path.
 run_case() { # NAME
-  python3 - "$rt" "$1" <<'PY'
+  python3 -I - "$rt" "$1" <<'PY'
 import re, sys
 
 path, case = sys.argv[1], sys.argv[2]
@@ -31,7 +33,7 @@ NAMES = ["Situation", "Mission", "Execution", "Sustainment", "Command and signal
 def need(cond, why):
     if not cond:
         print(why)
-        sys.exit(1)
+        sys.exit(3)
 
 def squash(s):
     return " ".join(s.split())
@@ -92,8 +94,13 @@ else:
 PY
 }
 check() { # NAME BEHAVIOR
-  local out
-  if out="$(run_case "$1" 2>&1)"; then ok "$1"; else bad "$1" "$2: $out"; fi
+  local out rc=0
+  out="$(run_case "$1" 2>&1)" || rc=$?
+  case "$rc" in
+    0) ok "$1" ;;
+    3) bad "$1" "$2: $out" ;;
+    *) bad "$1" "the check broke (exit $rc), which says nothing about the template: $out" ;;
+  esac
 }
 
 check first_line "the WARNO form opens with its fixed first line"
