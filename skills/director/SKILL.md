@@ -428,8 +428,8 @@ hook's three-line checklist asks about:
    notice wakes the session. Do not send an INFORM that only acknowledges a
    message ("ACK", "received", "noted"): it wakes the receiver for a turn that
    asks nothing. Send one when it carries a result, a ruling or a change of
-   state the receiver acts on; `report_status` is the signal for working and
-   blocked-on.
+   state the receiver acts on, or a WARNO; `report_status` is the signal for
+   working and blocked-on.
 2. Record the drain. The shim writes `last-drain` when the batch wait in step 1 returns with `remaining` 0. If step 1 ended on the silence note or a single-message wait, run `${DIRECTOR_HOME:-$HOME/.director}/bin/standing-hook beat` yourself.
 3. Read answered Desk cards and refresh the snapshot: `desk-snapshot write`.
    This gives `desk-snapshot.json`. Read page picks beside it: export the work ledger
@@ -626,6 +626,24 @@ every session reads it, and not in a memory.
 
 A correction or addendum to an order already sent names that order as
 "FRAGO to <message id>" (`reference/relay-template.md`).
+
+## Warning orders (WARNO)
+
+A WARNO is notice of an order that is to follow, so that seats can prepare while
+the order is still being written. WARNO, OPORD (the full order) and FRAGO (a
+change to an order) are one family. Send one when work is coming that seats can
+start preparing for before its order is ready, for example an ask about to land
+or an account near its limit. Director issues fleet WARNOs; a team supervisor
+issues its own team's. The form, and how a WARNO is changed or withdrawn, are in
+`reference/relay-template.md`.
+
+- Preparation reads start on receipt.
+- A spike or a draft that changes state needs its own grant, and so does
+  scaling, hibernating, moving an account or casting a seat.
+- Nothing changes state on silence or on a clock (SOUL section 8, ADR-007). The
+  "valid until" date marks when the notice must be re-checked, and nothing runs
+  on it.
+- A WARNO that names another team's seats goes through that team's supervisor.
 
 ## Capture triggers
 
