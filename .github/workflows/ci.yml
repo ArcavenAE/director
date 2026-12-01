@@ -1,8 +1,11 @@
 # What this workflow does not cover, so a green check is read for what it is:
 #   - scripts/: its verifiers (verify-install.sh and director-install) are not run here;
-#     verify-skill-ledger.sh is, in the skill-verifiers job. draft-sweep and its verifier live in skills/director/scripts/.
-#   - sim/twin/verify-cast-launch.sh is not run here; the recipes job runs its cases 4 and 6
-#     as a data table (sim/twin/parity-table.sh) against cast-launch.sh.
+#     verify-skill-ledger.sh is, in the skill-verifiers job, and verify-director-tape-bus.sh is,
+#     in the hub-verifiers job (it runs in CI only, never on a fleet host). draft-sweep and its verifier live in skills/director/scripts/.
+#   - sim/twin/verify-cast-roles-test.sh runs in the cast-roles job over fixtures only; the real
+#     manifests are in a private repository, so run sim/twin/verify-cast-roles.sh on them by hand.
+#   - sim/twin/verify-cast-launch.sh runs in full in the cast-launch job, on stubs only; the recipes
+#     job also runs its cases 4 and 6 as a data table (sim/twin/parity-table.sh) against cast-launch.sh.
 #   - probe/: 23 shell scripts, 8 of them verify-*.sh, most of which need a live broker or
 #     hub and the nats CLI, and a second Go module (probe/leaf-fabric/fabtool)
 #     that the go vet and go test below never reach, since the Go job works in
@@ -74,7 +77,7 @@ jobs:
         run: go vet ./...
 
       - name: Run tests with the race detector
-        run: go test ./... -v -count=1 -race
+        run: go test ./... -v -count=1 -race -timeout 18m
 
   skill-verifiers:
     name: Skill script verifiers
@@ -130,6 +133,47 @@ jobs:
         # runs every case even after a miss and exits nonzero on any.
         run: bash scripts/verify-recipes.sh
 
+  cast-launch:
+    name: Cast launcher cases (stubs)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run every cast-launch case against cast-launch.sh
+        # Claude, the shim, tmux, the wardrobe root and slice.sh are all stubs, and the
+        # script runs under env -i with its own scratch home, so nothing connects and
+        # no session is cast. It exits nonzero on any miss.
+        run: bash sim/twin/verify-cast-launch.sh
+
+  cast-roles:
+    name: Cast roles resolve (fixtures, not required)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the cast-role cases over the fixtures
+        # Structural: does each fixture role resolve to a wardrobe role. It reads the
+        # fixtures in sim/twin/fixtures/cast-roles and not the real manifests, which
+        # live in a private repository. It is not a required check; whether it
+        # becomes one is the operator's setting.
+        run: bash sim/twin/verify-cast-roles-test.sh
+
   hub-verifiers:
     name: Hub provisioning verifiers
     runs-on: ubuntu-26.04
@@ -145,8 +189,9 @@ jobs:
           persist-credentials: false
 
       - name: Install nats-server and the nats CLI
-        # Both verifiers exit 2 when nats-server, nats, jq or python3 is not on
-        # PATH; jq and python3 ship on the runner image. The nats-server pin is
+        # The hub verifiers exit 2 when nats-server, nats, jq or python3 is not on
+        # PATH, and the tape bus verifier when nats-server, nats, python3 or pgrep is not;
+        # jq, python3 and pgrep ship on the runner image. The nats-server pin is
         # the Go job's. The CLI is pinned the same way: bump the version and
         # the checksum together, taking the checksum from the release's
         # SHA256SUMS. Each download is checked before it is unpacked.
@@ -173,11 +218,11 @@ jobs:
           "${RUNNER_TEMP}/nats-bin/nats" --version
 
       - name: Run each hub verifier with bash
-        # Both, one at a time, even after a failure, so one run shows every miss.
+        # All three, one at a time, even after a failure, so one run shows every miss.
         run: |
           set -uo pipefail
           failed=()
-          for f in probe/nats-global-tier/hub/verify-provision-raise.sh probe/nats-global-tier/hub/verify-start-provision.sh; do
+          for f in probe/nats-global-tier/hub/verify-provision-raise.sh probe/nats-global-tier/hub/verify-start-provision.sh scripts/verify-director-tape-bus.sh; do
             echo "::group::${f}"
             if bash "$f"; then echo "ok ${f}"; else echo "::error file=${f}::${f} failed"; failed+=("$f"); fi
             echo "::endgroup::"

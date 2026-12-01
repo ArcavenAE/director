@@ -177,6 +177,104 @@ else
     || bad "missing-shim refusal message" "$(cat "$root/out/stderr")"
 fi
 
+# --- the wardrobe root defaults to the sideshow store (aae-orc-s0qqb) ---------
+# Once wardrobe installs as a pack, the store holds packs/wardrobe/<version>/ with
+# contents/ and scripts/, and current names the active version. With no
+# WARDROBE_ROOT, the launcher reads <store>/packs/wardrobe/current/contents when
+# that exists, hands slice.sh the resolved version path (never the word current),
+# and falls back to the checkout path when it does not. The store is
+# $SIDESHOW_HOME, else $HOME/.local/share/sideshow (sideshow's SideshowDir).
+mkpack() { # store, version: an installed wardrobe pack with a recording slice.sh
+  mkdir -p "$1/packs/wardrobe/$2/contents/roles" "$1/packs/wardrobe/$2/scripts"
+  cp "$root/wardrobe/scripts/slice.sh" "$1/packs/wardrobe/$2/scripts/slice.sh"
+  # the stub records into ../../out of its own path, which is packs/wardrobe/out here
+  mkdir -p "$1/packs/wardrobe/out"
+}
+store_cast() { # extra KEY=VALUE pairs; HOME is the harness root, WARDROBE_ROOT is unset
+  rm -f "$root/out/claude.args"
+  env -i \
+    PATH="$root/bin:/usr/bin:/bin" HOME="$root" TMPDIR="$root" \
+    MARVEL_ROLE=builder MARVEL_SESSION=verify-store-0 \
+    DIRECTOR_SHIM_BIN="$root/bin/director-mcp" TWIN_CWD="$root" \
+    DIRECTOR_TEAM=fleet DIRECTOR_WORKSPACE=verifyws \
+    "$@" "$LAUNCH" >"$root/out/stdout" 2>"$root/out/stderr"
+}
+slice_root() { head -n 1 "$1/packs/wardrobe/out/slice.args"; }
+
+store="$root/store"
+mkpack "$store" 0.3.0
+ln -s 0.3.0 "$store/packs/wardrobe/current"
+if store_cast SIDESHOW_HOME="$store"; then
+  got="$(slice_root "$store")"
+  [[ "$got" == "$store/packs/wardrobe/0.3.0/contents" ]] \
+    && ok "store with current -> 0.3.0: slice.sh gets the resolved version path, not 'current'" \
+    || bad "store default resolves current" "slice root was '$got'"
+else
+  bad "a cast with current -> 0.3.0 in the sideshow store" "$(cat "$root/out/stderr")"
+fi
+
+# the same store at sideshow's own default location, no SIDESHOW_HOME
+dstore="$root/.local/share/sideshow"
+mkpack "$dstore" 0.4.1
+ln -s 0.4.1 "$dstore/packs/wardrobe/current"
+if store_cast; then
+  got="$(slice_root "$dstore")"
+  [[ "$got" == "$dstore/packs/wardrobe/0.4.1/contents" ]] \
+    && ok "no SIDESHOW_HOME: the store under ~/.local/share/sideshow is read" \
+    || bad "default store location" "slice root was '$got'"
+else
+  bad "a cast with the default sideshow store" "$(cat "$root/out/stderr")"
+fi
+
+# an absolute current is followed as it stands
+astore="$root/astore"
+mkpack "$astore" 0.5.0
+ln -s "$astore/packs/wardrobe/0.5.0" "$astore/packs/wardrobe/current"
+if store_cast SIDESHOW_HOME="$astore"; then
+  got="$(slice_root "$astore")"
+  [[ "$got" == "$astore/packs/wardrobe/0.5.0/contents" ]] \
+    && ok "an absolute current symlink resolves to its version path" \
+    || bad "absolute current" "slice root was '$got'"
+else
+  bad "a cast with an absolute current link" "$(cat "$root/out/stderr")"
+fi
+
+# an explicit WARDROBE_ROOT still wins over the store. The earlier casts left their
+# own record in $root/out/slice.args (same root), and store_cast clears only
+# claude.args, so clear the record first: a stale one would let this case pass when
+# the store overrode the explicit root (the store's stub writes elsewhere).
+rm -f "$root/out/slice.args"
+if store_cast SIDESHOW_HOME="$store" WARDROBE_ROOT="$root/wardrobe/contents"; then
+  [[ "$(head -n 1 "$root/out/slice.args")" == "$root/wardrobe/contents" ]] \
+    && ok "WARDROBE_ROOT set: it wins over the sideshow store" \
+    || bad "explicit WARDROBE_ROOT" "slice root was '$(head -n 1 "$root/out/slice.args")'"
+else
+  bad "a cast with WARDROBE_ROOT and a store" "$(cat "$root/out/stderr")"
+fi
+
+# no wardrobe in the store: the checkout path is the default, as before
+estore="$root/estore"; mkdir -p "$estore/packs"
+mkdir -p "$root/.local/share/wardrobe/contents/roles" "$root/.local/share/wardrobe/scripts" "$root/.local/share/out"
+cp "$root/wardrobe/scripts/slice.sh" "$root/.local/share/wardrobe/scripts/slice.sh"
+if store_cast SIDESHOW_HOME="$estore"; then
+  [[ "$(head -n 1 "$root/.local/share/out/slice.args")" == "$root/.local/share/wardrobe/contents" ]] \
+    && ok "a store with no wardrobe pack: the checkout default is used" \
+    || bad "checkout fallback" "slice root was '$(head -n 1 "$root/.local/share/out/slice.args" 2>&1)'"
+else
+  bad "a cast with an empty store and a checkout" "$(cat "$root/out/stderr")"
+fi
+
+# a current link whose contents/ is missing is not a wardrobe root: fall back too
+bstore="$root/bstore"; mkdir -p "$bstore/packs/wardrobe/0.6.0"
+ln -s 0.6.0 "$bstore/packs/wardrobe/current"
+if store_cast SIDESHOW_HOME="$bstore"; then
+  [[ "$(head -n 1 "$root/.local/share/out/slice.args")" == "$root/.local/share/wardrobe/contents" ]] \
+    && ok "current without contents/: the checkout default is used" \
+    || bad "current without contents" "slice root was '$(head -n 1 "$root/.local/share/out/slice.args" 2>&1)'"
+else
+  bad "a cast with a store whose current has no contents" "$(cat "$root/out/stderr")"
+fi
+
 # --- the session's role reaches the shim, so it reads its role inbox ----------
 # Without it the shim holds no role, role://<team>/<role> mail is accepted and
 # never read, and the roster cannot resolve a holder.
@@ -462,6 +560,57 @@ else
   bad "test-architect-b cast" "$(cat "$root/out/stderr")"
 fi
 
+# --- I-852 A/B seats: a name pattern, the builder role, scope only from CAST_SCOPE ---
+# ab852-p1a to ab852-p3b have no wardrobe role of their own, so without a row each
+# slices a role named after itself and slice.sh refuses it. One pattern row maps them
+# to builder with an empty default scope, and they need CAST_SCOPE.
+for abrole in ab852-p1a ab852-p3b; do
+  if cast "$abrole" CAST_SCOPE="AB-SCOPE-MARK only"; then
+    grep -q "stub slice for builder$" "$root/out/claude.args" \
+      && ok "$abrole: slices the builder role" \
+      || bad "$abrole: slices the builder role" "$(cat "$root/out/claude.args")"
+    grep -q "recorded by the supervisor: AB-SCOPE-MARK only." "$root/out/claude.args" \
+      && ok "$abrole: the scope comes from CAST_SCOPE" \
+      || bad "$abrole: the scope comes from CAST_SCOPE" "$(cat "$root/out/claude.args")"
+  else
+    bad "$abrole cast with CAST_SCOPE" "$(cat "$root/out/stderr")"
+  fi
+  if cast "$abrole"; then
+    bad "$abrole: a cast with CAST_SCOPE unset was allowed" "$(cat "$root/out/claude.args")"
+  else
+    grep -q "CAST_SCOPE" "$root/out/stderr" \
+      && ok "$abrole: with CAST_SCOPE unset the cast is refused, naming CAST_SCOPE" \
+      || bad "$abrole: the refusal does not name CAST_SCOPE" "$(cat "$root/out/stderr")"
+    [[ ! -e "$root/out/claude.args" ]] \
+      && ok "$abrole: the refused cast never launched claude" \
+      || bad "$abrole: the refused cast launched claude"
+  fi
+done
+
+# --- rows carried over from the installed copy: mythos-architect and builder-i804 ----
+for pairrole in mythos-architect:architect builder-i804:builder; do
+  mrole="${pairrole%%:*}"; wrole="${pairrole##*:}"
+  if cast "$mrole" CAST_SCOPE="ROW-SCOPE-MARK"; then
+    grep -q "stub slice for $wrole$" "$root/out/claude.args" \
+      && ok "$mrole: slices the $wrole role" \
+      || bad "$mrole: slices the $wrole role" "$(cat "$root/out/claude.args")"
+  else
+    bad "$mrole cast" "$(cat "$root/out/stderr")"
+  fi
+done
+
+# builder-i804 carries no scope text of its own either, so it needs CAST_SCOPE too.
+if cast builder-i804; then
+  bad "builder-i804: a cast with CAST_SCOPE unset was allowed" "$(cat "$root/out/claude.args")"
+else
+  grep -q "CAST_SCOPE" "$root/out/stderr" \
+    && ok "builder-i804: with CAST_SCOPE unset the cast is refused, naming CAST_SCOPE" \
+    || bad "builder-i804: the refusal does not name CAST_SCOPE" "$(cat "$root/out/stderr")"
+  [[ ! -e "$root/out/claude.args" ]] \
+    && ok "builder-i804: the refused cast never launched claude" \
+    || bad "builder-i804: the refused cast launched claude"
+fi
+
 # --- clean-room mode: a per-seat config directory, no shim, a settings dry run ---
 # wardrobe finding-wardrobe-keku items 1, 3 and 4. CAST_CLEAN_ROOM_DIR names a
 # fresh per-seat CLAUDE_CONFIG_DIR outside the operator's; the seat gets no
@@ -699,6 +848,7 @@ echo "$*" >> "$FAKE/calls"
 while [[ "${1:-}" == -S || "${1:-}" == -L ]]; do shift 2; done
 case "${1:-}" in
   capture-pane) [[ -f "$FAKE/hang_capture" ]] && sleep 8
+                [[ -f "$FAKE/fail_capture_after_press" && -f "$FAKE/keys" ]] && exit 1
                 if [[ -f "$FAKE/late_dialog" && ! -f "$FAKE/slept" ]]; then touch "$FAKE/slept"; sleep 1.7; fi
                 [[ -f "$FAKE/slow_capture" && -f "$FAKE/keys" ]] && sleep 0.3
                 if [[ -f "$FAKE/pressed" ]]; then cat "$FAKE/after"; else cat "$FAKE/before"; fi ;;
@@ -791,6 +941,16 @@ hrun 5
 [[ "$hrc" == 3 && "$(nkeys)" == 1 && "$hout" == *"devch: dialog still shown after the press"* ]] \
   && ok "devch: a slow last capture does not turn a dialog that stays into one that went" \
   || bad "devch: dialog stays, slow last capture" "rc=$hrc keys=$(nkeys) out=$hout"
+
+# the key is sent and every capture after it fails: the screen after the press was never
+# seen, so the helper must say it could not read it and must not claim the dialog is
+# still shown. One key, exit 3.
+hreset; good_dialog > "$fake/before"; : > "$fake/fail_capture_after_press"
+hrun 5
+[[ "$hrc" == 3 && "$(nkeys)" == 1 && "$hout" == *"devch: the screen could not be read after the press"* \
+   && "$hout" != *"dialog still shown"* ]] \
+  && ok "devch: unreadable captures after the press are not reported as a dialog still shown" \
+  || bad "devch: unreadable after the press" "rc=$hrc keys=$(nkeys) out=$hout"
 
 # the dialog goes but no composer appears: reported, exit 3
 hreset; good_dialog > "$fake/before"; printf '%s\n' ' starting up' > "$fake/after"

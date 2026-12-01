@@ -654,10 +654,12 @@ func (g *globalTier) startAtHead(ctx context.Context, cfg *jetstream.ConsumerCon
 
 // firstGenerationNoPredecessor reports whether the seat is generation 1 of its
 // replica and names no predecessor: the only seat for which a probe error
-// leaves nothing earlier that a head start could skip.
+// leaves nothing earlier that a head start could skip. A link that names the
+// seat itself is a restart in place, which does have an earlier session
+// (director ruling 01M7R30K4C), though predecessorID returns no link for it.
 func firstGenerationNoPredecessor(agentID string) bool {
 	me, ok := parseGenID(agentID)
-	return ok && me.gen == 1 && predecessorID(agentID) == ""
+	return ok && me.gen == 1 && predecessorName() != agentID && predecessorID(agentID) == ""
 }
 
 // skippedPhrase says how many earlier messages a head start did not deliver,
@@ -941,8 +943,12 @@ func (g *globalTier) restore(ctx context.Context, agentID, instance string) (boo
 // from here (both are "no responders", by design, because the hub pushes the
 // permission set down so the leaf refuses locally at once).
 func hubHint(cfg globalConfig) string {
-	return fmt.Sprintf("the hub is reached through the local broker's leaf link in domain %q; a down link and a credential that does not grant this cluster's stream both surface as no responders", cfg.Domain)
+	return fmt.Sprintf("the hub is reached through the local broker's leaf link in domain %q; a down link and a credential that does not grant this cluster's stream both surface as no responders, and a publish the local broker refuses for lack of permission surfaces as a timeout", cfg.Domain)
 }
+
+// localRefusalPhrase says a publish was refused by the broker the shim is
+// connected to, which is a permission on this cluster, not the hub or the link.
+const localRefusalPhrase = "permission denied by the local broker"
 
 // receive is the global long-poll. Two things differ from the local one, and
 // both are consequences of the hub stream being SHARED: the shim is not the
@@ -1214,7 +1220,12 @@ func (g *globalTier) publish(ctx context.Context, e *Envelope, body []byte) (*je
 	start := time.Now()
 	ack, err := g.js.PublishMsg(ctx, msg)
 	if err != nil {
-		err = g.violations.explain(msg.Subject, start, err)
+		// A publish the local broker refused is said so, and carries no hint
+		// about the link: the hint would send the diagnosis to the hub
+		// (director#157, aae-orc I-927 B).
+		if _, ok := g.violations.since(msg.Subject, start); ok {
+			return nil, fmt.Errorf("global publish to %s (%s) failed: %s: %w", e.Recipient.Address, msg.Subject, localRefusalPhrase, g.violations.explain(msg.Subject, start, err))
+		}
 		// No responders and a timeout are the two shapes a refused or
 		// unreachable hub takes, and both are a tool error: the send is not
 		// queued, not retried, and must not read as accepted (brief 8

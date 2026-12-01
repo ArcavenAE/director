@@ -64,8 +64,8 @@ GOOD_REVIEW="$(review reviewer APPROVED 2026-09-28T11:00:00Z)"
 view() { # state draft merge-state [rollup-json]; LABELS is the label names, comma separated
   local labels="" l list="${LABELS-}"
   for l in ${list//,/ }; do labels="${labels:+$labels,}{\"name\":\"$l\"}"; done
-  printf '{"state":"%s","isDraft":%s,"mergeStateStatus":"%s","baseRefName":"%s","headRefName":"feat/x","headRefOid":"abc1234def5678","statusCheckRollup":%s,"author":{"login":"builder"},"commits":[{"oid":"0000000old","committedDate":"2026-09-27T09:00:00Z"},{"oid":"abc1234def5678","committedDate":"%s"}],"reviews":[%s],"labels":[%s]}\n' \
-    "$1" "$2" "$3" "${BASE-main}" "${4:-[]}" "$HEAD_AT" "${REVIEWS-$GOOD_REVIEW}" "$labels"
+  printf '{"state":"%s","isDraft":%s,"mergeStateStatus":"%s","baseRefName":"%s","headRefName":"%s","headRefOid":"abc1234def5678","statusCheckRollup":%s,"author":{"login":"builder"},"commits":[{"oid":"0000000old","committedDate":"2026-09-27T09:00:00Z"},{"oid":"abc1234def5678","committedDate":"%s"}],"reviews":[%s],"labels":[%s]}\n' \
+    "$1" "$2" "$3" "${BASE-main}" "${HEAD_REF-feat/x}" "${4:-[]}" "$HEAD_AT" "${REVIEWS-$GOOD_REVIEW}" "$labels"
 }
 SUCCESS_RUN='{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}'
 SKIPPED_RUN='{"__typename":"CheckRun","name":"harden","status":"COMPLETED","conclusion":"SKIPPED"}'
@@ -508,6 +508,20 @@ if [[ -r "$fx/state/workstreams.jsonl" ]]; then ok "(skipped: the ledger stays r
 chmod 600 "$fx/state/workstreams.jsonl" 2>/dev/null || true
 fixture; view OPEN false CLEAN > "$fx/view.json"
 MERGE_GUARD_DWS="$root/no-such-dws" expect_stop "a dws that cannot be run STOPs" "dws not found"
+
+# --- a Red Gate branch is never the merged branch ----------------------------------
+# The head branch comes from the same gh pr view as every other field. Only a name
+# that starts with redgate/ is refused; a name that merely contains it is not.
+fixture; HEAD_REF="redgate/marvel-1634" view OPEN false CLEAN "[$SUCCESS_RUN]" > "$fx/view.json"
+expect_stop "a PR whose head branch starts with redgate/: STOP" "Red Gate branch is never the merged branch"
+fixture; HEAD_REF="redgate/marvel-1634" view OPEN false CLEAN "[$SUCCESS_RUN]" > "$fx/view.json"
+expect_stop "the redgate/ STOP names the head branch" "redgate/marvel-1634"
+fixture; HEAD_REF="redgate/x" view OPEN false CLEAN "[$SUCCESS_RUN]" > "$fx/view.json"
+expect_stop "a redgate/ head stops even with checks green and an approval" "redgate/x"
+fixture; HEAD_REF="build/marvel/redgate/x" view OPEN false CLEAN > "$fx/view.json"
+expect_proceed "a head that contains redgate/ but does not start with it: PROCEED"
+fixture; HEAD_REF="redgate-fix" view OPEN false CLEAN > "$fx/view.json"
+expect_proceed "a head named redgate-fix, no slash after redgate: PROCEED"
 
 # --- usage --------------------------------------------------------------------------
 fixture

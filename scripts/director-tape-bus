@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# A throwaway NATS bus for the director tapes, so a recording never touches a
+# live bus (aae-orc-xdoce). It starts one nats-server on 127.0.0.1, on a port of
+# its own, with JetStream in a scratch directory, and provisions the streams and
+# the bucket the README's "Run the bus" section declares.
+#
+#   director-tape-bus start [--dir DIR]   start the bus, print NATS_URL and TAPE_BUS_DIR
+#   director-tape-bus status DIR          print them again while the server runs
+#   director-tape-bus stop DIR            end the server it started, by pid
+#
+# DIR is empty or absent at start; the default is a new directory under TMPDIR.
+# It holds the store, the log, the config, the url, the pid and the server's own
+# HOME. The server runs under env -i, so no NATS_*, DIRECTOR_* or MARVEL_*
+# variable of the caller reaches it, and the script reads none of them.
+# DIRECTOR_TAPE_BUS_PORT asks for a port. The live ports of the hub and the
+# local broker are refused, and so is a port that is already bound (tested by
+# binding it, never by connecting to it).
+#
+# Exit codes: 0 done, 1 refused or failed, 2 a tool or an argument is missing.
+# This script removes nothing; the scratch directory is left for the caller.
+set -euo pipefail
+
+LIVE_PORTS="3307 4222 4242 6785 7422 7442 8222 8242"
+
+die() { echo "director-tape-bus: $1" >&2; exit "${2:-1}"; }
+usage() { echo "usage: director-tape-bus start [--dir DIR] | status DIR | stop DIR" >&2; exit 2; }
+
+is_live_port() {
+  local p
+  for p in $LIVE_PORTS; do [[ "$1" == "$p" ]] && return 0; done
+  return 1
+}
+
+# port_free PORT: true when nothing holds 127.0.0.1:PORT. It binds and never connects.
+port_free() {
+  python3 -I -c '
+import socket, sys
+s = socket.socket()
+try:
+    s.bind(("127.0.0.1", int(sys.argv[1])))
+except OSError:
+    sys.exit(1)
+' "$1"
+}
+
+pick_port() {
+  local port
+  for _ in $(seq 1 50); do
+    port="$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+    is_live_port "$port" && continue
+    echo "$port"; return 0
+  done
+  die "no free port found"
+}
+
+# cmdline PID: the command line of a process, or nothing.
+cmdline() {
+  if [[ -r "/proc/$1/cmdline" ]]; then
+    tr '\0' ' ' <"/proc/$1/cmdline"
+  else
+    ps -o command= -p "$1" 2>/dev/null || true
+  fi
+}
+
+alive() { kill -0 "$1" 2>/dev/null; }
+
+# cli DIR ARGS...: the nats CLI, in the bus's own home and a clean environment.
+cli() {
+  local dir="$1"; shift
+  env -i PATH="$PATH" HOME="$dir/home" TMPDIR="$dir/tmp" nats "$@" </dev/null
+}
+
+read_url() { sed -n 's/^NATS_URL=//p' "$1/url" 2>/dev/null | head -n 1; }
+
+start() {
+  local dir=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dir) [[ $# -ge 2 ]] || usage; dir="$2"; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+
+  command -v nats-server >/dev/null || die "nats-server is not on PATH" 2
+  command -v nats >/dev/null || die "the nats CLI is not on PATH" 2
+  command -v python3 >/dev/null || die "python3 is not on PATH" 2
+
+  # Every refusal comes before anything is created or started.
+  local port="${DIRECTOR_TAPE_BUS_PORT:-}"
+  if [[ -n "$port" ]]; then
+    [[ "$port" =~ ^[0-9]+$ ]] || die "DIRECTOR_TAPE_BUS_PORT '$port' is not a port number"
+    is_live_port "$port" && die "port $port is a live bus port and is refused"
+    port_free "$port" || die "port $port is already in use"
+  fi
+  if [[ -n "$dir" && -e "$dir" ]]; then
+    [[ -d "$dir" ]] || die "$dir exists and is not a directory"
+    [[ -z "$(ls -A "$dir")" ]] || die "$dir is not empty"
+  fi
+
+  [[ -n "$port" ]] || port="$(pick_port)"
+  if [[ -z "$dir" ]]; then
+    dir="$(mktemp -d "${TMPDIR:-/tmp}/director-tape-bus.XXXXXX")"
+  else
+    mkdir -p "$dir"
+  fi
+  dir="$(cd "$dir" && pwd)"
+  mkdir -p "$dir/home" "$dir/tmp" "$dir/store"
+
+  local url="nats://127.0.0.1:$port"
+  cat >"$dir/nats-server.conf" <<EOF
+listen: 127.0.0.1:$port
+server_name: tape_bus
+jetstream {
+  store_dir: "$dir/store"
+}
+log_file: "$dir/server.log"
+EOF
+
+  env -i PATH="$PATH" HOME="$dir/home" TMPDIR="$dir/tmp" \
+    nats-server -c "$dir/nats-server.conf" >"$dir/server.out" 2>&1 </dev/null &
+  local pid=$!
+  printf '%s\n' "$pid" >"$dir/pid"
+  printf 'NATS_URL=%s\n' "$url" >"$dir/url"
+
+  local up=""
+  for _ in $(seq 1 100); do
+    if ! alive "$pid"; then break; fi
+    if cli "$dir" -s "$url" server check connection >/dev/null 2>&1; then up=1; break; fi
+    sleep 0.1
+  done
+  if [[ -z "$up" ]]; then
+    alive "$pid" && kill -TERM "$pid" 2>/dev/null || true
+    die "the server did not answer at $url; see $dir/server.log and $dir/server.out"
+  fi
+
+  if ! provision "$dir" "$url"; then
+    kill -TERM "$pid" 2>/dev/null || true
+    tail -n 20 "$dir/provision.log" >&2 || true
+    die "provisioning the streams failed; see $dir/provision.log"
+  fi
+
+  printf 'NATS_URL=%s\nTAPE_BUS_DIR=%s\n' "$url" "$dir"
+}
+
+# provision DIR URL: the streams and the bucket of the README's "Run the bus".
+provision() {
+  local dir="$1" url="$2" log="$1/provision.log"
+  {
+    cli "$dir" -s "$url" stream add AGENT_INBOX \
+      --subjects 'agent.*.*.*.inbox,agent.*.*.role.*.inbox' \
+      --storage file --retention limits --max-age 168h --max-msg-size 65536 \
+      --dupe-window 2m --replicas 1 --defaults
+    cli "$dir" -s "$url" stream add AGENT_AUDIT \
+      --subjects 'agent.audit' \
+      --storage file --retention limits --max-age 720h --replicas 1 --defaults
+    cli "$dir" -s "$url" kv add AGENT_STATE --ttl 90s --storage file
+  } >"$log" 2>&1
+}
+
+status() {
+  local dir="${1:-}"
+  [[ -n "$dir" && -d "$dir" ]] || usage
+  dir="$(cd "$dir" && pwd)"
+  local pid
+  pid="$(head -n 1 "$dir/pid" 2>/dev/null || true)"
+  if [[ -z "$pid" ]] || ! alive "$pid"; then die "no server is running for $dir"; fi
+  [[ "$(cmdline "$pid")" == *"$dir/nats-server.conf"* ]] || die "pid $pid is not the server of $dir"
+  printf 'NATS_URL=%s\nTAPE_BUS_DIR=%s\n' "$(read_url "$dir")" "$dir"
+}
+
+stop() {
+  local dir="${1:-}"
+  [[ -n "$dir" && -d "$dir" ]] || usage
+  dir="$(cd "$dir" && pwd)"
+  local pid
+  pid="$(head -n 1 "$dir/pid" 2>/dev/null || true)"
+  if [[ -z "$pid" ]] || ! alive "$pid"; then
+    echo "no server is running for $dir"
+    return 0
+  fi
+  # Only the server this script started: its command line names this directory's config.
+  local cmd
+  cmd="$(cmdline "$pid")"
+  if [[ "$cmd" != *nats-server* || "$cmd" != *"$dir/nats-server.conf"* ]]; then
+    die "pid $pid in $dir/pid is not the server of this bus ($cmd); leaving it running"
+  fi
+  kill -TERM "$pid"
+  for _ in $(seq 1 50); do alive "$pid" || break; sleep 0.1; done
+  if alive "$pid"; then
+    kill -KILL "$pid" 2>/dev/null || true
+    for _ in $(seq 1 20); do alive "$pid" || break; sleep 0.1; done
+  fi
+  alive "$pid" && die "pid $pid did not end"
+  echo "stopped pid $pid"
+}
+
+[[ $# -ge 1 ]] || usage
+command="$1"; shift
+case "$command" in
+  start) start "$@" ;;
+  status) status "$@" ;;
+  stop) stop "$@" ;;
+  *) usage ;;
+esac

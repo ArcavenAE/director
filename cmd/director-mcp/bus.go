@@ -99,6 +99,9 @@ type Bus struct {
 	// sentCls is the cue's receiver classifier, set by attachCue when the
 	// class-aware cue is on; nil otherwise.
 	sentCls *classifier
+	// ownCls is the drain's classifier when the cue has none (drain_tier.go).
+	ownCls     *classifier
+	ownClsOnce sync.Once
 	// cueSampling reports whether the cue watcher samples the pending tracker;
 	// nil when the cue is off.
 	cueSampling func() bool
@@ -115,6 +118,8 @@ type Bus struct {
 	handled *handledState
 	// watch is the presence watch (presencewatch_shim.go); nil when off.
 	watch *presenceWatcher
+	// stall is the stall ring (stallring_shim.go); nil when off.
+	stall *stallRingRunner
 	// localMu guards consumer and local: a rebuild replaces the consumer
 	// (localrecover.go), and the cue watcher reads it on another goroutine.
 	localMu sync.Mutex
@@ -184,12 +189,49 @@ func dial(url string, self Sender) (*nats.Conn, jetstream.JetStream, error) {
 	return dialRing(url, self, nil)
 }
 
+// The reconnect timing and the closed-connection report are variables so a test
+// can shorten the wait and capture the report; production never changes them
+// (aae-orc I-870).
+var (
+	dialReconnectWait      = nats.DefaultReconnectWait
+	dialReconnectJitter    = nats.DefaultReconnectJitter
+	dialReconnectJitterTLS = nats.DefaultReconnectJitterTLS
+	// closedReport says that a bus connection ended without being asked to.
+	closedReport = func(name string, err error) {
+		fmt.Fprintf(os.Stderr, "director-mcp: bus connection %s closed: %v\n", name, err)
+	}
+)
+
 // dialRing is dial with an error handler that records the broker's publish
 // permission violations in ring (nil keeps none). The violation is delivered
 // only on the async error callback; a denied JetStream publish itself returns a
 // bare timeout, so bus.go and global.go read the ring to say why.
 func dialRing(url string, self Sender, ring *violationRing) (*nats.Conn, jetstream.JetStream, error) {
-	opts := []nats.Option{nats.Name("director-mcp/" + self.AgentID)}
+	opts := []nats.Option{
+		nats.Name("director-mcp/" + self.AgentID),
+		nats.ReconnectWait(dialReconnectWait),
+		nats.ReconnectJitter(dialReconnectJitter, dialReconnectJitterTLS),
+		// Never give up on a broker that went away: the nats.go default of 60
+		// attempts ended the connection about two minutes into a host outage
+		// and nothing dialed again (aae-orc I-870, director#768). The first
+		// connect is not retried here: preflight must fail when the broker is
+		// unreachable, and connect_retry.go retries the shim's startup.
+		nats.MaxReconnects(-1),
+		// A connection that ends without Close having been called is said so.
+		// NoCallbacksAfterClientClose keeps Close from running the handler: a
+		// permission violation or a slow consumer sets the last error without
+		// closing, so the last error alone cannot tell an exit the caller asked
+		// for from one it did not. The guard stays for the ends the client
+		// makes itself: a refused credential ends doReconnect and closes with
+		// the handler on (nats.go v1.55.0, lines 3584 and 3645). A drain ends
+		// in Close(), so a drain that times out is not reported.
+		nats.NoCallbacksAfterClientClose(),
+		nats.ClosedHandler(func(c *nats.Conn) {
+			if err := c.LastError(); err != nil {
+				closedReport(c.Opts.Name, err)
+			}
+		}),
+	}
 	if ring != nil {
 		opts = append(opts, nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { ring.note(err) }))
 	}
@@ -210,6 +252,29 @@ func dialRing(url string, self Sender, ring *violationRing) (*nats.Conn, jetstre
 		return nil, nil, err
 	}
 	return nc, js, nil
+}
+
+// closedError is nil while the connection is open or reconnecting, and the one
+// plain error every tool returns once it has closed. Since director#770 the
+// client redials forever, so a connection closes only when the client gives up
+// on its own, in practice when the broker refuses the credential; nothing then
+// redials, and the seat looks alive while it cannot send or receive
+// (director#768). A nil bus or connection is not closed (aae-orc I-927 A).
+func (b *Bus) closedError() error {
+	if b == nil || b.nc == nil || !b.nc.IsClosed() {
+		return nil
+	}
+	return busClosedError(b.nc.LastError())
+}
+
+// busClosedError is the message for a closed connection, with the error that
+// ended it. Item B (naming denial causes) reuses it.
+func busClosedError(last error) error {
+	why := "no error recorded"
+	if last != nil {
+		why = last.Error()
+	}
+	return fmt.Errorf("bus connection closed: %s; this seat cannot send or receive until it is restarted", why)
 }
 
 // preflight verifies the broker is reachable and provisioned before the
@@ -1175,11 +1240,9 @@ func (b *Bus) publish(ctx context.Context, e *Envelope, wsHint string) (*sendRes
 }
 
 // noteSent tells the receiver classifier about an accepted send, so the first
-// reply to an ask is act. With the class-aware cue off there is no classifier.
+// reply to an ask is act. With the class-aware cue off the drain's own classifier takes it.
 func (b *Bus) noteSent(e *Envelope) {
-	if b.sentCls != nil {
-		b.sentCls.noteSent(e.MessageID, e.Performative)
-	}
+	b.classifier().noteSent(e.MessageID, e.Performative)
 }
 
 func (b *Bus) publishSend(ctx context.Context, e *Envelope, wsHint string) (*sendResult, error) {
@@ -1672,6 +1735,7 @@ type pollResult struct {
 	Tier       string
 	Seq        uint64 // stream sequence on the tier's stream; orders a batch
 	GlobalWarn string
+	Polled     polledTiers // the tiers whose inbox the call read
 }
 
 // receiveTiered polls local first, then global, in slices until the budget is
@@ -1679,10 +1743,12 @@ type pollResult struct {
 func (b *Bus) receiveTiered(ctx context.Context, timeout time.Duration) (pollResult, error) {
 	if b.globalCfg == nil {
 		e, seq, err := b.receive(ctx, timeout)
+		var polled polledTiers
+		polled.read("local", envCount(e), err)
 		if err != nil {
-			return pollResult{}, err
+			return pollResult{Polled: polled}, err
 		}
-		return pollResult{Env: e, Tier: tierOf(e, "local"), Seq: seq}, nil
+		return pollResult{Env: e, Tier: tierOf(e, "local"), Seq: seq, Polled: polled}, nil
 	}
 	// notices collects durable recreates across slices. GlobalWarn is reset
 	// each slice so a recovered hub stops being reported, but a recreate is
@@ -1710,6 +1776,7 @@ func (b *Bus) receiveTiered(ctx context.Context, timeout time.Duration) (pollRes
 			return done(), nil
 		}
 		e, seq, err := b.receive(ctx, slice)
+		res.Polled.read("local", envCount(e), err)
 		if err != nil && !errors.Is(err, jetstream.ErrNoMessages) {
 			return done(), err
 		}
@@ -1733,6 +1800,7 @@ func (b *Bus) receiveTiered(ctx context.Context, timeout time.Duration) (pollRes
 		}
 		e, gseq, discarded, err := g.receive(ctx, slice, b.self.AgentID, b.instance)
 		notices = joinWarn(notices, g.takeNotice())
+		res.Polled.read("global", envCount(e)+discarded, err)
 		if err != nil && !errors.Is(err, jetstream.ErrNoMessages) {
 			res.GlobalWarn = fmt.Sprintf("global inbox poll failed: %v", err)
 			continue
@@ -1758,18 +1826,23 @@ func (b *Bus) takeWaiting(ctx context.Context, res *pollResult, notices *string)
 		order = []string{"global", "local"}
 	}
 	for _, tier := range order {
-		var items []drained
+		var (
+			items     []drained
+			discarded int
+			err       error
+		)
 		if tier == "local" {
-			items, _, _ = b.pullLocalNoWait(ctx, 1)
+			items, discarded, err = b.pullLocalNoWait(ctx, 1)
 		} else {
-			g, err := b.globalReady(ctx)
-			if err != nil {
-				res.GlobalWarn = err.Error()
+			g, gerr := b.globalReady(ctx)
+			if gerr != nil {
+				res.GlobalWarn = gerr.Error()
 				continue
 			}
-			items, _, _ = g.drainNoWait(ctx, 1, b.self.AgentID, b.instance)
+			items, discarded, err = g.drainNoWait(ctx, 1, b.self.AgentID, b.instance)
 			*notices = joinWarn(*notices, g.takeNotice())
 		}
+		res.Polled.read(tier, len(items)+discarded, err)
 		if len(items) > 0 {
 			return &items[0]
 		}
@@ -1787,6 +1860,14 @@ func sliceLeft(deadline time.Time) (time.Duration, bool) {
 		return remaining, true
 	}
 	return tierPollSlice, true
+}
+
+// envCount is the number of messages a single-message receive returned.
+func envCount(e *Envelope) int {
+	if e == nil {
+		return 0
+	}
+	return 1
 }
 
 func tierOf(e *Envelope, tier string) string {
@@ -2051,6 +2132,7 @@ func (b *Bus) heartbeat(ctx context.Context, every time.Duration, logf func(stri
 			}
 			b.reportGlobalWarn(b.writeGlobalPresenceView(ctx, s, view), logf)
 			b.watchTick(ctx)
+			b.stallTick(ctx)
 		}
 	}
 }

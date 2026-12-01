@@ -162,6 +162,9 @@ func (s *Server) dispatch2(ctx context.Context, name string, args json.RawMessag
 		}
 		return nil, busConnectingError(attempt, lastErr)
 	}
+	if err := b.closedError(); err != nil {
+		return nil, err
+	}
 	return dispatchTool(ctx, b, name, args)
 }
 

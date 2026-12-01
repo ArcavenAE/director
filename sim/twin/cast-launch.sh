@@ -27,6 +27,20 @@ set -euo pipefail
 # The wardrobe install root: a clean, read-only checkout at the commit the
 # operator names (precondition 1 wants a tag; until one exists WARDROBE_REF
 # records the sha the twin was cast from, and the spawn line carries tree=).
+#
+# Default, when WARDROBE_ROOT is unset (aae-orc-s0qqb): the active wardrobe pack in
+# the sideshow store, <store>/packs/wardrobe/current/contents, where the store is
+# $SIDESHOW_HOME or else $HOME/.local/share/sideshow (sideshow's SideshowDir). The
+# current link is resolved here to its version folder, so slice.sh is handed
+# .../packs/wardrobe/<version>/contents and a spawn line never records the word
+# current. When that folder does not exist, the checkout path below stays the default.
+if [[ -z "${WARDROBE_ROOT:-}" ]]; then
+  ss_packs="${SIDESHOW_HOME:-$HOME/.local/share/sideshow}/packs/wardrobe"
+  if ss_ver="$(readlink "$ss_packs/current")" && [[ -n "$ss_ver" ]]; then
+    [[ "$ss_ver" == /* ]] || ss_ver="$ss_packs/$ss_ver"
+    [[ -d "$ss_ver/contents/roles" ]] && WARDROBE_ROOT="${ss_ver%/}/contents"
+  fi
+fi
 WARDROBE_ROOT="${WARDROBE_ROOT:-$HOME/.local/share/wardrobe/contents}"
 # ~/.director is already this tool's on-host home: the leaf seed lives under
 # ~/.director/nats/, the hub's own state under ~/.director/nats-global/. The
@@ -57,12 +71,15 @@ MARVEL_OVERLAY_ROOT="${MARVEL_OVERLAY_ROOT:-${DIRECTOR_HOME:-$HOME/.director}/ov
 # published (this file is public) is passed in from the private seat file.
 case "$MARVEL_ROLE" in
   maintainer)        WROLE=reader;  SCOPE="";;
+  mythos-architect)  WROLE=architect; SCOPE="";;  # I-797 operator 2026-11-25 (Mythos architect)
   builder)           WROLE=builder; SCOPE="general (kos, director, fleet CI, stave, sidestep, bloomctl, critic, beadle, curtain, ThreeDoors, BetterDials)";;
   marvel-builder)    WROLE=builder; SCOPE="marvel";;
   sideshow-builder)  WROLE=builder; SCOPE="sideshow and sideshow-packs";;
   infra-builder)     WROLE=builder; SCOPE="the infra checkout and its MCP, as named in the private seat file; production is read-only";;
   scoped-builder)    WROLE=builder; SCOPE="";;
   usher-track-2-builder|usher-track-3-builder) WROLE=builder; SCOPE="";;
+  builder-i804)      WROLE=builder; SCOPE="";;  # I-804 director 2026-11-25 (/ship A/B seats; scope from CAST_SCOPE)
+  ab852-*)           WROLE=builder; SCOPE="";;  # I-852 director 2026-11-28 (/ship A/B seats; scope from CAST_SCOPE)
   test-architect-b)  WROLE=test-architect; SCOPE="";;
   claude-reviewer)   WROLE=reviewer; SCOPE="";;
   daily-sweep)       WROLE=worker; SCOPE="";;
@@ -71,10 +88,10 @@ case "$MARVEL_ROLE" in
   *)                 WROLE="$MARVEL_ROLE"; SCOPE="";;
 esac
 [[ -n "${CAST_SCOPE:-}" ]] && SCOPE="$CAST_SCOPE"
-# scoped-builder and the usher track builders carry no scope text of their own,
-# so they need CAST_SCOPE; a cast without one would be an unscoped builder,
-# which is refused.
-if [[ ( "$MARVEL_ROLE" == scoped-builder || "$MARVEL_ROLE" == usher-track-2-builder || "$MARVEL_ROLE" == usher-track-3-builder ) && -z "$SCOPE" ]]; then
+# scoped-builder, the usher track builders, builder-i804 and the ab852-* seats
+# carry no scope text of their own, so they need CAST_SCOPE; a cast without one
+# would be an unscoped builder, which is refused.
+if [[ ( "$MARVEL_ROLE" == scoped-builder || "$MARVEL_ROLE" == usher-track-2-builder || "$MARVEL_ROLE" == usher-track-3-builder || "$MARVEL_ROLE" == builder-i804 || "$MARVEL_ROLE" == ab852-* ) && -z "$SCOPE" ]]; then
   echo "cast-launch: role $MARVEL_ROLE needs CAST_SCOPE (its scope comes only from the private seat file); set CAST_SCOPE and cast again" >&2
   exit 1
 fi
@@ -577,6 +594,16 @@ fi
 
 [[ -n "$CR_DIR" ]] && settings_args=(--settings "$CR_SETTINGS")
 
+# Supervisor casts (research-supervisors too) may read and type into the panes
+# they supervise without a classifier prompt: the operator's ruling of
+# 2026-11-25, "I want you to get ALL supervisors the ability to marvel
+# capture/marvel inject". An allow rule, so the auto mode classifier is not
+# asked; a deny rule elsewhere still wins.
+sup_args=()
+if [[ "$GROLE" == supervisor ]]; then
+  sup_args=(--allowedTools "Bash(marvel capture:*)" --allowedTools "Bash(marvel inject:*)")
+fi
+
 # The development-channels prompt (aae-orc-d3rel, route R4; the operator's ruling of
 # 2026-11-09). A seat started with the dev-channels flag stops at a startup prompt until
 # someone answers it. This script ends in exec, so it cannot press a key afterwards: it
@@ -625,4 +652,5 @@ exec ${cr_env[@]+"${cr_env[@]}"} claude -n "$DIRECTOR_AGENT_ID" \
   --append-system-prompt "$prompt" \
   "$@" \
   ${settings_args[@]+"${settings_args[@]}"} \
+  ${sup_args[@]+"${sup_args[@]}"} \
   ${cue_args[@]+"${cue_args[@]}"}
