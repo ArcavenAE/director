@@ -27,7 +27,15 @@ ok()  { echo "PASS $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1${2:+ -- $2}"; fail=$((fail+1)); }
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/provision-raise.XXXXXX")"; pids=()
-cleanup() { for p in "${pids[@]:-}"; do kill -TERM "$p" 2>/dev/null || true; done; rm -rf "$work"; }
+# cleanup: a broker writes to its store as it shuts down, and rm fails ("Directory
+# not empty") on a directory written to under it, which fails a run whose checks all
+# passed. So every broker has exited before the directory goes.
+cleanup() {
+  local p
+  for p in ${pids[@]+"${pids[@]}"}; do kill -TERM "$p" 2>/dev/null || true; done
+  for p in ${pids[@]+"${pids[@]}"}; do wait "$p" 2>/dev/null || true; done
+  rm -rf "$work"
+}
 trap cleanup EXIT
 
 hour=3600000000000
