@@ -254,6 +254,29 @@ func dialRing(url string, self Sender, ring *violationRing) (*nats.Conn, jetstre
 	return nc, js, nil
 }
 
+// closedError is nil while the connection is open or reconnecting, and the one
+// plain error every tool returns once it has closed. Since director#770 the
+// client redials forever, so a connection closes only when the client gives up
+// on its own, in practice when the broker refuses the credential; nothing then
+// redials, and the seat looks alive while it cannot send or receive
+// (director#768). A nil bus or connection is not closed (aae-orc I-927 A).
+func (b *Bus) closedError() error {
+	if b == nil || b.nc == nil || !b.nc.IsClosed() {
+		return nil
+	}
+	return busClosedError(b.nc.LastError())
+}
+
+// busClosedError is the message for a closed connection, with the error that
+// ended it. Item B (naming denial causes) reuses it.
+func busClosedError(last error) error {
+	why := "no error recorded"
+	if last != nil {
+		why = last.Error()
+	}
+	return fmt.Errorf("bus connection closed: %s; this seat cannot send or receive until it is restarted", why)
+}
+
 // preflight verifies the broker is reachable and provisioned before the
 // harness starts: the credential connects, the AGENT_STATE presence bucket
 // exists, and the AGENT_INBOX stream exists. It creates NO durable consumer,

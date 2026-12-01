@@ -13,6 +13,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -58,5 +60,59 @@ func TestEveryBusToolSaysTheConnectionIsClosed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The result carries the error that ended the connection. The broker comes back
+// with a different password while the password file still holds the old one, so
+// the client's reconnect is refused and it closes the connection on its own.
+func TestTheClosedResultNamesTheRefusalThatEndedTheConnection(t *testing.T) {
+	shortReconnect(t)
+	captureClosedReports(t)
+	srv := newScratchNats(t, "one")
+	srv.start(t)
+	pass := filepath.Join(t.TempDir(), "pass")
+	if err := os.WriteFile(pass, []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	noBusCredentials(t)
+	t.Setenv("DIRECTOR_NATS_USER", "u")
+	t.Setenv("DIRECTOR_NATS_PASS_FILE", pass)
+	nc, js, err := dialRing(srv.url(), Sender{AgentID: "closedbus-refused"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(nc.Close)
+	srv.stop()
+	srv.pass = "two"
+	srv.start(t)
+	deadline := time.Now().Add(10 * time.Second)
+	for !nc.IsClosed() && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !nc.IsClosed() {
+		t.Fatalf("the connection was expected to end on the refused credential; status %v", nc.Status())
+	}
+	last := nc.LastError()
+	if last == nil {
+		t.Fatal("the closed connection holds no last error, so the case is not set up")
+	}
+	s := &Server{bus: &Bus{nc: nc, js: js}, log: func(string, ...any) {}}
+	_, err = s.dispatch2(context.Background(), "inbox_summary", json.RawMessage(`{}`))
+	want := "bus connection closed: " + last.Error() + "; this seat cannot send or receive until it is restarted"
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+// A seat whose connection is open, or still reconnecting, gets no closed
+// message: only a connection that has ended does.
+func TestAnOpenConnectionIsNotReportedClosed(t *testing.T) {
+	if err := (&Bus{}).closedError(); err != nil {
+		t.Fatalf("a bus with no connection reported closed: %v", err)
+	}
+	var none *Bus
+	if err := none.closedError(); err != nil {
+		t.Fatalf("a nil bus reported closed: %v", err)
 	}
 }
