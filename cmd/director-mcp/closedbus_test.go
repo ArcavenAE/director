@@ -68,7 +68,7 @@ func TestEveryBusToolSaysTheConnectionIsClosed(t *testing.T) {
 // the client's reconnect is refused and it closes the connection on its own.
 func TestTheClosedResultNamesTheRefusalThatEndedTheConnection(t *testing.T) {
 	shortReconnect(t)
-	captureClosedReports(t)
+	reports := captureClosedReports(t)
 	srv := newScratchNats(t, "one")
 	srv.start(t)
 	pass := filepath.Join(t.TempDir(), "pass")
@@ -92,6 +92,14 @@ func TestTheClosedResultNamesTheRefusalThatEndedTheConnection(t *testing.T) {
 	}
 	if !nc.IsClosed() {
 		t.Fatalf("the connection was expected to end on the refused credential; status %v", nc.Status())
+	}
+	// The client reports the close on its own goroutine; wait for that report so
+	// it has finished with the package-level report function before the test
+	// restores it.
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if names, _ := reports.snapshot(); len(names) > 0 {
+			break
+		}
 	}
 	last := nc.LastError()
 	if last == nil {
