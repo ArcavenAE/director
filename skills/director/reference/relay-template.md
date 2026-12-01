@@ -71,8 +71,10 @@ Situation:          <why now, in one or two lines (for example an account at its
                     weekly limit, an ask about to land)>
 Mission:            <what is coming and, where known, its end state. May read
                     "to be determined".>
-Execution:          <initial intent; tasks to start now (reads, spikes, drafts);
-                    boundary and files; timeline, including when the OPORD is expected>
+Execution:          <initial intent; tasks to start now (reads, spikes, drafts): reads
+                    start on receipt, and a spike or draft that changes state needs
+                    its own grant; boundary and files; timeline, including when the
+                    OPORD is expected>
 Sustainment:        <resources to free or move, each as a proposal naming the grant
                     it needs>
 Command and signal: <issuer, who acts, reply address, and "valid until <date>; <role>

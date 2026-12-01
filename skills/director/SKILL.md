@@ -640,9 +640,10 @@ issues its own team's. The form, and how a WARNO is changed or withdrawn, are in
 - Preparation reads start on receipt.
 - A spike or a draft that changes state needs its own grant, and so does
   scaling, hibernating, moving an account or casting a seat.
-- Nothing changes state on silence or on a clock (SOUL section 8, ADR-007). The
-  "valid until" date marks when the notice must be re-checked, and nothing runs
-  on it.
+- Nothing changes state on silence or on a clock (SOUL section 8, ADR-007):
+  automation proposes; judging and closing stay with a person; nothing runs on
+  silence or a clock. The "valid until" date marks when the notice must be
+  re-checked, and nothing runs on it.
 - A WARNO that names another team's seats goes through that team's supervisor.
 
 ## Capture triggers
