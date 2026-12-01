@@ -114,7 +114,7 @@ func TestADownLeafStillReportsTheLinkNotAPermission(t *testing.T) {
 		t.Fatal("a send with no responders was accepted")
 	}
 	if !errors.Is(err, nats.ErrNoResponders) && !errors.Is(err, jetstream.ErrNoStreamResponse) {
-		t.Logf("note: the down-leaf stand-in failed with %v", err)
+		t.Errorf("the down-leaf stand-in must fail as no responders, not as a plain timeout: %v", err)
 	}
 	if strings.Contains(err.Error(), localRefusal) {
 		t.Errorf("a down link must not read as a permission refusal: %v", err)
