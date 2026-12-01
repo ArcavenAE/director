@@ -26,14 +26,24 @@ pass=0; fail=0
 ok()  { echo "PASS $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1${2:+ -- $2}"; fail=$((fail+1)); }
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/provision-raise.XXXXXX")"; pids=()
+work="$(mktemp -d "${TMPDIR:-/tmp}/provision-raise.XXXXXX")"; pids=(); broker_label=()
 # cleanup: a broker writes to its store as it shuts down, and rm fails ("Directory
 # not empty") on a directory written to under it, which fails a run whose checks all
-# passed. So every broker has exited before the directory goes.
+# passed. So every broker has exited before the directory goes. The brokers share 30
+# seconds after TERM; one still alive then is named and killed, so a stuck broker
+# shows in the log instead of holding the job to its time limit.
 cleanup() {
-  local p
+  local p end
   for p in ${pids[@]+"${pids[@]}"}; do kill -TERM "$p" 2>/dev/null || true; done
-  for p in ${pids[@]+"${pids[@]}"}; do wait "$p" 2>/dev/null || true; done
+  end=$((SECONDS + 30))
+  for p in ${pids[@]+"${pids[@]}"}; do
+    while kill -0 "$p" 2>/dev/null && (( SECONDS < end )); do sleep 0.1; done
+    if kill -0 "$p" 2>/dev/null; then
+      echo "cleanup: broker ${broker_label[$p]:-unlabelled} (pid $p) was still running 30s after TERM; killing it" >&2
+      kill -KILL "$p" 2>/dev/null || true
+    fi
+    wait "$p" 2>/dev/null || true
+  done
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -58,7 +68,7 @@ run_case() {
   local dir="$work/$label"; mkdir -p "$dir/store"
   printf 'listen: 127.0.0.1:%s\njetstream { store_dir: "%s" }\n' "$port" "$dir/store" > "$dir/nats.conf"
   nats-server -c "$dir/nats.conf" -l "$dir/broker.log" &
-  pids+=($!)
+  pids+=($!); broker_label[$!]="$label"
   local i; for i in $(seq 1 50); do nats -s "nats://127.0.0.1:$port" server check connection >/dev/null 2>&1 && break; sleep 0.2; done
 
   local N=(nats -s "nats://127.0.0.1:$port")
@@ -112,7 +122,7 @@ run_noarg() {
   dir="$work/$label"; mkdir -p "$dir/store"
   printf 'listen: 127.0.0.1:%s\njetstream { store_dir: "%s" }\n' "$port" "$dir/store" > "$dir/nats.conf"
   nats-server -c "$dir/nats.conf" -l "$dir/broker.log" &
-  pids+=($!)
+  pids+=($!); broker_label[$!]="$label"
   local i; for i in $(seq 1 50); do nats -s "nats://127.0.0.1:$port" server check connection >/dev/null 2>&1 && break; sleep 0.2; done
 
   local N=(nats -s "nats://127.0.0.1:$port")
@@ -156,7 +166,7 @@ run_withargs() {
   dir="$work/$label"; mkdir -p "$dir/store"
   printf 'listen: 127.0.0.1:%s\njetstream { store_dir: "%s" }\n' "$port" "$dir/store" > "$dir/nats.conf"
   nats-server -c "$dir/nats.conf" -l "$dir/broker.log" &
-  pids+=($!)
+  pids+=($!); broker_label[$!]="$label"
   local i; for i in $(seq 1 50); do nats -s "nats://127.0.0.1:$port" server check connection >/dev/null 2>&1 && break; sleep 0.2; done
   local N=(nats -s "nats://127.0.0.1:$port")
   "${N[@]}" stream add GLOBAL_TO_c3 --subjects 'global.c3.>' --storage file --retention limits --max-age 72h --max-msg-size 65536 --defaults >/dev/null
@@ -196,7 +206,7 @@ run_standin() {
   dir="$work/$label"; mkdir -p "$dir/store"
   printf 'listen: 127.0.0.1:%s\njetstream { store_dir: "%s" }\n' "$standin_port" "$dir/store" > "$dir/nats.conf"
   nats-server -c "$dir/nats.conf" -l "$dir/broker.log" &
-  pids+=($!)
+  pids+=($!); broker_label[$!]="$label"
   local i; for i in $(seq 1 50); do nats -s "nats://127.0.0.1:$standin_port" server check connection >/dev/null 2>&1 && break; sleep 0.2; done
   if [[ -n "${standin_setup:-}" ]]; then "$standin_setup" "$standin_port"; fi
   standin_out="$(cd "${standin_cwd:-$PWD}" && PATH="$work/bin:$PATH" STANDIN_MATCH="$match" STANDIN_OUT="$out" STANDIN_RC="$rc" DIRECTOR_GLOBAL_URL="nats://127.0.0.1:$standin_port" DIRECTOR_GLOBAL_ADMIN_NKEY= DIRECTOR_GLOBAL_HOME="$dir" bash "$script" 2>&1)" && standin_rc=0 || standin_rc=$?
@@ -230,7 +240,7 @@ run_unnamed_fail() {
   standin_port="$(free_port)"; mkdir -p "$dir/store"
   printf 'listen: 127.0.0.1:%s\njetstream { store_dir: "%s" }\n' "$standin_port" "$dir/store" > "$dir/nats.conf"
   nats-server -c "$dir/nats.conf" -l "$dir/broker.log" &
-  pids+=($!)
+  pids+=($!); broker_label[$!]="$label"
   local i; for i in $(seq 1 50); do nats -s "nats://127.0.0.1:$standin_port" server check connection >/dev/null 2>&1 && break; sleep 0.2; done
   N=(nats -s "nats://127.0.0.1:$standin_port")
   "${N[@]}" stream add GLOBAL_TO_c3 --subjects 'global.c3.>' --storage file --retention limits --max-age 72h --max-msg-size 65536 --defaults >/dev/null
