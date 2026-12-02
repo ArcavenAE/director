@@ -48,6 +48,10 @@
             "description": "recipient address: agent://{team}/{id}, role://{team}/{role}, or broadcast://{workspace}[/{team}]",
             "type": "string"
           },
+          "wake": {
+            "description": "optional: the only value is now. It makes the receiving seat treat this message as one to act on at once, and it never lowers a message. Send it on a gate or an order that must be read at once, so the raise rides on the envelope and not on the body text; a body that starts with GATE and carries no wake gets a wake_warning on the result.",
+            "type": "string"
+          },
           "workspace": {
             "description": "optional recipient workspace. Omit and it is resolved from the recipient's live presence; a send to a recipient with no live presence is then refused, not silently misdelivered. Set it to address a known mailbox (no live presence) verbatim; the send is then refused unless a durable consumer filters that subject with that exact filter, or cold is true. Ignored for a global:// address, whose subject carries no workspace.",
             "type": "string"

@@ -197,10 +197,18 @@ func (c *classifier) decide(k classKey, data []byte, now time.Time) classEntry {
 	if why == "" && gateLine.MatchString(env.Content.Data) {
 		why = "gate line"
 	}
+	// The sender's raise: wake now makes the message act. Any other value is
+	// ignored here, so the field can raise a message and never lower one.
+	if env.Wake == wakeNow {
+		act = true
+	}
 	// A status signal changes nothing and owes no reply when it says
 	// "working"; any other signal value, blocked-on included, is act.
 	if why == "" && signal && env.Content.Data != "working" {
 		why = "signal not working"
+	}
+	if why == "" && env.Wake == wakeNow {
+		why = "wake now"
 	}
 	if why == "" && act {
 		why = "reply to an open ask"
