@@ -886,7 +886,12 @@ the same inbox subject, no live hub presence row for the instance). A seat
 with no durable at all on the stream (its own, its predecessor's or an earlier
 generation's, live or departed, acked or not) starts at the stream head, and
 its start note says how many earlier messages were not delivered, or UNKNOWN
-when the credential cannot count them. When the lookups for earlier durables
+when the credential cannot count them. A seat that finds an earlier instance
+(a live one, or one seen only by its local name) starts where that instance
+started: it reads the instance's hub durable by name and starts after its ack
+floor, or at its own start if it acked nothing. An instance with no hub
+durable never read the hub inbox, so the seat starts at the head, and the start
+note says so. When the lookups for earlier durables
 fail, the seat reads from the start of the stream, so no unread mail is lost.
 To find them it lists the hub stream's consumers first. A cluster credential
 may not list them (`CONSUMER.NAMES` and `CONSUMER.LIST` answer "no
