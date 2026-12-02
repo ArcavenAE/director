@@ -130,14 +130,13 @@ func (g *globalTier) noteEarlier(agent, inst string) {
 	g.earlier = append(g.earlier, e)
 }
 
-// earlierKind says how an earlier instance's global durable started, in the
-// order earlierStart prefers them when it finds several.
+// earlierKind says how an earlier instance's global durable started.
 type earlierKind int
 
 const (
-	earlierAll  earlierKind = iota // deliver all, acked nothing
-	earlierHead                    // no global durable, or one that began at the head
-	earlierTime                    // by start time
+	earlierNone earlierKind = iota // never read the hub inbox: no hub durable, or one on another subject
+	earlierAll                     // deliver all, acked nothing: it read from the beginning
+	earlierTime                    // by start time, or from its creation with nothing acked
 	earlierSeq                     // by start sequence, or after its ack floor
 )
 
@@ -159,7 +158,7 @@ func (g *globalTier) earlierPointOf(ctx context.Context, e earlierInst) (earlier
 	defer cancel()
 	cons, err := g.js.Consumer(cctx, g.cfg.streamName(), globalDurable(e.agent, e.inst))
 	if errors.Is(err, jetstream.ErrConsumerNotFound) {
-		return earlierPoint{kind: earlierHead, who: who, why: "it has no global durable, so it never read the hub inbox"}, nil
+		return earlierPoint{kind: earlierNone, who: who, why: "it has no global durable, so it never read the hub inbox"}, nil
 	}
 	if err != nil {
 		return earlierPoint{}, err
@@ -169,7 +168,7 @@ func (g *globalTier) earlierPointOf(ctx context.Context, e earlierInst) (earlier
 		return earlierPoint{}, err
 	}
 	if !sameSubjects(filterSubjects(info.Config), []string{g.cfg.inboxSubject()}) {
-		return earlierPoint{kind: earlierHead, who: who, why: "its global durable does not read this inbox"}, nil
+		return earlierPoint{kind: earlierNone, who: who, why: "its global durable does not read this inbox"}, nil
 	}
 	switch {
 	case info.AckFloor.Stream > 0:
@@ -181,49 +180,67 @@ func (g *globalTier) earlierPointOf(ctx context.Context, e earlierInst) (earlier
 	case info.Config.DeliverPolicy == jetstream.DeliverAllPolicy:
 		return earlierPoint{kind: earlierAll, who: who, why: "it started at the beginning of the stream and acked nothing"}, nil
 	}
-	return earlierPoint{kind: earlierHead, who: who, why: "it started at the stream head"}, nil
+	// Started at the head (policy new or last) and acked nothing: it read from its
+	// creation on, so its start is the time it was created.
+	return earlierPoint{kind: earlierTime, at: info.Created, who: who, why: fmt.Sprintf("at the time it was created, %s, because it started at the stream head and acked nothing", info.Created.UTC().Format(time.RFC3339))}, nil
 }
 
-// earlierStart points cfg where the found earlier instances started: after the
-// highest ack floor or start sequence among them, else at the latest start
-// time, else at the head, else (all of them replayed from the beginning and
-// acked nothing) at the beginning. It returns the sequence the durable resumes
-// after, to seed its acks, and false when an instance's durable could not be
-// read, in which case the caller keeps the replay and floorWhy says why. It
-// sets startNote.
+// earlierStart points cfg at the LOWEST start among the found earlier instances
+// that read the hub inbox, and at the head only when none did (DS6c, director
+// ruling 01M8W9BYWC). Mail an instance left unread is then never skipped; the
+// price is that the seat may read again mail another instance already acked,
+// a duplicate and never a loss. Among starts that read the inbox: any that began
+// at the beginning means the beginning; otherwise the lowest sequence; otherwise
+// the earliest time. Sequences and times cannot be ordered against each other
+// without reading the stream, so a mix of the two also starts at the beginning.
+// It returns the sequence the durable resumes after, to seed its acks, and false
+// when an instance's durable could not be read, in which case the caller keeps
+// the replay and floorWhy says why. It sets startNote.
 func (g *globalTier) earlierStart(ctx context.Context, agentID string, cfg *jetstream.ConsumerConfig) (uint64, bool) {
-	var best *earlierPoint
+	var lowSeq, lowTime, none, all *earlierPoint
 	for _, e := range g.earlier {
 		pt, err := g.earlierPointOf(ctx, e)
 		if err != nil {
 			g.floorWhy = fmt.Sprintf("reading earlier instance %s_%s's global durable failed (%v)", e.agent, e.inst, err)
 			return 0, false
 		}
-		if best == nil || pt.kind > best.kind || (pt.kind == best.kind && (pt.seq > best.seq || pt.at.After(best.at))) {
-			p := pt
-			best = &p
+		p := pt
+		switch pt.kind {
+		case earlierNone:
+			none = &p
+		case earlierAll:
+			all = &p
+		case earlierSeq:
+			if lowSeq == nil || pt.seq < lowSeq.seq {
+				lowSeq = &p
+			}
+		case earlierTime:
+			if lowTime == nil || pt.at.Before(lowTime.at) {
+				lowTime = &p
+			}
 		}
 	}
-	if best == nil {
-		return 0, false
-	}
 	var floor uint64
-	switch best.kind {
-	case earlierSeq:
+	switch {
+	case all != nil:
+		g.startNote = fmt.Sprintf("global inbox started at the beginning of the stream, as earlier instance %s did: %s", all.who, all.why)
+	case lowSeq != nil && lowTime != nil:
+		g.startNote = fmt.Sprintf("global inbox started at the beginning of the stream, because earlier instances %s (a sequence start) and %s (a time start) cannot be ordered against each other", lowSeq.who, lowTime.who)
+	case lowSeq != nil:
 		cfg.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
-		cfg.OptStartSeq = best.seq
-		floor = best.seq - 1
-		g.startNote = fmt.Sprintf("global inbox started %s, where earlier instance %s stopped", best.why, best.who)
-	case earlierTime:
-		at := best.at
+		cfg.OptStartSeq = lowSeq.seq
+		floor = lowSeq.seq - 1
+		g.startNote = fmt.Sprintf("global inbox started %s, where earlier instance %s stopped, the lowest start among the instances that read the hub inbox", lowSeq.why, lowSeq.who)
+	case lowTime != nil:
+		at := lowTime.at
 		cfg.DeliverPolicy = jetstream.DeliverByStartTimePolicy
 		cfg.OptStartTime = &at
-		g.startNote = fmt.Sprintf("global inbox started %s, where earlier instance %s started", best.why, best.who)
-	case earlierHead:
+		g.startNote = fmt.Sprintf("global inbox started %s, where earlier instance %s started, the earliest start among the instances that read the hub inbox", lowTime.why, lowTime.who)
+	case none != nil:
 		g.startAtHead(ctx, cfg)
-		g.startNote = fmt.Sprintf("global inbox started at the stream head because earlier instance %s: %s (%s on stream %s)", best.who, best.why, skippedPhrase(g.skipped, g.skippedKnown), g.cfg.streamName())
+		g.startNote = fmt.Sprintf("global inbox started at the stream head because no earlier instance read the hub inbox (%s: %s; %s on stream %s)", none.who, none.why, skippedPhrase(g.skipped, g.skippedKnown), g.cfg.streamName())
 	default:
-		g.startNote = fmt.Sprintf("global inbox started at the beginning of the stream, as earlier instance %s did: %s", best.who, best.why)
+		return 0, false
 	}
 	log.Printf("director-mcp: global durable for %s: %s", agentID, g.startNote)
 	return floor, true
