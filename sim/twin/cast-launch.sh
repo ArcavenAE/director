@@ -80,6 +80,7 @@ case "$MARVEL_ROLE" in
   usher-track-2-builder|usher-track-3-builder) WROLE=builder; SCOPE="";;
   builder-i804)      WROLE=builder; SCOPE="";;  # I-804 director 2026-11-25 (/ship A/B seats; scope from CAST_SCOPE)
   ab852-*)           WROLE=builder; SCOPE="";;  # I-852 director 2026-11-28 (/ship A/B seats; scope from CAST_SCOPE)
+  hardware-builder)  WROLE=builder; SCOPE="";;  # I-988 operator 2026-12-02 (a hardware builder seat; scope from CAST_SCOPE)
   test-architect-b)  WROLE=test-architect; SCOPE="";;
   claude-reviewer)   WROLE=reviewer; SCOPE="";;
   daily-sweep)       WROLE=worker; SCOPE="";;
@@ -88,10 +89,10 @@ case "$MARVEL_ROLE" in
   *)                 WROLE="$MARVEL_ROLE"; SCOPE="";;
 esac
 [[ -n "${CAST_SCOPE:-}" ]] && SCOPE="$CAST_SCOPE"
-# scoped-builder, the usher track builders, builder-i804 and the ab852-* seats
+# scoped-builder, hardware-builder, the usher track builders, builder-i804 and the ab852-* seats
 # carry no scope text of their own, so they need CAST_SCOPE; a cast without one
 # would be an unscoped builder, which is refused.
-if [[ ( "$MARVEL_ROLE" == scoped-builder || "$MARVEL_ROLE" == usher-track-2-builder || "$MARVEL_ROLE" == usher-track-3-builder || "$MARVEL_ROLE" == builder-i804 || "$MARVEL_ROLE" == ab852-* ) && -z "$SCOPE" ]]; then
+if [[ ( "$MARVEL_ROLE" == scoped-builder || "$MARVEL_ROLE" == hardware-builder || "$MARVEL_ROLE" == usher-track-2-builder || "$MARVEL_ROLE" == usher-track-3-builder || "$MARVEL_ROLE" == builder-i804 || "$MARVEL_ROLE" == ab852-* ) && -z "$SCOPE" ]]; then
   echo "cast-launch: role $MARVEL_ROLE needs CAST_SCOPE (its scope comes only from the private seat file); set CAST_SCOPE and cast again" >&2
   exit 1
 fi
