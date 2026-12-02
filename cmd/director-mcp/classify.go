@@ -207,6 +207,9 @@ func (c *classifier) decide(k classKey, data []byte, now time.Time) classEntry {
 	if why == "" && signal && env.Content.Data != "working" {
 		why = "signal not working"
 	}
+	if why == "" && env.Wake == wakeNow {
+		why = "wake now"
+	}
 	if why == "" && act {
 		why = "reply to an open ask"
 	}
