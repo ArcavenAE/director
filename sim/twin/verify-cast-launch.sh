@@ -521,6 +521,38 @@ else
     || bad "scoped-builder: the empty-scope refusal does not name CAST_SCOPE" "$(cat "$root/out/stderr")"
 fi
 
+# --- hardware-builder: the builder role, scope only from CAST_SCOPE ------------
+# The hardware builder seat (I-988) has no wardrobe role of its own, so
+# without a row it would slice a role named hardware-builder. It maps to builder
+# with an empty default scope and needs CAST_SCOPE, like scoped-builder.
+if cast hardware-builder CAST_SCOPE="HW-SCOPE-MARK only"; then
+  grep -q "stub slice for builder" "$root/out/claude.args" \
+    && ok "hardware-builder: slices the builder role" \
+    || bad "hardware-builder: slices the builder role" "$(cat "$root/out/claude.args")"
+  grep -q "recorded by the supervisor: HW-SCOPE-MARK only." "$root/out/claude.args" \
+    && ok "hardware-builder: the scope comes from CAST_SCOPE" \
+    || bad "hardware-builder: the scope comes from CAST_SCOPE" "$(cat "$root/out/claude.args")"
+else
+  bad "hardware-builder cast with CAST_SCOPE" "$(cat "$root/out/stderr")"
+fi
+if cast hardware-builder; then
+  bad "hardware-builder: a cast with CAST_SCOPE unset was allowed" "$(cat "$root/out/claude.args")"
+else
+  grep -q "CAST_SCOPE" "$root/out/stderr" \
+    && ok "hardware-builder: with CAST_SCOPE unset the cast is refused, naming CAST_SCOPE" \
+    || bad "hardware-builder: the refusal does not name CAST_SCOPE" "$(cat "$root/out/stderr")"
+  [[ ! -e "$root/out/claude.args" ]] \
+    && ok "hardware-builder: the refused cast never launched claude" \
+    || bad "hardware-builder: the refused cast launched claude"
+fi
+if cast hardware-builder CAST_SCOPE=""; then
+  bad "hardware-builder: an empty CAST_SCOPE was allowed"
+else
+  grep -q "CAST_SCOPE" "$root/out/stderr" \
+    && ok "hardware-builder: an empty CAST_SCOPE is refused like an unset one" \
+    || bad "hardware-builder: the empty-scope refusal does not name CAST_SCOPE" "$(cat "$root/out/stderr")"
+fi
+
 # --- usher track builders: the builder role, scope only from CAST_SCOPE ---------
 # usher-track-2-builder and usher-track-3-builder have no wardrobe role of their
 # own, so without a row they would slice a role named after themselves. Each maps
