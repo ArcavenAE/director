@@ -443,7 +443,9 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 	// read before either durable is created, and once per startup: after the
 	// first create call a durable may exist (a timed-out create can still have
 	// landed), so a retry reuses what the first attempt read.
-	if !plan.floorsSet {
+	// An explicit DIRECTOR_START replaces the floors, so they are not listed.
+	spec := startFromEnv()
+	if !plan.floorsSet && !spec.set() {
 		var ferr error
 		plan.floor, ferr = ownSubjectFloor(ctx, js, "AGENT_INBOX", "mcp_"+self.AgentID+"_", ownSubject, liveLocal)
 		if ferr != nil && plan.floor == 0 {
@@ -475,7 +477,6 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 	}
 	// DIRECTOR_START replaces the inherited start of a durable made now. The
 	// floors above are still read once (a retry reuses them) and then ignored.
-	spec := startFromEnv()
 	if spec.set() {
 		spec.apply(&cfg)
 		floor = 0
