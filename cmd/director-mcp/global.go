@@ -503,7 +503,8 @@ type globalTier struct {
 	// sequence when it was read, and skippedKnown is false when the credential
 	// could not read it (the durable then starts at the head by policy).
 	freshHead    bool
-	probeErr     error // set when the head start was taken because the earlier-durable probe errored
+	startNote    string // set when DIRECTOR_START chose where the durable began
+	probeErr     error  // set when the head start was taken because the earlier-durable probe errored
 	skipped      uint64
 	firstSeq     uint64
 	headSeq      uint64
@@ -574,6 +575,24 @@ func (g *globalTier) ensureConsumer(ctx context.Context, agentID, instance strin
 		g.mu.Unlock()
 		return nil
 	}
+	if spec := startFromEnv(); spec.set() {
+		// An explicit start replaces every lookup: the seat was told where to
+		// begin, so no floor is read and the probe does not run.
+		cfg := g.consumerConfig(agentID, instance, 0)
+		if spec.mode == startHead {
+			g.startAtHead(ctx, &cfg)
+			g.startNote = fmt.Sprintf("global inbox started at the stream head because DIRECTOR_START=head: %s on stream %s", skippedPhrase(g.skipped, g.skippedKnown), g.cfg.streamName())
+		} else {
+			spec.apply(&cfg)
+			g.startNote = spec.note("global")
+		}
+		log.Printf("director-mcp: global durable for %s: %s", agentID, g.startNote)
+		var from uint64
+		if spec.mode == startAfter {
+			from = spec.seq // a recreate resumes after the acks, seeded here
+		}
+		return g.createGlobalDurable(ctx, cfg, from)
+	}
 	floor, why := g.seatFloor(ctx, agentID, instance)
 	var from floorSource
 	if floor > 0 {
@@ -621,6 +640,11 @@ func (g *globalTier) ensureConsumer(ctx context.Context, agentID, instance strin
 			g.startAtHead(ctx, &cfg)
 		}
 	}
+	return g.createGlobalDurable(ctx, cfg, floor)
+}
+
+// createGlobalDurable creates the durable from cfg and records where it began.
+func (g *globalTier) createGlobalDurable(ctx context.Context, cfg jetstream.ConsumerConfig, floor uint64) error {
 	cons, err := g.js.CreateOrUpdateConsumer(ctx, g.cfg.streamName(), cfg)
 	if err != nil {
 		return fmt.Errorf("global durable on %s: %w (%s)", g.cfg.streamName(), err, hubHint(g.cfg))

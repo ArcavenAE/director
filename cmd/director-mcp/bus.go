@@ -473,6 +473,16 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 		cfg.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
 		cfg.OptStartSeq = floor + 1
 	}
+	// DIRECTOR_START replaces the inherited start of a durable made now. The
+	// floors above are still read once (a retry reuses them) and then ignored.
+	spec := startFromEnv()
+	if spec.set() {
+		spec.apply(&cfg)
+		floor = 0
+		if spec.mode == startAfter {
+			floor = spec.seq
+		}
+	}
 	// A failed attempt closes the connection and stops the keepalive the
 	// handled mode started above, so retries do not pile either up.
 	giveUp := func() {
@@ -495,6 +505,13 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 			roleCfg.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
 			roleCfg.OptStartSeq = roleFloor + 1
 		}
+		if spec.set() {
+			spec.apply(&roleCfg)
+			roleFloor = 0
+			if spec.mode == startAfter {
+				roleFloor = spec.seq
+			}
+		}
 		roleCons, err = createConsumer(ctx, js, "AGENT_INBOX", roleCfg)
 		if err != nil {
 			giveUp()
@@ -504,9 +521,16 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 		b.roleLocal = localState{cfg: baseRole, acked: roleFloor, checked: time.Now()}
 	}
 	b.armInherit(ctx)
-	b.noteResumed("local", floor, cons, localWhy, floorSource{})
-	if roleCons != nil {
-		b.noteResumed("local role", roleFloor, roleCons, roleWhy, floorSource{})
+	if spec.set() {
+		b.noteStart(spec.note("local"))
+		if roleCons != nil {
+			b.noteStart(spec.note("local role"))
+		}
+	} else {
+		b.noteResumed("local", floor, cons, localWhy, floorSource{})
+		if roleCons != nil {
+			b.noteResumed("local role", roleFloor, roleCons, roleWhy, floorSource{})
+		}
 	}
 	return b, nil
 }
@@ -529,6 +553,13 @@ func (b *Bus) noteResumed(tier string, floor uint64, cons jetstream.Consumer, wh
 		waiting = info.NumPending
 	}
 	msg := resumeNote(tier, floor, waiting, why, from)
+	b.resumedMu.Lock()
+	b.resumed = append(b.resumed, msg)
+	b.resumedMu.Unlock()
+}
+
+// noteStart adds a start note that DIRECTOR_START chose.
+func (b *Bus) noteStart(msg string) {
 	b.resumedMu.Lock()
 	b.resumed = append(b.resumed, msg)
 	b.resumedMu.Unlock()
@@ -1705,7 +1736,9 @@ func (b *Bus) globalReady(ctx context.Context) (*globalTier, error) {
 		})
 	}
 	b.global = g
-	if g.freshHead {
+	if g.startNote != "" {
+		b.noteStart(g.startNote)
+	} else if g.freshHead {
 		if g.probeErr != nil {
 			// The usual note says the seat has no earlier durable, which is not
 			// known here; the gap note says what was and was not checked.
