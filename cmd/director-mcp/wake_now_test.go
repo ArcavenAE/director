@@ -124,6 +124,10 @@ func TestWakeNowRaisesARoutineMessageToAct(t *testing.T) {
 		if got := newClassifier().classify("local", 1, wakeWire(t, perf, "status: working", "now", ""), classifyNow); got != classAct {
 			t.Errorf("a %s with wake now is %s, want act", perf, got)
 		}
+		// The reason the receiving seat reads is the wake, not an ask that does not exist.
+		if got, why := newClassifier().classifyWhy("local", 1, wakeWire(t, perf, "status: working", "now", ""), classifyNow); got != classAct || why != "wake now" {
+			t.Errorf("a %s with wake now and no open ask is %s with reason %q, want act with reason \"wake now\"", perf, got, why)
+		}
 	}
 }
 
