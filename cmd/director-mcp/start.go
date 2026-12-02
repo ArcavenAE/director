@@ -87,9 +87,9 @@ func startFromEnv() startSpec {
 // set reports whether the value overrides the inherited start.
 func (s startSpec) set() bool { return s.mode != startInherit }
 
-// apply points cfg at the requested start. Head is not handled here: the global
-// tier reads the stream head (startAtHead), and the local tier delivers only new
-// mail (applyLocal).
+// apply points cfg at the requested start. On the global tier head is handled
+// by startAtHead, which reads the stream head and starts after it; apply is not
+// used for it there. On the local tier apply sets DeliverNew for startHead.
 func (s startSpec) apply(cfg *jetstream.ConsumerConfig) {
 	cfg.OptStartSeq = 0
 	cfg.OptStartTime = nil
