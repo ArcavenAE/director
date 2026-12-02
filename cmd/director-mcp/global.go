@@ -503,8 +503,9 @@ type globalTier struct {
 	// sequence when it was read, and skippedKnown is false when the credential
 	// could not read it (the durable then starts at the head by policy).
 	freshHead    bool
-	startNote    string // set when DIRECTOR_START chose where the durable began
-	probeErr     error  // set when the head start was taken because the earlier-durable probe errored
+	earlier      []earlierInst // instances the earlier-durable probe found
+	startNote    string        // set when DIRECTOR_START chose where the durable began
+	probeErr     error         // set when the head start was taken because the earlier-durable probe errored
 	skipped      uint64
 	firstSeq     uint64
 	headSeq      uint64
@@ -638,6 +639,11 @@ func (g *globalTier) ensureConsumer(ctx context.Context, agentID, instance strin
 			log.Printf("director-mcp: global durable for %s starts at the stream head because looking for earlier durables failed (%v): %s", agentID, perr, skippedPhrase(g.skipped, g.skippedKnown))
 		case !found:
 			g.startAtHead(ctx, &cfg)
+		case len(g.earlier) > 0:
+			// An earlier instance was found: start where it started (DS6 b).
+			if f, ok := g.earlierStart(ctx, agentID, &cfg); ok {
+				floor = f
+			}
 		}
 	}
 	return g.createGlobalDurable(ctx, cfg, floor)
