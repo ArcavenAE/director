@@ -223,19 +223,19 @@ func (g *globalTier) earlierStart(ctx context.Context, agentID string, cfg *jets
 	var floor uint64
 	switch {
 	case all != nil:
-		g.startNote = fmt.Sprintf("global inbox started at the beginning of the stream, as earlier instance %s did: %s", all.who, all.why)
+		g.startNote = withReplayCaution(fmt.Sprintf("global inbox started at the beginning of the stream, as earlier instance %s did: %s", all.who, all.why))
 	case lowSeq != nil && lowTime != nil:
-		g.startNote = fmt.Sprintf("global inbox started at the beginning of the stream, because earlier instances %s (a sequence start) and %s (a time start) cannot be ordered against each other", lowSeq.who, lowTime.who)
+		g.startNote = withReplayCaution(fmt.Sprintf("global inbox started at the beginning of the stream, because earlier instances %s (a sequence start) and %s (a time start) cannot be ordered against each other", lowSeq.who, lowTime.who))
 	case lowSeq != nil:
 		cfg.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
 		cfg.OptStartSeq = lowSeq.seq
 		floor = lowSeq.seq - 1
-		g.startNote = fmt.Sprintf("global inbox started %s, where earlier instance %s stopped, the lowest start among the instances that read the hub inbox", lowSeq.why, lowSeq.who)
+		g.startNote = withReplayCaution(fmt.Sprintf("global inbox started %s, where earlier instance %s stopped, the lowest start among the instances that read the hub inbox", lowSeq.why, lowSeq.who))
 	case lowTime != nil:
 		at := lowTime.at
 		cfg.DeliverPolicy = jetstream.DeliverByStartTimePolicy
 		cfg.OptStartTime = &at
-		g.startNote = fmt.Sprintf("global inbox started %s, where earlier instance %s started, the earliest start among the instances that read the hub inbox", lowTime.why, lowTime.who)
+		g.startNote = withReplayCaution(fmt.Sprintf("global inbox started %s, where earlier instance %s started, the earliest start among the instances that read the hub inbox", lowTime.why, lowTime.who))
 	case none != nil:
 		g.startAtHead(ctx, cfg)
 		g.startNote = fmt.Sprintf("global inbox started at the stream head because no earlier instance read the hub inbox (%s: %s; %s on stream %s)", none.who, none.why, skippedPhrase(g.skipped, g.skippedKnown), g.cfg.streamName())
