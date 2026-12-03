@@ -147,7 +147,10 @@ installed command. Run `install.sh` again to pick up a change; earlier ids stay 
 rollback. `director` and `director-install` stay linked into the checkout, and
 `scripts/verify-bin-links.sh` fails when a `bin` link resolves into a work tree
 other than the primary checkout, which you name with `DIRECTOR_PRIMARY_CHECKOUT` or
-one line in `~/.director/primary-checkout`.
+one line in `~/.director/primary-checkout`. `install.sh` writes that file the first time
+it runs and never overwrites it. `relay-log`, `dws`, `standing-hook` and `director-mcp`
+use the same setting to find `sim/notes/relay-log.md`, because an installed copy has no
+checkout above it.
 
 ### What installs what
 
