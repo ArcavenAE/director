@@ -126,7 +126,7 @@ prim="$root/primary"; mkdir -p "$prim/sim/notes"; git -C "$prim" init -q; : > "$
 loadfn() { # DIRECTOR_HOME, PRIMARY_ENV, script, function [arg]: print what the function returns, or NONE
   local e=(); [[ -n "${2:-}" ]] && e=(DIRECTOR_PRIMARY_CHECKOUT="$2")
   env -i HOME="$root/home" PATH="/usr/bin:/bin:/opt/homebrew/bin" TMPDIR="$root/tmp" DIRECTOR_HOME="$1" ${e[@]+"${e[@]}"} \
-    python3 -I - "$3" "$4" "${5:-}" <<'LOADFN_PY'
+    python3 -I - "$3" "$4" "${5:-}" <<'LOADFN_PY' || true
 import sys, importlib.machinery as m, importlib.util as u
 p, fn, arg = sys.argv[1:4]
 l = m.SourceFileLoader("probe", p); s = u.spec_from_loader("probe", l); mod = u.module_from_spec(s); l.exec_module(mod)
