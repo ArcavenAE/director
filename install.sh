@@ -78,8 +78,12 @@ build_skill_scripts() {
   if [ ! -d "$dst" ]; then
     stage="$(mktemp -d "$lib/.stage.XXXXXX")"
     printf '%s\n' "$sums" | while read -r n _; do cp -p "$SKILL_SCRIPTS_SRC/$n" "$stage/$n"; done
-    # rename(2) of a whole directory: the version directory appears complete or not at all.
-    mv "$stage" "$dst"
+    # rename(2) of a whole directory: the version directory appears complete or not at all. It
+    # fails when another install put the same content there first, and then our stage is dropped
+    # (mv would instead nest the stage inside that directory).
+    if ! perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$stage" "$dst" 2>/dev/null; then
+      if [ -d "$dst" ]; then rm -rf "$stage"; else echo "could not move $stage to $dst" >&2; exit 1; fi
+    fi
   fi
   SKILL_SCRIPTS_DIR="$dst"
   printf '  skill scripts -> %s\n' "$dst"
@@ -188,7 +192,27 @@ install_one "$SRC/scripts/director-install/director-install" "$DIRECTOR_HOME/bin
 if [ "$MODE" = link ]; then
   # These two stay repo-bound (verify-bin-links.sh names them exempt and wants them in the
   # configured primary checkout), so say which checkout this run linked them to.
-  echo "linked director and director-install to $(cd "$SRC" && pwd -P) at $(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  SRC_REAL="$(cd "$SRC" && pwd -P)"
+  echo "linked director and director-install to $SRC_REAL at $(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  # The skill scripts now live under lib/, with no checkout above them, so relay-log, dws,
+  # standing-hook and director-mcp find the relay log through the primary checkout. It is
+  # $DIRECTOR_PRIMARY_CHECKOUT, else the first line of $DIRECTOR_HOME/primary-checkout. That file
+  # is written only when absent (the operator's edit is never overwritten), and a run from any
+  # other checkout says so.
+  PRIMARY_FILE="$DIRECTOR_HOME/primary-checkout"
+  if [ -L "$PRIMARY_FILE" ]; then
+    echo "refusing to write through a symlink: $PRIMARY_FILE" >&2
+    REFUSED+=("$PRIMARY_FILE")
+  elif [ ! -e "$PRIMARY_FILE" ]; then
+    printf '%s\n' "$SRC_REAL" > "$PRIMARY_FILE"
+    echo "  $PRIMARY_FILE -> $SRC_REAL (the primary checkout; edit the file if another one is)"
+  else
+    PRIMARY_NOW="${DIRECTOR_PRIMARY_CHECKOUT:-$(head -n 1 "$PRIMARY_FILE")}"
+    PRIMARY_REAL="$(cd "$PRIMARY_NOW" 2>/dev/null && pwd -P || echo "$PRIMARY_NOW")"
+    if [ "$PRIMARY_REAL" != "$SRC_REAL" ]; then
+      echo "note: $SRC_REAL is not the configured primary checkout $PRIMARY_NOW; the exempt links point here, and scripts/verify-bin-links.sh will fail until they point at the primary" >&2
+    fi
+  fi
 fi
 
 STATE="${DIRECTOR_STATE:-$HOME/.director/state}"

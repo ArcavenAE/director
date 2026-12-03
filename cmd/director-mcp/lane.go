@@ -185,19 +185,40 @@ func relayLogPath() (string, bool) {
 	if home == "" {
 		return "", false
 	}
-	script, err := filepath.EvalSymlinks(filepath.Join(home, "bin", "relay-log"))
+	roots := []string{}
+	if script, err := filepath.EvalSymlinks(filepath.Join(home, "bin", "relay-log")); err == nil {
+		roots = append(roots, filepath.Clean(filepath.Join(filepath.Dir(script), "..", "..", "..")))
+	}
+	// An installed copy lives under lib/skill-scripts/<id>/, with no checkout above it, so the configured primary
+	// checkout is the other place the log can be (ArcavenAE/director#811).
+	if p := configuredPrimary(home); p != "" {
+		roots = append(roots, p)
+	}
+	for _, root := range roots {
+		notes := filepath.Join(root, "sim", "notes")
+		if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
+			continue
+		}
+		if fi, err := os.Stat(notes); err != nil || !fi.IsDir() {
+			continue
+		}
+		return filepath.Join(notes, "relay-log.md"), true
+	}
+	return "", false
+}
+
+// configuredPrimary is the primary checkout the install is configured with:
+// $DIRECTOR_PRIMARY_CHECKOUT, else the first line of $DIRECTOR_HOME/primary-checkout. Empty when neither is set.
+func configuredPrimary(home string) string {
+	if env := os.Getenv("DIRECTOR_PRIMARY_CHECKOUT"); env != "" {
+		return env
+	}
+	b, err := os.ReadFile(filepath.Join(home, "primary-checkout"))
 	if err != nil {
-		return "", false
+		return ""
 	}
-	root := filepath.Clean(filepath.Join(filepath.Dir(script), "..", "..", ".."))
-	notes := filepath.Join(root, "sim", "notes")
-	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
-		return "", false
-	}
-	if fi, err := os.Stat(notes); err != nil || !fi.IsDir() {
-		return "", false
-	}
-	return filepath.Join(notes, "relay-log.md"), true
+	line, _, _ := strings.Cut(string(b), "\n")
+	return strings.TrimSpace(line)
 }
 
 // loadLane reads the relay log and $DIRECTOR_STATE/asks.jsonl and builds the lane.

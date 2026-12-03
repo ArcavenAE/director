@@ -72,15 +72,32 @@ SESSION_KEY = re.compile(r"^(unresolved|[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A
 KINDS = ("relay", "ruling", "build", "research", "question", "answer")
 
 
+def configured_primary():
+    """The primary checkout the install is configured with: $DIRECTOR_PRIMARY_CHECKOUT, else the first line of
+    $DIRECTOR_HOME/primary-checkout. The installed copies live under lib/skill-scripts/<id>/, with no checkout above
+    them, so this is how they find the checkout's sim/notes (ArcavenAE/director#811). None when neither is set."""
+    env = os.environ.get("DIRECTOR_PRIMARY_CHECKOUT")
+    if env:
+        return env
+    home = os.environ.get("DIRECTOR_HOME") or os.path.join(os.path.expanduser("~"), ".director")
+    try:
+        with open(os.path.join(home, "primary-checkout")) as f:
+            return f.readline().strip() or None
+    except OSError:
+        return None
+
+
 def find_log():
     env = os.environ.get("RELAY_LOG")
     if env:
         return env
     here = os.path.dirname(os.path.realpath(__file__))
-    root = os.path.abspath(os.path.join(here, "..", "..", ".."))
-    d = os.path.join(root, "sim", "notes")
-    if os.path.exists(os.path.join(root, ".git")) and os.path.isdir(d):
-        return os.path.join(d, "relay-log.md")
+    for root in (os.path.abspath(os.path.join(here, "..", "..", "..")), configured_primary()):
+        if not root:
+            continue
+        d = os.path.join(root, "sim", "notes")
+        if os.path.exists(os.path.join(root, ".git")) and os.path.isdir(d):
+            return os.path.join(d, "relay-log.md")
     return None
 
 

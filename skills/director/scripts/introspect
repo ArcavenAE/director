@@ -202,6 +202,19 @@ def head_of(path):
     return out.strip() if rc == 0 and re.fullmatch(r"[0-9a-f]{7,40}", out.strip()) else None
 
 
+def own_revision(here):
+    """The revision this script reports for itself: the commit of the checkout it runs from, else, when it runs from an
+    installed version directory (lib/skill-scripts/<id>/), that directory's content id. The id names the installed
+    set, not a commit, so a reader can tell it from a checkout head. None when it is neither."""
+    rev = head_of(here)
+    if rev:
+        return rev
+    name = os.path.basename(here)
+    if re.fullmatch(r"[0-9a-f]{12}", name) and os.path.basename(os.path.dirname(here)) == "skill-scripts":
+        return name
+    return None
+
+
 def fetched_at(path):
     rc, out = git(path, "rev-parse", "--git-path", "FETCH_HEAD")
     if rc != 0:
@@ -1022,10 +1035,11 @@ def main():
     rows = read_records(os.path.join(cfg["record_dir"], "records.jsonl"))
     scan = scan_transcripts(cfg, since, t_now)
     here = os.path.dirname(os.path.realpath(__file__))
-    rev = head_of(here)
-    rc, out = git(here, "rev-list", "--count", "HEAD..origin/main", "--", ".", *EXCLUDE_PATHS) if rev else (None, "")
+    rev = own_revision(here)
+    in_git = head_of(here) is not None
+    rc, out = git(here, "rev-list", "--count", "HEAD..origin/main", "--", ".", *EXCLUDE_PATHS) if in_git else (None, "")
     nb = out.strip() if rc == 0 else None
-    fa = fetched_at(here) if rev else None
+    fa = fetched_at(here) if in_git else None
     sell = parse_iso(cfg["band.sell_by"])
     provisional = t_now < sell
     lines, counts, secrets = [], {}, {}
