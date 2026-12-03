@@ -23,6 +23,12 @@ bad() { echo "FAIL $1${2:+ -- $2}"; fail=$((fail+1)); }
 root="$(mktemp -d "${TMPDIR:-/tmp}/relay-log-verify.XXXXXX")"
 trap 'rm -rf "$root"' EXIT
 export RELAY_LOG="$root/relay-log.md"
+# A host that has a primary checkout configured must not turn the no-log-path case into a write
+# (the installed copies find the log through DIRECTOR_PRIMARY_CHECKOUT or $DIRECTOR_HOME/primary-checkout).
+# The poison primary stands for that host: its log is ignored by git, as the real one is, so a write would succeed.
+poison="$root/poison"; mkdir -p "$poison/sim/notes"; git -C "$poison" init -q
+echo 'sim/notes/relay-log.md' > "$poison/.gitignore"; : > "$poison/sim/notes/relay-log.md"
+export DIRECTOR_PRIMARY_CHECKOUT="$poison"
 printf '# Relay log\n\n## R-7 (old) -> someone\nolder entry, hand typed\n' > "$RELAY_LOG"
 cp "$RELAY_LOG" "$root/before.md"
 
@@ -84,6 +90,11 @@ set +e
 env -u RELAY_LOG "$root/loose-relay-log" append --to x --text y >"$root/np" 2>&1; rc=$?
 set -e
 [[ $rc -ne 0 ]] && grep -q 'RELAY_LOG' "$root/np" && ok "with no log path it refuses and names RELAY_LOG" || bad "with no log path it refuses" "rc=$rc $(cat "$root/np")"
+[[ ! -s "$poison/sim/notes/relay-log.md" ]] && ok "the no-log-path case wrote nothing to a configured primary" || bad "the no-log-path case wrote nothing to a configured primary" "$(head -c 200 "$poison/sim/notes/relay-log.md")"
+# R1: the refusal names the primary checkout settings, not the old symlink advice
+grep -q 'DIRECTOR_PRIMARY_CHECKOUT' "$root/np" && grep -q 'primary-checkout' "$root/np" && ! grep -qi 'symlink' "$root/np" \
+  && ok "the refusal names DIRECTOR_PRIMARY_CHECKOUT and primary-checkout, and gives no symlink advice" \
+  || bad "the refusal names DIRECTOR_PRIMARY_CHECKOUT and primary-checkout, and gives no symlink advice" "$(cat "$root/np")"
 
 # --- a trackable path inside a git work tree is refused ---------------------------------
 repo="$root/repo"; mkdir -p "$repo/notes" "$repo/ign"

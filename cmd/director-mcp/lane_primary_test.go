@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -78,6 +79,19 @@ func TestNoPrimaryConfiguredStillReportsNoPath(t *testing.T) {
 	t.Setenv("DIRECTOR_PRIMARY_CHECKOUT", "")
 	if path, ok := relayLogPath(); ok {
 		t.Fatalf("relayLogPath = %q, true; want no path with no primary configured", path)
+	}
+}
+
+// R1: the warning that the lane is not built names the primary checkout settings as well as RELAY_LOG.
+func TestNoPathWarningNamesThePrimarySettings(t *testing.T) {
+	home, _ := versionedInstall(t)
+	t.Setenv("DIRECTOR_STATE", t.TempDir())
+	t.Setenv("DIRECTOR_HOME", home)
+	t.Setenv("RELAY_LOG", "")
+	t.Setenv("DIRECTOR_PRIMARY_CHECKOUT", "")
+	l := loadLane([]summaryItem{laneMsg("local", 1, "r", "INFORM", "01MSENT1")}, laneNow)
+	if !strings.Contains(l.Warning, "DIRECTOR_PRIMARY_CHECKOUT") || !strings.Contains(l.Warning, "primary-checkout") {
+		t.Fatalf("warning = %q, want it to name DIRECTOR_PRIMARY_CHECKOUT and primary-checkout", l.Warning)
 	}
 }
 

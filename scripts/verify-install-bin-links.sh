@@ -180,5 +180,29 @@ mkdir -p "$c/bin-missing"; ln -s "$c/repo/scripts/director" "$c/bin-missing/dire
 out="$(PRIMARY="$c/repo" chk "$c/bin-missing" 2>&1 || true)"
 grep -qF 'exempt: director-install -> not linked in this bin home' <<<"$out" && ok "N4: an exempt link that is missing prints a line too" || bad "N4: an exempt link that is missing prints a line too" "$out"
 
+# ---- #812 follow-up: R1 (the refusal wording) and R2 (the variable and the seed) ----
+# R1: dws's "why" for a missing relay log path names the new settings, read from the installed copy.
+loadwhy() { # DIRECTOR_HOME script: print read_relay()["why"] with nothing configured
+  env -i HOME="$root/home" PATH="/usr/bin:/bin:/opt/homebrew/bin" TMPDIR="$root/tmp" DIRECTOR_HOME="$1" \
+    python3 -I - "$2" <<'LOADWHY_PY' || true
+import sys, importlib.machinery as m, importlib.util as u
+l = m.SourceFileLoader("probe", sys.argv[1]); s = u.spec_from_loader("probe", l); mod = u.module_from_spec(s); l.exec_module(mod)
+print(mod.read_relay()["why"])
+LOADWHY_PY
+}
+got="$(loadwhy "$root/nohome" "$bin/dws" 2>&1 | tail -1)"
+if grep -qF 'DIRECTOR_PRIMARY_CHECKOUT' <<<"$got" && grep -qF 'primary-checkout' <<<"$got"; then ok "R1: dws names DIRECTOR_PRIMARY_CHECKOUT and primary-checkout when it has no relay log path"; else bad "R1: dws names DIRECTOR_PRIMARY_CHECKOUT and primary-checkout when it has no relay log path" "got '$got'"; fi
+
+# R2: a first install with DIRECTOR_PRIMARY_CHECKOUT set and no seed file. The variable is a per-process override the readers prefer,
+# so the seed still records the checkout that ran the install, and the install says when the two differ. A variable that names
+# this same checkout is silent.
+h5="$root/h5"; mkdir -p "$h5/home"
+env -i HOME="$h5/home" PATH="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" TMPDIR="$root/tmp" CLAUDE_HOME="$h5/claude" DIRECTOR_HOME="$h5/director" DIRECTOR_STATE="$h5/director/state" DIRECTOR_PRIMARY_CHECKOUT="$prim" "$here/install.sh" >"$h5/out" 2>&1 || true
+grep -qF "not the configured primary checkout $prim" "$h5/out" && ok "R2: a first install with the variable set to another checkout says they differ" || bad "R2: a first install with the variable set to another checkout says they differ" "$(grep -i primary "$h5/out" | head -2)"
+[[ "$(head -n 1 "$h5/director/primary-checkout" 2>/dev/null)" == "$tops" ]] && ok "R2 guard: the seed records the checkout that ran the install" || bad "R2 guard: the seed records the checkout that ran the install" "$(cat "$h5/director/primary-checkout" 2>&1)"
+h6="$root/h6"; mkdir -p "$h6/home"
+env -i HOME="$h6/home" PATH="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" TMPDIR="$root/tmp" CLAUDE_HOME="$h6/claude" DIRECTOR_HOME="$h6/director" DIRECTOR_STATE="$h6/director/state" DIRECTOR_PRIMARY_CHECKOUT="$tops" "$here/install.sh" >"$h6/out" 2>&1 || true
+! grep -qF "not the configured primary checkout" "$h6/out" && ok "R2 guard: a variable that names this checkout prints no note" || bad "R2 guard: a variable that names this checkout prints no note" "$(grep -i primary "$h6/out" | head -2)"
+
 echo "$pass passed, $fail failed; scratch kept at $root"
 [[ "$fail" -eq 0 ]]
