@@ -35,6 +35,13 @@ bad() { echo "FAIL $1${2:+ -- $2}"; echo F >> "$tally"; }
 source "$here/cast-stubs.sh"
 tally="$root/tally"; : > "$tally"
 
+# VERIFY_ONLY=devch runs only the development-channels cases (block D-1), so a slow-start
+# check does not have to run the whole script. VERIFY_FORK_DELAY=<seconds> makes every
+# process the helper starts (python3, the fake tmux, the composer-check stub) wait that long
+# first, which stands in for a host where every process start is slow. Both are for the
+# slow-start test (verify-slow-start.sh); neither changes a run that sets neither.
+if [[ "${VERIFY_ONLY:-}" != devch ]]; then
+
 # A placeholder, not a real host name: this repo is public, and the cast only
 # threads the value through, so any valid cluster word proves the same thing.
 FX_CLUSTER=fixture-cluster
@@ -860,6 +867,8 @@ for v in 0 true yes; do
   fi
 done
 
+fi # VERIFY_ONLY != devch
+
 # --- D-1: the cue seat's launcher dismisses the development-channels prompt ----
 # Operator ruling 2026-11-09 ("1 yes", R4 of aae-orc-d3rel): the launcher may press
 # option 1 on the dev-channels prompt itself. The press comes from a separate
@@ -898,6 +907,25 @@ if [[ -f "$FAKE/composer_now" || ( -f "$FAKE/pressed" && -f "$FAKE/composer_afte
 echo UNCLEAR; exit 3
 STUB
 chmod +x "$root/bin/tmux" "$root/bin/composer-check-stub"
+if [[ -n "${VERIFY_FORK_DELAY:-}" ]]; then
+  real_py="$(PATH=/usr/bin:/bin command -v python3)" || real_py=/usr/bin/python3
+  for f in tmux composer-check-stub; do
+    { printf '#!/usr/bin/env bash\nsleep %s\n' "$VERIFY_FORK_DELAY"; tail -n +2 "$root/bin/$f"; } > "$root/bin/$f.slow"
+    mv "$root/bin/$f.slow" "$root/bin/$f"; chmod +x "$root/bin/$f"
+  done
+  printf '#!/bin/bash\nsleep %s\nexec %s "$@"\n' "$VERIFY_FORK_DELAY" "$real_py" > "$root/bin/python3"
+  chmod +x "$root/bin/python3"
+fi
+
+# VERIFY_HELPER_DELAY=<seconds> makes the helper under test wait that long before it starts, for
+# the check that a slow helper cannot loosen the timing cases (verify-slow-start.sh). Only hrun
+# uses HELPER_RUN; the launcher cases copy the real helper.
+HELPER_RUN="$HELPER"
+if [[ -n "${VERIFY_HELPER_DELAY:-}" ]]; then
+  HELPER_RUN="$root/dismiss-devch-delayed"
+  printf '#!/bin/bash\nsleep %s\nexec "%s" "$@"\n' "$VERIFY_HELPER_DELAY" "$HELPER" > "$HELPER_RUN"
+  chmod +x "$HELPER_RUN"
+fi
 
 dialog_screen() { # $1 channels list, $2 option 1 line, $3 option 2 line
   printf '%s\n' ' WARNING: Loading development channels' '' \
@@ -912,15 +940,57 @@ hrun() { # runs the helper with the fake tmux; leaves rc in $hrc and output in $
   local dl="${1:-2}"
   hrc=0
   hout="$(env -i PATH="$root/bin:/usr/bin:/bin" HOME="$root" TMPDIR="$root" FAKE="$fake" \
-    DIRECTOR_DEVCH_DEADLINE="$dl" DIRECTOR_DEVCH_POLL=0.1 DIRECTOR_DEVCH_AFTER=2 \
+    DIRECTOR_DEVCH_DEADLINE="$((dl + DL_EXTRA))" DIRECTOR_DEVCH_POLL=0.1 DIRECTOR_DEVCH_AFTER="$((2 + AFTER_EXTRA))" \
     DIRECTOR_DEVCH_COMPOSER_CHECK="$root/bin/composer-check-stub" \
-    "$HELPER" --pane %7 2>&1)" || hrc=$?
+    "$HELPER_RUN" --pane %7 2>&1)" || hrc=$?
 }
 # Each case gets its own fake dir, so a helper a launcher case left running (it
 # keeps polling until its own deadline) writes into that case's dir and never into
 # the next case's calls file.
 hreset() { fake="$(mktemp -d "$root/fake.XXXXXX")"; }
 nkeys() { if [[ -f "$fake/keys" ]]; then wc -l < "$fake/keys" | tr -d ' '; else echo 0; fi; }
+
+# The margins below were set where one reference round trip (a python3 start, one fake tmux
+# capture and one composer-check call, which is what one helper run costs a host that is not
+# running the helper's own logic) takes a fraction of a second. On a host where every process
+# start is slower, the same correct launcher ran past them, a different case each time
+# (director#809). So that reference is timed here, on this host and through the same PATH the
+# cases use, and the helper's deadlines and every wall-clock margin below grow by a multiple of
+# the whole seconds it takes beyond the first: nothing changes on a host whose reference is under
+# a second. The helper under test is never part of the measurement, so a helper that has become
+# slow cannot widen the margins that exist to catch it. DEVCH_SCALE_CAP is the slowest host this
+# is meant to serve (corporate measures about 5 times a normal host, which is scale 1 or 2);
+# a host past it is reported as too slow to judge and the cases are skipped, not stretched.
+DEVCH_SCALE_CAP=8
+devch_unit() { # prints the fastest of three reference round trips, in seconds
+  hreset; composer_screen > "$fake/before"; : > "$fake/composer_now"
+  PATH="$root/bin:/usr/bin:/bin" FAKE="$fake" python3 - "$root" <<'PY'
+import os, subprocess, sys, time
+root = sys.argv[1]
+env = {"PATH": f"{root}/bin:/usr/bin:/bin", "HOME": root, "TMPDIR": root, "FAKE": os.environ["FAKE"]}
+steps = [["python3", "-c", "pass"], ["tmux", "capture-pane", "-p", "-t", "%7"], [f"{root}/bin/composer-check-stub"]]
+best = None
+for _ in range(3):
+    t0 = time.monotonic()
+    for cmd in steps:
+        subprocess.run(cmd, env=env, capture_output=True, timeout=300)
+    dt = time.monotonic() - t0
+    best = dt if best is None else min(best, dt)
+print(f"{best:.3f}")
+PY
+}
+unit="$(devch_unit 2>/dev/null)" || unit=""
+scale="$(python3 -c 'import math,sys; print(max(1, math.ceil(float(sys.argv[1]))))' "${unit:-0}" 2>/dev/null)" || scale=1
+[[ "$scale" =~ ^[0-9]+$ ]] || scale=1
+echo "NOTE devch margin scale: $scale (reference round trip ${unit:-unmeasured} s, cap $DEVCH_SCALE_CAP)"
+devch_too_slow=0
+if (( scale > DEVCH_SCALE_CAP )); then
+  devch_too_slow=1
+  bad "devch: host too slow to judge" "reference round trip ${unit} s is scale $scale, above the cap $DEVCH_SCALE_CAP; the timing cases were not run"
+  scale=1
+fi
+DL_EXTRA=$((4 * (scale - 1))); AFTER_EXTRA=$((2 * (scale - 1))); MARGIN_EXTRA=$((8 * (scale - 1)))
+if (( devch_too_slow == 0 )); then
 
 # the exact dialog: one key, the digit 1, never Enter, then the composer is confirmed
 hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
@@ -941,7 +1011,7 @@ hrun
 # any other screen: no key, polls to the deadline, exits 1 with the last screen named
 hreset; printf '%s\n' ' Do you trust the files in this folder?' ' ❯ 1. Yes, proceed' '   2. No, exit' > "$fake/before"
 hrun 1
-[[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"devch: gave up after 1 s, last screen was"*"Do you trust the files"* ]] \
+[[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"devch: gave up after $((1 + DL_EXTRA)) s, last screen was"*"Do you trust the files"* ]] \
   && ok "devch: another prompt gets no key and the helper gives up at the deadline naming the screen" \
   || bad "devch: another prompt" "rc=$hrc keys=$(nkeys) out=$hout"
 
@@ -949,7 +1019,7 @@ hrun 1
 near() { # name, then the screen on stdin
   local name="$1" t0; hreset; cat > "$fake/before"
   t0=$SECONDS; hrun 30
-  [[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"devch: dialog text did not match"* && $((SECONDS - t0)) -lt 5 ]] \
+  [[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"devch: dialog text did not match"* && $((SECONDS - t0)) -lt $((5 + MARGIN_EXTRA)) ]] \
     && ok "devch: $name: no key, reports and stops at once" \
     || bad "devch: $name" "rc=$hrc keys=$(nkeys) secs=$((SECONDS - t0)) out=$hout"
 }
@@ -1000,7 +1070,7 @@ hrun 1
 # the bound: a screen that never shows the dialog ends the helper by itself
 hreset; printf '%s\n' ' loading' > "$fake/before"
 t0=$SECONDS; hrun 1
-[[ "$hrc" == 1 && $((SECONDS - t0)) -lt 6 ]] && ok "devch: the wait is bounded by the deadline" \
+[[ "$hrc" == 1 && $((SECONDS - t0)) -lt $((6 + MARGIN_EXTRA)) ]] && ok "devch: the wait is bounded by the deadline" \
   || bad "devch: the wait is bounded" "rc=$hrc secs=$((SECONDS - t0))"
 
 # a hung tmux or composer-check must not outlive the deadline: every call is bounded
@@ -1010,7 +1080,7 @@ hung() { # name, switch file, rc wanted, keys wanted, deadline
   hreset; if [[ "$sw" == hang_press ]]; then good_dialog > "$fake/before"; else printf '%s\n' ' loading' > "$fake/before"; fi
   : > "$fake/$sw"; t0=$SECONDS
   hrun "$dl"
-  [[ "$hrc" == "$wantrc" && "$(nkeys)" == "$wantkeys" && $((SECONDS - t0)) -lt $((dl + 4)) ]] \
+  [[ "$hrc" == "$wantrc" && "$(nkeys)" == "$wantkeys" && $((SECONDS - t0)) -lt $((dl + 4 + MARGIN_EXTRA)) ]] \
     && ok "devch: $name: ends in time with rc $wantrc and $wantkeys key(s)" \
     || bad "devch: $name" "rc=$hrc keys=$(nkeys) secs=$((SECONDS - t0)) out=$hout"
 }
@@ -1048,11 +1118,11 @@ hrun 3; cp "$root/bin/tmux-ok" "$root/bin/tmux"
 mkdir -p "$root/.local/state/wardrobe"
 devch_cast() { # extra KEY=VALUE pairs; role builder
   hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
-  cast builder FAKE="$fake" DIRECTOR_DEVCH_DEADLINE=3 DIRECTOR_DEVCH_POLL=0.1 DIRECTOR_DEVCH_AFTER=2 \
+  cast builder FAKE="$fake" DIRECTOR_DEVCH_DEADLINE="$((3 + DL_EXTRA))" DIRECTOR_DEVCH_POLL=0.1 DIRECTOR_DEVCH_AFTER="$((2 + AFTER_EXTRA))" \
     DIRECTOR_DEVCH_COMPOSER_CHECK="$root/bin/composer-check-stub" "$@"
 }
 if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0"; then
-  for _ in $(seq 1 50); do [[ -f "$fake/pressed" ]] && break; sleep 0.1; done
+  for _ in $(seq 1 $((50 + 10 * MARGIN_EXTRA))); do [[ -f "$fake/pressed" ]] && break; sleep 0.1; done
   [[ "$(cat "$fake/keys" 2>/dev/null)" == "send-keys -t %7 1" ]] \
     && ok "devch: a cue seat in a pane arms the helper and one key reaches the pane" \
     || bad "devch: armed through the launcher" "keys=$(cat "$fake/keys" 2>/dev/null) calls=$(cat "$fake/calls" 2>/dev/null)"
@@ -1071,7 +1141,7 @@ cp "$LAUNCH" "$inst/lib/cast-launch.sh"; cp "$HELPER" "$inst/lib/dismiss-devch";
 ln -sfn "$inst/lib/cast-launch.sh" "$inst/bin/cast-launch"
 LAUNCH_SAVED="$LAUNCH"; LAUNCH="$inst/bin/cast-launch"
 if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0"; then
-  for _ in $(seq 1 50); do [[ -f "$fake/pressed" ]] && break; sleep 0.1; done
+  for _ in $(seq 1 $((50 + 10 * MARGIN_EXTRA))); do [[ -f "$fake/pressed" ]] && break; sleep 0.1; done
   [[ "$(cat "$fake/keys" 2>/dev/null)" == "send-keys -t %7 1" ]] \
     && ok "devch: a launcher installed as a symlink finds the helper beside the real file" \
     || bad "devch: symlinked launcher" "keys=$(cat "$fake/keys" 2>/dev/null) err=$(cat "$root/out/stderr")"
@@ -1109,6 +1179,12 @@ if grep -n -E '"(Enter|C-m|C-j|KPEnter)"|send-keys.*(Enter|C-m)' "$HELPER" >/dev
   bad "devch: the helper names Enter"
 else
   ok "devch: the helper never names Enter, C-m or KPEnter"
+fi
+fi # devch_too_slow == 0
+if [[ "${VERIFY_ONLY:-}" == devch ]]; then
+  echo "$(grep -c '^P$' "$tally") passed, $(grep -c '^F$' "$tally") failed"
+  [[ "$(grep -c '^F$' "$tally")" == 0 ]]
+  exit
 fi
 
 # --- the cue is the default for supervisor casts (operator ruling 2026-11-05)
