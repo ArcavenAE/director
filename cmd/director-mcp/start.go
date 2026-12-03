@@ -110,5 +110,9 @@ func (s startSpec) apply(cfg *jetstream.ConsumerConfig) {
 
 // note is the start note for a tier whose durable the setting started.
 func (s startSpec) note(tier string) string {
-	return fmt.Sprintf("%s inbox started where DIRECTOR_START=%s said, not where the seat's earlier durables would have put it", tier, s.raw)
+	n := fmt.Sprintf("%s inbox started where DIRECTOR_START=%s said, not where the seat's earlier durables would have put it", tier, s.raw)
+	if s.mode == startAll || s.mode == startAfter || s.mode == startSince {
+		return withReplayCaution(n)
+	}
+	return n
 }

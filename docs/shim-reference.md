@@ -901,6 +901,7 @@ redelivery), and it never skips mail an instance left unread. Sequence starts
 and time starts cannot be ordered against each other without reading the
 stream, so a mix of the two starts at the beginning. When the lookups for earlier durables
 fail, the seat reads from the start of the stream, so no unread mail is lost.
+A start that replays (this rule, a read that fell back to the start of the stream, or `DIRECTOR_START` of `all`, `after:<seq>` or `since:<RFC3339>`) says once in its start note that mail from before the seat's start may already have been acted on by an earlier instance, and to check the ask ledger or the handoff before acting on one. A start after an acked floor, at the head, or for a seat with no earlier durable carries no such line.
 To find them it lists the hub stream's consumers first. A cluster credential
 may not list them (`CONSUMER.NAMES` and `CONSUMER.LIST` answer "no
 responders"), so on that error it takes the seat's instance ids from its

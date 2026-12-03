@@ -42,6 +42,10 @@ func TestStartNoteWarnsOnDeliverAll(t *testing.T) {
 	if !strings.Contains(note, replayLine) {
 		t.Errorf("a DIRECTOR_START=all seat's note lacks the replay line: %q", note)
 	}
+	// Local, local role and global all replay here; the line is said once.
+	if n := strings.Count(note, replayLine); n != 1 {
+		t.Errorf("the replay line appears %d times across the tiers, want once: %q", n, note)
+	}
 }
 
 // A seat that resumed after a departed instance's floor does not replay.

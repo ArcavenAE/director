@@ -616,17 +616,37 @@ func resumeNote(tier string, floor, waiting uint64, why string, from floorSource
 		return fmt.Sprintf("%s inbox resumed after stream sequence %d, %s, so mail already read is not replayed; %d message(s) waiting", tier, floor, who, waiting)
 	}
 	if why != "" {
-		return fmt.Sprintf("%s inbox could not read the seat's earlier position (%s), so it reads everything the stream still holds, a replay and never a loss; %d message(s) waiting", tier, why, waiting)
+		return withReplayCaution(fmt.Sprintf("%s inbox could not read the seat's earlier position (%s), so it reads everything the stream still holds, a replay and never a loss; %d message(s) waiting", tier, why, waiting))
 	}
 	return fmt.Sprintf("%s inbox has no earlier durable for this seat, so it reads everything the stream still holds; %d message(s) waiting", tier, waiting)
 }
 
-// takeResumed returns the pending resume notes once, then clears them.
+// replayCaution is the one line a start note carries when the start is not
+// after an acked floor, so the seat may read again mail that an earlier
+// instance already acted on (aae-orc-n4ghh).
+const replayCaution = "mail from before this seat's start may already have been acted on by an earlier instance; check the ask ledger or the handoff before acting on one"
+
+// withReplayCaution adds the replay line to a start note.
+func withReplayCaution(note string) string { return note + "; " + replayCaution }
+
+// takeResumed returns the pending resume notes once, then clears them. The
+// replay line is said once, on the first note that carries it, so a seat whose
+// tiers all replay is not told three times.
 func (b *Bus) takeResumed() []string {
 	b.resumedMu.Lock()
 	defer b.resumedMu.Unlock()
 	r := b.resumed
 	b.resumed = nil
+	seen := false
+	for i, n := range r {
+		if !strings.HasSuffix(n, "; "+replayCaution) {
+			continue
+		}
+		if seen {
+			r[i] = strings.TrimSuffix(n, "; "+replayCaution)
+		}
+		seen = true
+	}
 	return r
 }
 
