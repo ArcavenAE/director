@@ -96,6 +96,20 @@ grep -q 'DIRECTOR_PRIMARY_CHECKOUT' "$root/np" && grep -q 'primary-checkout' "$r
   && ok "the refusal names DIRECTOR_PRIMARY_CHECKOUT and primary-checkout, and gives no symlink advice" \
   || bad "the refusal names DIRECTOR_PRIMARY_CHECKOUT and primary-checkout, and gives no symlink advice" "$(cat "$root/np")"
 
+# N1 (review of #814): the guard must not rest on the one per-call DIRECTOR_HOME= above. The verifier's own environment
+# keeps both halves of the primary lookup on the poison (DIRECTOR_PRIMARY_CHECKOUT, and a scratch DIRECTOR_HOME whose
+# primary-checkout names it), so a call that loses its per-call assignment writes to the poison and the case above fails.
+[[ "${DIRECTOR_HOME:-}" == "$root"/* && "$(head -n 1 "$DIRECTOR_HOME/primary-checkout" 2>/dev/null)" == "$poison" ]] \
+  && ok "N1: the verifier's DIRECTOR_HOME is a scratch home whose primary-checkout names the poison" \
+  || bad "N1: the verifier's DIRECTOR_HOME is a scratch home whose primary-checkout names the poison" "DIRECTOR_HOME='${DIRECTOR_HOME:-}'"
+# The detector, run safely: a scratch HOME (so the real home cannot be reached) and no per-call DIRECTOR_HOME. It must reach the poison.
+mkdir -p "$root/fakehome"
+env -u RELAY_LOG -u DIRECTOR_PRIMARY_CHECKOUT HOME="$root/fakehome" "$root/loose-relay-log" append --to x --text y >"$root/np-n1" 2>&1 || true
+[[ -s "$poison/sim/notes/relay-log.md" ]] \
+  && ok "N1: a no-log-path call that loses its per-call DIRECTOR_HOME= reaches the poison, so the case above would fail" \
+  || bad "N1: a no-log-path call that loses its per-call DIRECTOR_HOME= reaches the poison" "$(head -c 160 "$root/np-n1")"
+: > "$poison/sim/notes/relay-log.md"
+
 # --- a trackable path inside a git work tree is refused ---------------------------------
 repo="$root/repo"; mkdir -p "$repo/notes" "$repo/ign"
 git -C "$repo" init -q

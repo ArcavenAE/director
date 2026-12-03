@@ -479,6 +479,16 @@ nolog="$(env -u RELAY_LOG -u DIRECTOR_PRIMARY_CHECKOUT DIRECTOR_HOME="$root/no-d
 [[ "$nolog" == "relays asking the operator to decide with no card in the last 24 h: UNKNOWN (no relay log path: set RELAY_LOG, DIRECTOR_PRIMARY_CHECKOUT or \$DIRECTOR_HOME/primary-checkout)" ]] \
   && ok "hook_relays_with_no_card_reads_unknown_when_no_log_path_is_found" \
   || bad "hook_relays_with_no_card_reads_unknown_when_no_log_path_is_found" "got: [$nolog]"
+# N1 (review of #814): the guard must not rest on the one per-call DIRECTOR_HOME= above. The verifier's own environment keeps both
+# halves of the primary lookup on the poison, so a call that loses its per-call assignment reads the poison log and not UNKNOWN.
+[[ "${DIRECTOR_HOME:-}" == "$root"/* && "$(head -n 1 "$DIRECTOR_HOME/primary-checkout" 2>/dev/null)" == "$root/poison" ]] \
+  && ok "N1: the verifier's DIRECTOR_HOME is a scratch home whose primary-checkout names the poison" \
+  || bad "N1: the verifier's DIRECTOR_HOME is a scratch home whose primary-checkout names the poison" "DIRECTOR_HOME='${DIRECTOR_HOME:-}'"
+# The detector (HOME is already scratch here): no per-call DIRECTOR_HOME, so the call must reach the poison log and not say UNKNOWN.
+n1="$(env -u RELAY_LOG -u DIRECTOR_PRIMARY_CHECKOUT "$root/plug/a/b/c/standing-hook" 2>/dev/null | grep "$CARDLINE" || true)"
+[[ "$n1" != *"UNKNOWN (no relay log path"* ]] \
+  && ok "N1: a call that loses its per-call DIRECTOR_HOME= reaches the poison log, so the case above would fail" \
+  || bad "N1: a call that loses its per-call DIRECTOR_HOME= reaches the poison log" "got: [$n1]"
 rm -f "$S"
 nolog="$(env -u RELAY_LOG -u DIRECTOR_PRIMARY_CHECKOUT DIRECTOR_HOME="$root/no-director-home" "$root/plug/a/b/c/standing-hook" 2>/dev/null | grep "$CARDLINE" || true)"
 [[ -z "$nolog" ]] && ok "hook_relays_with_no_card_no_log_path_is_silent_without_loop_status" || bad "hook_relays_with_no_card_no_log_path_is_silent_without_loop_status" "got: [$nolog]"
