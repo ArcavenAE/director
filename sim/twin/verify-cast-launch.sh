@@ -950,34 +950,47 @@ hrun() { # runs the helper with the fake tmux; leaves rc in $hrc and output in $
 hreset() { fake="$(mktemp -d "$root/fake.XXXXXX")"; }
 nkeys() { if [[ -f "$fake/keys" ]]; then wc -l < "$fake/keys" | tr -d ' '; else echo 0; fi; }
 
-# The margins below were set where one helper round trip (python3 start, one fake tmux capture,
-# one composer check) takes a fraction of a second. On a host where every process start is slower,
-# the same correct launcher ran past them, a different case each time (director#809). So the
-# round trip is timed here, on this host and through the same PATH the cases use, and the helper's
-# deadlines and every wall-clock margin below grow by a multiple of the whole seconds it takes
-# beyond the first: nothing changes on a host whose round trip is under a second.
-devch_unit() { # prints the fastest of three helper round trips, in seconds
+# The margins below were set where one reference round trip (a python3 start, one fake tmux
+# capture and one composer-check call, which is what one helper run costs a host that is not
+# running the helper's own logic) takes a fraction of a second. On a host where every process
+# start is slower, the same correct launcher ran past them, a different case each time
+# (director#809). So that reference is timed here, on this host and through the same PATH the
+# cases use, and the helper's deadlines and every wall-clock margin below grow by a multiple of
+# the whole seconds it takes beyond the first: nothing changes on a host whose reference is under
+# a second. The helper under test is never part of the measurement, so a helper that has become
+# slow cannot widen the margins that exist to catch it. DEVCH_SCALE_CAP is the slowest host this
+# is meant to serve (corporate measures about 5 times a normal host, which is scale 1 or 2);
+# a host past it is reported as too slow to judge and the cases are skipped, not stretched.
+DEVCH_SCALE_CAP=8
+devch_unit() { # prints the fastest of three reference round trips, in seconds
   hreset; composer_screen > "$fake/before"; : > "$fake/composer_now"
-  PATH="$root/bin:/usr/bin:/bin" python3 - "$HELPER_RUN" "$fake" "$root" <<'PY'
+  PATH="$root/bin:/usr/bin:/bin" FAKE="$fake" python3 - "$root" <<'PY'
 import os, subprocess, sys, time
-helper, fake, root = sys.argv[1:4]
-env = {"PATH": f"{root}/bin:/usr/bin:/bin", "HOME": root, "TMPDIR": root, "FAKE": fake,
-       "DIRECTOR_DEVCH_DEADLINE": "120", "DIRECTOR_DEVCH_POLL": "0.1", "DIRECTOR_DEVCH_AFTER": "2",
-       "DIRECTOR_DEVCH_COMPOSER_CHECK": f"{root}/bin/composer-check-stub"}
+root = sys.argv[1]
+env = {"PATH": f"{root}/bin:/usr/bin:/bin", "HOME": root, "TMPDIR": root, "FAKE": os.environ["FAKE"]}
+steps = [["python3", "-c", "pass"], ["tmux", "capture-pane", "-p", "-t", "%7"], [f"{root}/bin/composer-check-stub"]]
 best = None
 for _ in range(3):
     t0 = time.monotonic()
-    subprocess.run([helper, "--pane", "%7"], env=env, capture_output=True, timeout=300)
+    for cmd in steps:
+        subprocess.run(cmd, env=env, capture_output=True, timeout=300)
     dt = time.monotonic() - t0
     best = dt if best is None else min(best, dt)
 print(f"{best:.3f}")
 PY
 }
 unit="$(devch_unit 2>/dev/null)" || unit=""
-scale="$(python3 -c 'import math,sys; print(max(1, min(60, math.ceil(float(sys.argv[1])))))' "${unit:-0}" 2>/dev/null)" || scale=1
+scale="$(python3 -c 'import math,sys; print(max(1, math.ceil(float(sys.argv[1]))))' "${unit:-0}" 2>/dev/null)" || scale=1
 [[ "$scale" =~ ^[0-9]+$ ]] || scale=1
+echo "NOTE devch margin scale: $scale (reference round trip ${unit:-unmeasured} s, cap $DEVCH_SCALE_CAP)"
+devch_too_slow=0
+if (( scale > DEVCH_SCALE_CAP )); then
+  devch_too_slow=1
+  bad "devch: host too slow to judge" "reference round trip ${unit} s is scale $scale, above the cap $DEVCH_SCALE_CAP; the timing cases were not run"
+  scale=1
+fi
 DL_EXTRA=$((4 * (scale - 1))); AFTER_EXTRA=$((2 * (scale - 1))); MARGIN_EXTRA=$((8 * (scale - 1)))
-echo "NOTE devch margin scale: $scale (helper round trip ${unit:-unmeasured} s)"
+if (( devch_too_slow == 0 )); then
 
 # the exact dialog: one key, the digit 1, never Enter, then the composer is confirmed
 hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
@@ -1167,6 +1180,7 @@ if grep -n -E '"(Enter|C-m|C-j|KPEnter)"|send-keys.*(Enter|C-m)' "$HELPER" >/dev
 else
   ok "devch: the helper never names Enter, C-m or KPEnter"
 fi
+fi # devch_too_slow == 0
 if [[ "${VERIFY_ONLY:-}" == devch ]]; then
   echo "$(grep -c '^P$' "$tally") passed, $(grep -c '^F$' "$tally") failed"
   [[ "$(grep -c '^F$' "$tally")" == 0 ]]
