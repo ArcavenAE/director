@@ -55,12 +55,18 @@ func headStartedInstance(t *testing.T, ctx context.Context, nc *nats.Conn, inst 
 // and it is classed by its creation time. Run for both ways a head start is made.
 func TestProbeHeadStartedInstanceIsASequenceStart(t *testing.T) {
 	for _, c := range []struct {
-		name     string
-		policy   jetstream.DeliverPolicy
-		startSeq uint64
+		name      string
+		policy    jetstream.DeliverPolicy
+		startSeq  uint64
+		wantFloor uint64 // 0: not asserted
 	}{
-		{"by start sequence at head plus one", jetstream.DeliverByStartSequencePolicy, 6},
-		{"deliver new", jetstream.DeliverNewPolicy, 0},
+		// A start-sequence durable is a sequence start by its policy and
+		// OptStartSeq whatever the ack floor reads, so only the floor is logged.
+		{"by start sequence at head plus one", jetstream.DeliverByStartSequencePolicy, 6, 0},
+		// A deliver-new durable is classed by its ack floor: the broker seeds it at
+		// the stream's last sequence, which is what keeps it from reading as a
+		// creation-time start.
+		{"deliver new", jetstream.DeliverNewPolicy, 0, 5},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var floor uint64
@@ -69,6 +75,9 @@ func TestProbeHeadStartedInstanceIsASequenceStart(t *testing.T) {
 				floor = headStartedInstance(t, ctx, nc, "HEADSTART", c.policy, c.startSeq)
 			})
 			t.Logf("head-started durable ack floor as the broker reports it: %d (stream last sequence 5)", floor)
+			if c.wantFloor != 0 && floor != c.wantFloor {
+				t.Errorf("head-started durable ack floor is %d, want the stream's last sequence %d", floor, c.wantFloor)
+			}
 			wantStartSeq(t, cfg, 3)
 		})
 	}
