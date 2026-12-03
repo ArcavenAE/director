@@ -2018,6 +2018,41 @@ if [[ -z "${VERIFY_NESTED:-}" ]]; then
   fi
 fi
 
+# --- the identity: CAST_IDENTITY names it; the role's own default stays when it is unset (I-1022, aae-orc-wyl5j) ---
+# slice.sh is handed: 1 the wardrobe root, 2 the role, then the identity when there is one, then --seat. The composes_with
+# check is slice.sh's own refusal, and a refused slice ends the cast before the harness starts.
+envout_reset
+slice_line() { sed -n "$1p" "$root/out/slice.args"; }
+id_handed() { local a; a="$(slice_line 3)"; if [[ "$a" == --* || -z "$a" ]]; then echo none; else echo "$a"; fi; }
+# the defaults stay (guards: they pass before the change)
+if cast director; then [[ "$(id_handed)" == assistive-agent ]] && ok "no CAST_IDENTITY: a director cast keeps assistive-agent" || bad "no CAST_IDENTITY: a director cast keeps assistive-agent" "got $(id_handed)"; else bad "no CAST_IDENTITY: director cast" "$(cat "$root/out/stderr")"; fi
+if cast envoy; then [[ "$(id_handed)" == front-office ]] && ok "no CAST_IDENTITY: an envoy cast keeps front-office" || bad "no CAST_IDENTITY: an envoy cast keeps front-office" "got $(id_handed)"; else bad "no CAST_IDENTITY: envoy cast" "$(cat "$root/out/stderr")"; fi
+if cast builder; then [[ "$(id_handed)" == none ]] && ok "no CAST_IDENTITY: a builder cast is handed no identity" || bad "no CAST_IDENTITY: a builder cast is handed no identity" "got $(id_handed)"; else bad "no CAST_IDENTITY: builder cast" "$(cat "$root/out/stderr")"; fi
+if cast director CAST_IDENTITY=; then [[ "$(id_handed)" == assistive-agent ]] && ok "an empty CAST_IDENTITY is the same as unset: the director default stays" || bad "an empty CAST_IDENTITY is the same as unset" "got $(id_handed)"; else bad "empty CAST_IDENTITY cast" "$(cat "$root/out/stderr")"; fi
+# CAST_IDENTITY gives a role with no default one, and replaces a default
+if cast builder CAST_IDENTITY=front-office; then
+  [[ "$(id_handed)" == front-office ]] && ok "CAST_IDENTITY=front-office on a builder cast is handed to slice.sh after the role" || bad "CAST_IDENTITY on a builder cast is handed to slice.sh after the role" "got $(id_handed): $(tr '\n' ' ' < "$root/out/slice.args")"
+  grep -qF "role/builder identity=front-office" "$root/out/stderr" && ok "the cast line names the identity from CAST_IDENTITY" || bad "the cast line names the identity from CAST_IDENTITY" "$(grep -F 'cast-launch:' "$root/out/stderr" | head -1)"
+else
+  bad "builder cast with CAST_IDENTITY" "$(cat "$root/out/stderr")"
+fi
+if cast director CAST_IDENTITY=front-office; then [[ "$(id_handed)" == front-office ]] && ok "CAST_IDENTITY replaces the role's default" || bad "CAST_IDENTITY replaces the role's default" "got $(id_handed)"; else bad "director cast with CAST_IDENTITY" "$(cat "$root/out/stderr")"; fi
+# slice.sh's refusal (composes_with does not name the role) ends the cast; the harness never starts
+: > "$root/out/slice.refuse"
+if cast builder CAST_IDENTITY=front-office; then bad "a slice refusal with CAST_IDENTITY: the launch succeeded"; elif [[ ! -f "$root/out/claude.env" ]] && grep -qF "slice.sh refused the cast; not starting the harness" "$root/out/stderr"; then ok "a slice.sh refusal with CAST_IDENTITY ends the cast, claude not started"; else bad "a slice.sh refusal with CAST_IDENTITY" "$(cat "$root/out/stderr")"; fi
+envout_reset
+# a value that is not an identity id is refused before slice.sh sees it (it would otherwise be read as a flag or split)
+for v in "--allow-dirty" "Bad_ID" "a b" "../x" "front-office;"; do
+  : > "$root/out/slice.args"
+  if cast builder "CAST_IDENTITY=$v"; then
+    bad "CAST_IDENTITY='$v' is refused: the launch succeeded"
+  elif [[ ! -s "$root/out/slice.args" && ! -f "$root/out/claude.env" ]] && grep -qF "CAST_IDENTITY" "$root/out/stderr"; then
+    ok "CAST_IDENTITY='$v' is refused before slice.sh, naming CAST_IDENTITY, claude not started"
+  else
+    bad "CAST_IDENTITY='$v' is refused before slice.sh" "slice.args: $(tr '\n' ' ' < "$root/out/slice.args"); $(head -2 "$root/out/stderr" | tr '\n' ' ')"
+  fi
+done
+
 # The summary fails closed: a tally that is missing, unreadable, a link, or not a
 # regular file means the counts are lost, and grep -c would read that as zero.
 if [[ ! -f "$tally" || -L "$tally" || ! -r "$tally" ]]; then
