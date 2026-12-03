@@ -238,7 +238,7 @@ func loadLane(items []summaryItem, now time.Time) inboxLane {
 	}
 	sent := map[string]string{}
 	if path, ok := relayLogPath(); !ok {
-		warns = append(warns, "RELAY_LOG is not set and no relay log was found beside the installed relay-log; replies cannot be joined to asks, so the lane is not built")
+		warns = append(warns, "RELAY_LOG is not set and no relay log was found beside the installed relay-log or in the configured primary checkout (DIRECTOR_PRIMARY_CHECKOUT or $DIRECTOR_HOME/primary-checkout); replies cannot be joined to asks, so the lane is not built")
 	} else if data, err := os.ReadFile(path); err != nil {
 		warns = append(warns, fmt.Sprintf("relay log %s not read: %v; the lane is not built", path, err))
 	} else {

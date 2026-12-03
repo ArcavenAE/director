@@ -555,7 +555,7 @@ def card_line():
         return None
     path = relay_log_path()
     if not path:
-        return f"{CARD_PREFIX}UNKNOWN (no relay log path: set RELAY_LOG)"
+        return f"{CARD_PREFIX}UNKNOWN (no relay log path: set RELAY_LOG, DIRECTOR_PRIMARY_CHECKOUT or $DIRECTOR_HOME/primary-checkout)"
     try:
         with open(path, encoding="utf-8") as f:
             lines = f.read().splitlines()
