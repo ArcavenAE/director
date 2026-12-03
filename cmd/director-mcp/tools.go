@@ -750,6 +750,9 @@ func toolSummary(ctx context.Context, bus *Bus, raw json.RawMessage) (any, error
 	if r := bus.takeResumed(); len(r) > 0 {
 		out["resumed"] = r
 	}
+	if st := bus.startLinesCopy(); len(st) > 0 {
+		out["start"] = st
+	}
 	if bus.handled != nil {
 		rows := res.ReadUnhandled
 		if rows == nil {

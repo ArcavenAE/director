@@ -91,6 +91,9 @@ type Bus struct {
 	// what was waiting, reported once in the next wait_for_message result.
 	resumedMu sync.Mutex
 	resumed   []string
+	// startLines holds one "<tier> start: ..." line per tier, kept for every
+	// inbox_summary (aae-orc-lemdi), where resumed is taken once.
+	startLines []string
 	// expiry remembers which expired-unread gap was last reported (expiry.go).
 	expiry expiryWatch
 	// cueState reports the channel cue state for presence at an age of the
@@ -524,8 +527,10 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 	b.armInherit(ctx)
 	if spec.set() {
 		b.noteStart(spec.note("local"))
+		b.noteStartLine(spec.line("local"))
 		if roleCons != nil {
 			b.noteStart(spec.note("local role"))
+			b.noteStartLine(spec.line("local role"))
 		}
 	} else {
 		b.noteResumed("local", floor, cons, localWhy, floorSource{})
@@ -557,6 +562,26 @@ func (b *Bus) noteResumed(tier string, floor uint64, cons jetstream.Consumer, wh
 	b.resumedMu.Lock()
 	b.resumed = append(b.resumed, msg)
 	b.resumedMu.Unlock()
+	b.noteStartLine(resumeLine(tier, floor, waiting, why, from))
+}
+
+// noteStartLine records the one-line start form of a tier, for inbox_summary and
+// the startup log.
+func (b *Bus) noteStartLine(line string) {
+	if line == "" {
+		return
+	}
+	b.resumedMu.Lock()
+	b.startLines = append(b.startLines, line)
+	b.resumedMu.Unlock()
+	log.Printf("director-mcp: %s", line)
+}
+
+// startLinesCopy returns the start lines noted so far.
+func (b *Bus) startLinesCopy() []string {
+	b.resumedMu.Lock()
+	defer b.resumedMu.Unlock()
+	return append([]string(nil), b.startLines...)
 }
 
 // noteStart adds a start note that DIRECTOR_START chose.
@@ -573,6 +598,7 @@ func (b *Bus) noteFreshHead(tier, stream string, skipped, first, head uint64, kn
 	b.resumedMu.Lock()
 	b.resumed = append(b.resumed, msg)
 	b.resumedMu.Unlock()
+	b.noteStartLine(fmt.Sprintf("%s start: head (no earlier durable for this seat; %s)", tier, skippedPhrase(skipped, known)))
 }
 
 // noteProbeGap adds to the start note of a seat that started at the head only
@@ -583,6 +609,7 @@ func (b *Bus) noteProbeGap(tier, stream string, perr error, skipped uint64, know
 	b.resumedMu.Lock()
 	b.resumed = append(b.resumed, msg)
 	b.resumedMu.Unlock()
+	b.noteStartLine(fmt.Sprintf("%s start: head (looking for earlier durables failed (%v); %s)", tier, perr, skippedPhrase(skipped, known)))
 }
 
 // freshHeadNote is the start note for a durable created at the head. It names
@@ -619,6 +646,25 @@ func resumeNote(tier string, floor, waiting uint64, why string, from floorSource
 		return withReplayCaution(fmt.Sprintf("%s inbox could not read the seat's earlier position (%s), so it reads everything the stream still holds, a replay and never a loss; %d message(s) waiting", tier, why, waiting))
 	}
 	return fmt.Sprintf("%s inbox has no earlier durable for this seat, so it reads everything the stream still holds; %d message(s) waiting", tier, waiting)
+}
+
+// resumeLine is the one-line start form of a resume: after the floor it resumed
+// from, or all with the reason and the count waiting.
+func resumeLine(tier string, floor, waiting uint64, why string, from floorSource) string {
+	if floor > 0 {
+		who := "the seat's last ack"
+		switch {
+		case from.pred != "":
+			who = "the last ack of its predecessor " + from.pred
+		case from.own:
+			who = "the last ack of this seat's own earlier durable"
+		}
+		return fmt.Sprintf("%s start: after %d (%s; %d waiting)", tier, floor, who, waiting)
+	}
+	if why != "" {
+		return fmt.Sprintf("%s start: all (%s; %d waiting)", tier, why, waiting)
+	}
+	return fmt.Sprintf("%s start: all (no earlier durable for this seat; %d waiting)", tier, waiting)
 }
 
 // replayCaution is the one line a start note carries when the start is not
@@ -1759,6 +1805,7 @@ func (b *Bus) globalReady(ctx context.Context) (*globalTier, error) {
 	b.global = g
 	if g.startNote != "" {
 		b.noteStart(g.startNote)
+		b.noteStartLine(g.startLine)
 	} else if g.freshHead {
 		if g.probeErr != nil {
 			// The usual note says the seat has no earlier durable, which is not

@@ -45,8 +45,10 @@ var earlierDurableProbe = func(ctx context.Context, g *globalTier, agentID, self
 	found, err := g.hubHasEarlier(lctx, mine, filters)
 	lcancel()
 	if err == nil {
+		g.earlierVia = "on the hub"
 		return found, nil
 	}
+	g.earlierVia = "by local name only"
 	nctx, ncancel := context.WithTimeout(ctx, floorListTimeout)
 	defer ncancel()
 	st, serr := g.local.Stream(nctx, "AGENT_INBOX")
@@ -224,24 +226,45 @@ func (g *globalTier) earlierStart(ctx context.Context, agentID string, cfg *jets
 	switch {
 	case all != nil:
 		g.startNote = withReplayCaution(fmt.Sprintf("global inbox started at the beginning of the stream, as earlier instance %s did: %s", all.who, all.why))
+		g.startLine = fmt.Sprintf("global start: all (%s)", g.earlierSource(all))
 	case lowSeq != nil && lowTime != nil:
 		g.startNote = withReplayCaution(fmt.Sprintf("global inbox started at the beginning of the stream, because earlier instances %s (a sequence start) and %s (a time start) cannot be ordered against each other", lowSeq.who, lowTime.who))
+		g.startLine = fmt.Sprintf("global start: all (earlier instances %s (a sequence start) and %s (a time start) cannot be ordered against each other%s)", lowSeq.who, lowTime.who, g.viaSuffix())
 	case lowSeq != nil:
 		cfg.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
 		cfg.OptStartSeq = lowSeq.seq
 		floor = lowSeq.seq - 1
+		g.startLine = fmt.Sprintf("global start: after %d (%s)", floor, g.earlierSource(lowSeq))
 		g.startNote = withReplayCaution(fmt.Sprintf("global inbox started %s, where earlier instance %s stopped, the lowest start among the instances that read the hub inbox", lowSeq.why, lowSeq.who))
 	case lowTime != nil:
 		at := lowTime.at
 		cfg.DeliverPolicy = jetstream.DeliverByStartTimePolicy
 		cfg.OptStartTime = &at
+		g.startLine = fmt.Sprintf("global start: since %s (%s)", at.UTC().Format(time.RFC3339), g.earlierSource(lowTime))
 		g.startNote = withReplayCaution(fmt.Sprintf("global inbox started %s, where earlier instance %s started, the earliest start among the instances that read the hub inbox", lowTime.why, lowTime.who))
 	case none != nil:
 		g.startAtHead(ctx, cfg)
+		g.startLine = fmt.Sprintf("global start: head (no earlier instance read the hub inbox: %s: %s; %s)", none.who, none.why, skippedPhrase(g.skipped, g.skippedKnown))
 		g.startNote = fmt.Sprintf("global inbox started at the stream head because no earlier instance read the hub inbox (%s: %s; %s on stream %s)", none.who, none.why, skippedPhrase(g.skipped, g.skippedKnown), g.cfg.streamName())
 	default:
 		return 0, false
 	}
 	log.Printf("director-mcp: global durable for %s: %s", agentID, g.startNote)
 	return floor, true
+}
+
+// viaSuffix says how the probe matched the earlier instances, for a start line:
+// ", matched on the hub" or ", matched by local name only". Empty when the probe
+// did not record it (a stubbed probe).
+func (g *globalTier) viaSuffix() string {
+	if g.earlierVia == "" {
+		return ""
+	}
+	return ", matched " + g.earlierVia
+}
+
+// earlierSource is the source part of a start line: the earlier instance that
+// decided the start, how it was matched, and why its start is where it is.
+func (g *globalTier) earlierSource(p *earlierPoint) string {
+	return fmt.Sprintf("earlier instance %s%s: %s", p.who, g.viaSuffix(), p.why)
 }

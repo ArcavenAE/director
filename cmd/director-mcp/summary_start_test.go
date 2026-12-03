@@ -72,8 +72,12 @@ func TestSummaryNamesProbeFoundDurableOnTheHub(t *testing.T) {
 			t.Errorf("the global start line lacks %q: %q", want, got)
 		}
 	}
-	if strings.Contains(got, "no earlier durable") {
-		t.Errorf("the start lines say no earlier durable where one was found: %q", got)
+	// The local tiers have no earlier durable here and say so; only the global
+	// line, where the probe found one, must not.
+	for _, line := range strings.Split(got, "\n") {
+		if strings.HasPrefix(line, "global start:") && strings.Contains(line, "no earlier durable") {
+			t.Errorf("the global start line says no earlier durable where one was found: %q", line)
+		}
 	}
 }
 

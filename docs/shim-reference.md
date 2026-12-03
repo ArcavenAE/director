@@ -935,6 +935,17 @@ started and how many messages were waiting. It is reported once. When the
 seat's earlier position could not be read, the line says so and why, so a
 replay is not reported as a seat with no earlier durable.
 
+Every `inbox_summary` result carries `start`, one line per tier, kept for the
+life of the session and written to the startup log as well. The forms are
+`<tier> start: head (<why>)`, `<tier> start: after <seq> (<source>)`,
+`<tier> start: since <time> (<source>)` and `<tier> start: all (<why>)`; a
+replaying start also says how many messages are waiting, and a head start how
+many earlier messages it skipped. The source of a global start decided by an
+earlier instance names the instance and says whether the probe matched it on
+the hub durable list or by local durable name only (when the hub list could not
+be read). The local tier runs no earlier-durable probe, so its lines have no
+such match. A `DIRECTOR_START` start names the setting.
+
 When the hub no longer has a session's global durable, a pull does not say
 "consumer not found". On a single server it fails with no responders, the
 same answer a down leaf link gives; across a leaf link, the production shape,
