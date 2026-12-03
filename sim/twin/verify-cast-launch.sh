@@ -35,6 +35,13 @@ bad() { echo "FAIL $1${2:+ -- $2}"; echo F >> "$tally"; }
 source "$here/cast-stubs.sh"
 tally="$root/tally"; : > "$tally"
 
+# VERIFY_ONLY=devch runs only the development-channels cases (block D-1), so a slow-start
+# check does not have to run the whole script. VERIFY_FORK_DELAY=<seconds> makes every
+# process the helper starts (python3, the fake tmux, the composer-check stub) wait that long
+# first, which stands in for a host where every process start is slow. Both are for the
+# slow-start test (verify-slow-start.sh); neither changes a run that sets neither.
+if [[ "${VERIFY_ONLY:-}" != devch ]]; then
+
 # A placeholder, not a real host name: this repo is public, and the cast only
 # threads the value through, so any valid cluster word proves the same thing.
 FX_CLUSTER=fixture-cluster
@@ -860,6 +867,8 @@ for v in 0 true yes; do
   fi
 done
 
+fi # VERIFY_ONLY != devch
+
 # --- D-1: the cue seat's launcher dismisses the development-channels prompt ----
 # Operator ruling 2026-11-09 ("1 yes", R4 of aae-orc-d3rel): the launcher may press
 # option 1 on the dev-channels prompt itself. The press comes from a separate
@@ -898,6 +907,15 @@ if [[ -f "$FAKE/composer_now" || ( -f "$FAKE/pressed" && -f "$FAKE/composer_afte
 echo UNCLEAR; exit 3
 STUB
 chmod +x "$root/bin/tmux" "$root/bin/composer-check-stub"
+if [[ -n "${VERIFY_FORK_DELAY:-}" ]]; then
+  real_py="$(PATH=/usr/bin:/bin command -v python3)" || real_py=/usr/bin/python3
+  for f in tmux composer-check-stub; do
+    { printf '#!/usr/bin/env bash\nsleep %s\n' "$VERIFY_FORK_DELAY"; tail -n +2 "$root/bin/$f"; } > "$root/bin/$f.slow"
+    mv "$root/bin/$f.slow" "$root/bin/$f"; chmod +x "$root/bin/$f"
+  done
+  printf '#!/bin/bash\nsleep %s\nexec %s "$@"\n' "$VERIFY_FORK_DELAY" "$real_py" > "$root/bin/python3"
+  chmod +x "$root/bin/python3"
+fi
 
 dialog_screen() { # $1 channels list, $2 option 1 line, $3 option 2 line
   printf '%s\n' ' WARNING: Loading development channels' '' \
@@ -921,6 +939,7 @@ hrun() { # runs the helper with the fake tmux; leaves rc in $hrc and output in $
 # the next case's calls file.
 hreset() { fake="$(mktemp -d "$root/fake.XXXXXX")"; }
 nkeys() { if [[ -f "$fake/keys" ]]; then wc -l < "$fake/keys" | tr -d ' '; else echo 0; fi; }
+
 
 # the exact dialog: one key, the digit 1, never Enter, then the composer is confirmed
 hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
@@ -1109,6 +1128,11 @@ if grep -n -E '"(Enter|C-m|C-j|KPEnter)"|send-keys.*(Enter|C-m)' "$HELPER" >/dev
   bad "devch: the helper names Enter"
 else
   ok "devch: the helper never names Enter, C-m or KPEnter"
+fi
+if [[ "${VERIFY_ONLY:-}" == devch ]]; then
+  echo "$(grep -c '^P$' "$tally") passed, $(grep -c '^F$' "$tally") failed"
+  [[ "$(grep -c '^F$' "$tally")" == 0 ]]
+  exit
 fi
 
 # --- the cue is the default for supervisor casts (operator ruling 2026-11-05)

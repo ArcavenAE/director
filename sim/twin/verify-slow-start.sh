@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Prove the development-channels cases in verify-cast-launch.sh measure the launcher and its
+# helper, not how fast the host starts processes (director#809).
+#
+# Those cases assert wall-clock margins of a few seconds around a real python3 helper and a fake
+# tmux. On a host where every process start is several times slower than on the machine the
+# margins were set on, a correct launcher failed some of them, a different set on each run. The
+# verifier now measures one helper round trip on the host it runs on and scales every margin by how
+# many times slower that is than the reference, so the same launcher passes on both.
+#
+# Three checks, each run with VERIFY_ONLY=devch (only block D-1, about half a minute):
+#   1. a normal host: every case passes and the margin scale is 1;
+#   2. a slowed host (VERIFY_FORK_DELAY makes python3, the fake tmux and the composer-check stub
+#      each wait first): every case still passes;
+#   3. the slowed host reports a scale above 1, so the pass in 2 comes from the scaling.
+#
+# Usage: sim/twin/verify-slow-start.sh            default delay 2 s
+#        SLOW_DELAY=3 sim/twin/verify-slow-start.sh
+# The scratch directory sits under TMPDIR and is left in place. Not run by CI, like the cases it
+# drives. Exit nonzero on any miss.
+set -uo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+delay="${SLOW_DELAY:-2}"
+work="$(mktemp -d "${TMPDIR:-/tmp}/slow-start.XXXXXX")" && [[ -d "$work" ]] || { echo "no scratch dir" >&2; exit 2; }
+pass=0; fail=0
+ok()  { pass=$((pass+1)); echo "PASS $1"; }
+bad() { fail=$((fail+1)); echo "FAIL $1${2:+ -- $2}"; }
+
+run() { # label, then extra env assignments; leaves the output in $work/<label>.log and rc in $rc
+  local label="$1"; shift
+  rc=0
+  env TMPDIR="$work" VERIFY_ONLY=devch "$@" "$here/verify-cast-launch.sh" > "$work/$label.log" 2>&1 || rc=$?
+}
+scale_of() { sed -n 's/^NOTE devch margin scale: \([0-9][0-9]*\).*/\1/p' "$work/$1.log" | head -1; }
+
+run normal
+if [[ "$rc" == 0 ]] && grep -q ' 0 failed$' "$work/normal.log"; then
+  ok "normal host: every devch case passes"
+else
+  bad "normal host: every devch case passes" "rc=$rc $(grep '^FAIL' "$work/normal.log" | head -3 | cut -c1-200)"
+fi
+[[ "$(scale_of normal)" == 1 ]] \
+  && ok "normal host: the margin scale is 1" \
+  || bad "normal host: the margin scale is 1" "scale=[$(scale_of normal)]"
+
+run slow VERIFY_FORK_DELAY="$delay"
+if [[ "$rc" == 0 ]] && grep -q ' 0 failed$' "$work/slow.log"; then
+  ok "slowed host (each process start waits ${delay}s): every devch case passes"
+else
+  bad "slowed host (each process start waits ${delay}s): every devch case passes" \
+      "rc=$rc $(grep '^FAIL' "$work/slow.log" | head -4 | cut -c1-200)"
+fi
+s="$(scale_of slow)"
+[[ -n "$s" && "$s" -gt 1 ]] 2>/dev/null \
+  && ok "slowed host: the margin scale is above 1 ($s)" \
+  || bad "slowed host: the margin scale is above 1" "scale=[$s]"
+
+echo "$pass passed, $fail failed (logs in $work)"
+[[ $fail -eq 0 ]]
