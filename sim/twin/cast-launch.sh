@@ -193,6 +193,16 @@ case "$WROLE" in
   envoy)    IDENTITY=front-office;;
   *)        IDENTITY="";;
 esac
+# CAST_IDENTITY (I-1022, aae-orc-wyl5j) names the identity for any role, and replaces the default above.
+# It is a manifest env key. The value is checked for the shape of a wardrobe id (scripts/lib.sh ID_RE)
+# before it goes anywhere near slice.sh's argument list, where a flag or a word with a space would be
+# misread. Whether the identity composes with the role is slice.sh's own check (composes_with); a
+# refusal there ends the cast below. An unset or empty value leaves the default mapping.
+if [[ -n "${CAST_IDENTITY:-}" ]]; then
+  [[ "$CAST_IDENTITY" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] \
+    || { echo "cast-launch: CAST_IDENTITY '$CAST_IDENTITY' is not an identity id (lower-case letters, digits and single hyphens, starting with a letter); not starting the harness" >&2; exit 1; }
+  IDENTITY="$CAST_IDENTITY"
+fi
 
 [[ -d "$WARDROBE_ROOT/roles" ]] || { echo "cast-launch: no wardrobe root at $WARDROBE_ROOT (set WARDROBE_ROOT)" >&2; exit 1; }
 if [[ -z "$CR_DIR" ]]; then
