@@ -75,7 +75,8 @@ fi
 # the margins are never stretched to fit it. Each process start waits 3 s, so the reference
 # round trip is about 9 s, above the cap of 8.
 run tooslow VERIFY_FORK_DELAY=3
-if [[ "$rc" != 0 ]] && grep -q 'host too slow to judge' "$work/tooslow.log" && ! grep -q '^PASS devch:' "$work/tooslow.log"; then
+if [[ "$rc" != 0 ]] && grep -q 'host too slow to judge' "$work/tooslow.log" && ! grep -q '^PASS devch:' "$work/tooslow.log" \
+   && grep -q 'block D-1 (the devch cases) was not run' "$work/tooslow.log"; then
   ok "a host past the cap fails loudly with 'host too slow to judge' and runs no timing case"
 else
   bad "a host past the cap fails loudly with 'host too slow to judge' and runs no timing case" \
