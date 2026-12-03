@@ -505,6 +505,8 @@ type globalTier struct {
 	freshHead    bool
 	earlier      []earlierInst // instances the earlier-durable probe found
 	startNote    string        // set when DIRECTOR_START chose where the durable began
+	startLine    string        // set with startNote: the one-line "global start: ..." form of the same start
+	earlierVia   string        // how the probe matched an earlier instance: "on the hub" or "by local name only"; empty when not read
 	probeErr     error         // set when the head start was taken because the earlier-durable probe errored
 	skipped      uint64
 	firstSeq     uint64
@@ -583,9 +585,11 @@ func (g *globalTier) ensureConsumer(ctx context.Context, agentID, instance strin
 		if spec.mode == startHead {
 			g.startAtHead(ctx, &cfg)
 			g.startNote = fmt.Sprintf("global inbox started at the stream head because DIRECTOR_START=head: %s on stream %s", skippedPhrase(g.skipped, g.skippedKnown), g.cfg.streamName())
+			g.startLine = fmt.Sprintf("global start: head (DIRECTOR_START=head; %s)", skippedPhrase(g.skipped, g.skippedKnown))
 		} else {
 			spec.apply(&cfg)
 			g.startNote = spec.note("global")
+			g.startLine = spec.line("global")
 		}
 		log.Printf("director-mcp: global durable for %s: %s", agentID, g.startNote)
 		var from uint64

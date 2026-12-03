@@ -116,3 +116,18 @@ func (s startSpec) note(tier string) string {
 	}
 	return n
 }
+
+// line is the one-line start form for a tier whose durable the setting started:
+// "<tier> start: head | after <seq> | since <time> | all (DIRECTOR_START=<raw>)".
+func (s startSpec) line(tier string) string {
+	kind := "all"
+	switch s.mode {
+	case startHead:
+		kind = "head"
+	case startAfter:
+		kind = fmt.Sprintf("after %d", s.seq)
+	case startSince:
+		kind = "since " + s.since.UTC().Format(time.RFC3339)
+	}
+	return fmt.Sprintf("%s start: %s (DIRECTOR_START=%s)", tier, kind, s.raw)
+}

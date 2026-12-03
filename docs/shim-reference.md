@@ -901,7 +901,7 @@ redelivery), and it never skips mail an instance left unread. Sequence starts
 and time starts cannot be ordered against each other without reading the
 stream, so a mix of the two starts at the beginning. When the lookups for earlier durables
 fail, the seat reads from the start of the stream, so no unread mail is lost.
-A start that replays (this rule, a read that fell back to the start of the stream, or `DIRECTOR_START` of `all`, `after:<seq>` or `since:<RFC3339>`) says once in its start note that mail from before the seat's start may already have been acted on by an earlier instance, and to check the ask ledger or the handoff before acting on one. A start after an acked floor, at the head, or for a seat with no earlier durable carries no such line.
+A start that replays (this rule, a read that fell back to the start of the stream, or `DIRECTOR_START` of `all`, `after:<seq>` or `since:<RFC3339>`) says in its start note that mail from before the seat's start may already have been acted on by an earlier instance, and to check the ask ledger or the handoff before acting on one. The line is said once per result: a global tier that attaches on a later result (the hub was down at the first wait) says it again there. A start after an acked floor, at the head, or for a seat with no earlier durable carries no such line.
 To find them it lists the hub stream's consumers first. A cluster credential
 may not list them (`CONSUMER.NAMES` and `CONSUMER.LIST` answer "no
 responders"), so on that error it takes the seat's instance ids from its
@@ -934,6 +934,17 @@ attaches) carries `resumed`: one line per tier saying where the durable
 started and how many messages were waiting. It is reported once. When the
 seat's earlier position could not be read, the line says so and why, so a
 replay is not reported as a seat with no earlier durable.
+
+Every `inbox_summary` result carries `start`, one line per tier, kept for the
+life of the session and written to the startup log as well. The forms are
+`<tier> start: head (<why>)`, `<tier> start: after <seq> (<source>)`,
+`<tier> start: since <time> (<source>)` and `<tier> start: all (<why>)`; a
+replaying start also says how many messages are waiting, and a head start how
+many earlier messages it skipped. The source of a global start decided by an
+earlier instance names the instance and says whether the probe matched it on
+the hub durable list or by local durable name only (when the hub list could not
+be read). The local tier runs no earlier-durable probe, so its lines have no
+such match. A `DIRECTOR_START` start names the setting.
 
 When the hub no longer has a session's global durable, a pull does not say
 "consumer not found". On a single server it fails with no responders, the
