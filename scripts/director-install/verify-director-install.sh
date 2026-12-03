@@ -144,6 +144,28 @@ else
   grep -q '^director-install: first FAIL line: FAIL ' "$out/stderr" \
     && ok "a failed verify prints the first FAIL line of the log, not only its tail" \
     || bad "failed verify: first FAIL line" "$(cat "$out/stderr")"
+  # The stage directory is removed on a failed verify, and with it the verifier's own output, so
+  # a host that failed (corporate, 2026-12-03) kept one FAIL line and the last five lines of 279
+  # results (director#809). The installer keeps the whole log and prints where.
+  klog="$(sed -n 's/^director-install: full verifier log: //p' "$out/stderr" | head -1)"
+  [[ -n "$klog" && -f "$klog" ]] \
+    && ok "a failed verify prints the path of a kept verifier log, and the file exists" \
+    || bad "failed verify: kept log path" "path=${klog:-(none printed)} stderr=$(cat "$out/stderr")"
+  if [[ -n "$klog" && -f "$klog" ]]; then
+    [[ "$klog" == "$home"/* ]] \
+      && ok "the kept verifier log is under the install home, not in the removed stage" \
+      || bad "kept log location" "$klog"
+    [[ "$(grep -c '^FAIL' "$klog")" -ge 1 && "$(grep -c '^PASS' "$klog")" -ge 5 && "$(wc -l < "$klog")" -gt 10 ]] \
+      && ok "the kept verifier log is the whole output: its FAIL lines and its PASS lines" \
+      || bad "kept log is whole" "$(wc -l < "$klog") lines, $(grep -c '^FAIL' "$klog") FAIL, $(grep -c '^PASS' "$klog") PASS"
+    [[ "$(grep -cE '^[0-9]+ passed, [0-9]+ failed' "$klog")" == 1 ]] \
+      && ok "the kept verifier log carries the summary line" \
+      || bad "kept log summary line"
+  else
+    bad "the kept verifier log is under the install home" "no log"
+    bad "the kept verifier log is the whole output" "no log"
+    bad "the kept verifier log carries the summary line" "no log"
+  fi
 fi
 
 # --- 8. a dirty working tree does not reach the installed bytes ---------------
