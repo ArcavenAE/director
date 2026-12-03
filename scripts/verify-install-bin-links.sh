@@ -28,7 +28,8 @@ mkdir -p "$root/tmp"
 pass=0; fail=0
 ok()  { echo "PASS $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1${2:+ -- $2}"; fail=$((fail+1)); }
-chk() { env -i HOME="$root/home" PATH="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" TMPDIR="$root/tmp" "$here/scripts/verify-bin-links.sh" "$@"; }
+# chk runs the check; PRIMARY, when set, is the configured primary checkout (DIRECTOR_PRIMARY_CHECKOUT)
+chk() { local e=(); [[ -n "${PRIMARY:-}" ]] && e=(DIRECTOR_PRIMARY_CHECKOUT="$PRIMARY"); env -i HOME="$root/home" PATH="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" TMPDIR="$root/tmp" ${e[@]+"${e[@]}"} "$here/scripts/verify-bin-links.sh" "$@"; }
 
 # ---- controls on the check ----
 c="$root/ctl"; mkdir -p "$c/plain" "$c/repo" "$c/lib/v1" "$c/bin-ok" "$c/bin-bad" "$c/bin-exempt" "$c/bin-empty"
@@ -41,7 +42,17 @@ if out="$(chk "$c/bin-bad" 2>&1)"; then bad "control: a link into a git work tre
   grep -q 'BAD  tool resolves into a git work tree' <<<"$out" && ok "control: a link into a git work tree fails and names the link" || bad "control: a link into a git work tree fails and names the link" "$out"; fi
 mkdir -p "$c/repo/scripts"; echo '#!/bin/sh' >"$c/repo/scripts/director"; echo '#!/bin/sh' >"$c/repo/scripts/director-install"
 ln -s "$c/repo/scripts/director" "$c/bin-exempt/director"; ln -s "$c/repo/scripts/director-install" "$c/bin-exempt/director-install"
-if out="$(chk "$c/bin-exempt" 2>&1)" && grep -q 'exempt: director ->' <<<"$out" && grep -q 'exempt: director-install ->' <<<"$out"; then ok "control: the two repo-bound tools pass and print as exempt"; else bad "control: the two repo-bound tools pass and print as exempt" "$out"; fi
+# (a) the two exempt links print as exempt, with the reason, on every run; (b) they must resolve into the configured primary checkout and nothing else
+if out="$(PRIMARY="$c/repo" chk "$c/bin-exempt" 2>&1)" && grep -q 'exempt: director -> .*repo-bound' <<<"$out" && grep -q 'exempt: director-install -> .*repo-bound' <<<"$out"; then ok "control (a): with the primary configured, the two repo-bound tools pass and print as exempt with the reason"; else bad "control (a): with the primary configured, the two repo-bound tools pass and print as exempt with the reason" "$out"; fi
+mkdir -p "$c/other/scripts"; git -C "$c/other" init -q; echo '#!/bin/sh' >"$c/other/scripts/director"; echo '#!/bin/sh' >"$c/other/scripts/director-install"
+mkdir -p "$c/bin-other"; ln -s "$c/other/scripts/director" "$c/bin-other/director"; ln -s "$c/other/scripts/director-install" "$c/bin-other/director-install"
+if out="$(PRIMARY="$c/repo" chk "$c/bin-other" 2>&1)"; then bad "control (b): exempt links into another work tree fail" "exit 0"; else
+  grep -q 'BAD  director resolves into a work tree that is not the configured primary checkout' <<<"$out" && grep -q 'BAD  director-install resolves into a work tree that is not the configured primary checkout' <<<"$out" && ok "control (b): exempt links into another work tree fail and name each link" || bad "control (b): exempt links into another work tree fail and name each link" "$out"; fi
+if out="$(chk "$c/bin-exempt" 2>&1)"; then bad "control (b): with no primary configured, the exempt links fail" "exit 0"; else
+  grep -q 'no primary checkout is configured' <<<"$out" && ok "control (b): with no primary configured, the exempt links fail and say so" || bad "control (b): with no primary configured, the exempt links fail and say so" "$out"; fi
+mkdir -p "$root/home/.director"; printf '%s\n' "$c/repo" >"$root/home/.director/primary-checkout"
+if out="$(chk "$c/bin-exempt" 2>&1)"; then ok "control (b): the primary read from \$DIRECTOR_HOME/primary-checkout is honoured"; else bad "control (b): the primary read from \$DIRECTOR_HOME/primary-checkout is honoured" "$out"; fi
+if out="$(chk "$c/bin-other" 2>&1)"; then bad "control (b): the file form also fails another work tree" "exit 0"; else ok "control (b): the file form also fails another work tree"; fi
 if out="$(chk "$c/bin-empty" 2>&1)"; then bad "control: a bin home with no link is an error" "exit 0"; else ok "control: a bin home with no link is an error, not a pass"; fi
 
 # ---- the install ----
@@ -50,7 +61,14 @@ run_install() { env -i HOME="$1/home" PATH="/usr/bin:/bin:/usr/local/bin:/opt/ho
   CLAUDE_HOME="$1/claude" DIRECTOR_HOME="$1/director" DIRECTOR_STATE="$1/director/state" "${2:-$here}/install.sh" >"$1/out" 2>&1; }
 if run_install "$home"; then ok "a clean scratch install exits 0"; else bad "a clean scratch install exits 0" "$(tail -5 "$home/out")"; fi
 bin="$home/director/bin"
-if out="$(chk "$bin" 2>&1)"; then ok "after install, no bin link resolves into a git work tree (apart from the exempt two)"; else bad "after install, no bin link resolves into a git work tree (apart from the exempt two)" "$(tail -4 <<<"$out")"; fi
+if out="$(PRIMARY="$here" chk "$bin" 2>&1)"; then ok "after install, no bin link resolves into a git work tree (apart from the exempt two, which sit in the configured primary)"; else bad "after install, no bin link resolves into a git work tree (apart from the exempt two, which sit in the configured primary)" "$(tail -4 <<<"$out")"; fi
+grep -q 'exempt: director -> .*repo-bound' <<<"$out" && grep -q 'exempt: director-install -> .*repo-bound' <<<"$out" && ok "(a) the post-install run prints both exempt links with the reason" || bad "(a) the post-install run prints both exempt links with the reason"
+# (b) a primary that is some other work tree catches the exempt two resolving into this one
+if out="$(PRIMARY="$c/repo" chk "$bin" 2>&1)"; then bad "(b) a different configured primary fails the post-install exempt links" "exit 0"; else
+  grep -q 'BAD  director resolves into a work tree that is not the configured primary checkout' <<<"$out" && ok "(b) a different configured primary fails the post-install exempt links" || bad "(b) a different configured primary fails the post-install exempt links" "$(tail -3 <<<"$out")"; fi
+# (c) install.sh says which checkout it linked the two to, and at what commit
+sha="$(git -C "$here" rev-parse --short HEAD)"; tops="$(cd "$here" && pwd -P)"
+grep -qF -- "linked director and director-install to $tops at $sha" "$home/out" && ok "(c) install.sh names the checkout and commit it linked the two tools to" || bad "(c) install.sh names the checkout and commit it linked the two tools to" "$(grep -i 'linked' "$home/out" | head -2)"
 
 # every skill-script link resolves into one lib/skill-scripts/<id>/ directory
 sk="$here/skills/director/scripts"
