@@ -8,7 +8,7 @@
 # verifier now measures one helper round trip on the host it runs on and scales every margin by how
 # many times slower that is than the reference, so the same launcher passes on both.
 #
-# Three checks, each run with VERIFY_ONLY=devch (only block D-1, about half a minute):
+# Five checks, each run with VERIFY_ONLY=devch (only block D-1, about half a minute):
 #   1. a normal host: every case passes and the margin scale is 1;
 #   2. a slowed host (VERIFY_FORK_DELAY makes python3, the fake tmux and the composer-check stub
 #      each wait first): every case still passes;
@@ -55,6 +55,32 @@ s="$(scale_of slow)"
 [[ -n "$s" && "$s" -gt 1 ]] 2>/dev/null \
   && ok "slowed host: the margin scale is above 1 ($s)" \
   || bad "slowed host: the margin scale is above 1" "scale=[$s]"
+
+# A slow helper must not loosen the timing cases: the helper under test waits 6 s before it
+# starts, on a normal host, and the cases that bound its wall-clock time must catch it. The
+# margin scale comes from a reference that does not run the helper, so it stays 1.
+run helperslow VERIFY_HELPER_DELAY=6
+if [[ "$rc" != 0 ]] && grep -q '^FAIL devch: the wait is bounded' "$work/helperslow.log" \
+   && grep -q '^FAIL devch: option 1 reworded' "$work/helperslow.log"; then
+  ok "a helper that waits 6 s on a normal host fails the bounded-wait case and a stop-at-once case"
+else
+  bad "a helper that waits 6 s on a normal host fails the bounded-wait case and a stop-at-once case" \
+      "rc=$rc $(grep -c '^FAIL' "$work/helperslow.log") FAIL lines"
+fi
+[[ "$(scale_of helperslow)" == 1 ]] \
+  && ok "a slow helper does not raise the margin scale" \
+  || bad "a slow helper does not raise the margin scale" "scale=[$(scale_of helperslow)]"
+
+# Past the cap the host is too slow to judge: it says so, fails, and runs no timing case, so
+# the margins are never stretched to fit it. Each process start waits 3 s, so the reference
+# round trip is about 9 s, above the cap of 8.
+run tooslow VERIFY_FORK_DELAY=3
+if [[ "$rc" != 0 ]] && grep -q 'host too slow to judge' "$work/tooslow.log" && ! grep -q '^PASS devch:' "$work/tooslow.log"; then
+  ok "a host past the cap fails loudly with 'host too slow to judge' and runs no timing case"
+else
+  bad "a host past the cap fails loudly with 'host too slow to judge' and runs no timing case" \
+      "rc=$rc $(grep -c '^PASS devch:' "$work/tooslow.log") PASS lines"
+fi
 
 echo "$pass passed, $fail failed (logs in $work)"
 [[ $fail -eq 0 ]]

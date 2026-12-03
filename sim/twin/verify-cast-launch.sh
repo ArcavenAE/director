@@ -917,6 +917,16 @@ if [[ -n "${VERIFY_FORK_DELAY:-}" ]]; then
   chmod +x "$root/bin/python3"
 fi
 
+# VERIFY_HELPER_DELAY=<seconds> makes the helper under test wait that long before it starts, for
+# the check that a slow helper cannot loosen the timing cases (verify-slow-start.sh). Only hrun
+# uses HELPER_RUN; the launcher cases copy the real helper.
+HELPER_RUN="$HELPER"
+if [[ -n "${VERIFY_HELPER_DELAY:-}" ]]; then
+  HELPER_RUN="$root/dismiss-devch-delayed"
+  printf '#!/bin/bash\nsleep %s\nexec "%s" "$@"\n' "$VERIFY_HELPER_DELAY" "$HELPER" > "$HELPER_RUN"
+  chmod +x "$HELPER_RUN"
+fi
+
 dialog_screen() { # $1 channels list, $2 option 1 line, $3 option 2 line
   printf '%s\n' ' WARNING: Loading development channels' '' \
     ' --dangerously-load-development-channels is for local channel development' \
@@ -932,7 +942,7 @@ hrun() { # runs the helper with the fake tmux; leaves rc in $hrc and output in $
   hout="$(env -i PATH="$root/bin:/usr/bin:/bin" HOME="$root" TMPDIR="$root" FAKE="$fake" \
     DIRECTOR_DEVCH_DEADLINE="$((dl + DL_EXTRA))" DIRECTOR_DEVCH_POLL=0.1 DIRECTOR_DEVCH_AFTER="$((2 + AFTER_EXTRA))" \
     DIRECTOR_DEVCH_COMPOSER_CHECK="$root/bin/composer-check-stub" \
-    "$HELPER" --pane %7 2>&1)" || hrc=$?
+    "$HELPER_RUN" --pane %7 2>&1)" || hrc=$?
 }
 # Each case gets its own fake dir, so a helper a launcher case left running (it
 # keeps polling until its own deadline) writes into that case's dir and never into
@@ -948,7 +958,7 @@ nkeys() { if [[ -f "$fake/keys" ]]; then wc -l < "$fake/keys" | tr -d ' '; else 
 # beyond the first: nothing changes on a host whose round trip is under a second.
 devch_unit() { # prints the fastest of three helper round trips, in seconds
   hreset; composer_screen > "$fake/before"; : > "$fake/composer_now"
-  PATH="$root/bin:/usr/bin:/bin" python3 - "$HELPER" "$fake" "$root" <<'PY'
+  PATH="$root/bin:/usr/bin:/bin" python3 - "$HELPER_RUN" "$fake" "$root" <<'PY'
 import os, subprocess, sys, time
 helper, fake, root = sys.argv[1:4]
 env = {"PATH": f"{root}/bin:/usr/bin:/bin", "HOME": root, "TMPDIR": root, "FAKE": fake,
