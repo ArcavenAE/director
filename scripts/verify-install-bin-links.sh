@@ -111,9 +111,74 @@ t="$(perl -MCwd=realpath -e 'print realpath($ARGV[0])' "$bin/merge-guard" 2>/dev
 [[ "$t" == "$home/director/lib/skill-scripts/"*/merge-guard ]] && grep -q 'edited for the test' "$t" 2>/dev/null && ok "the new directory holds the changed content" || bad "the new directory holds the changed content"
 [[ -n "$vdir" && -f "$vdir/merge-guard" ]] && ! grep -q 'edited for the test' "$vdir/merge-guard" && ok "the old directory is untouched" || bad "the old directory is untouched"
 # the switch is an atomic rename: the install source holds one, and no stage file is left behind
-grep -q 'rename' "$here/install.sh" && ok "install.sh switches a link by rename" || bad "install.sh switches a link by rename"
+# N1: the switch is the mv -f of a staged link onto the old one, asserted on the code line (a comment can say "rename"), and the
+# function never removes the old link first
+fn="$(awk '/^install_skill_script\(\)/{on=1} on{print} on&&/^}/{exit}' "$here/install.sh")"
+if grep -qF 'mv -f "$tmp" "$dst"' <<<"$fn" && ! grep -qE '(^|[^[:alnum:]_])rm( |$)' <<<"$fn"; then ok "install_skill_script switches a link with mv -f of a staged link and never removes the old one first"; else bad "install_skill_script switches a link with mv -f of a staged link and never removes the old one first"; fi
 left="$(find "$home/director/bin" -maxdepth 1 -name '.*.new.*' | grep -c . || true)"
 [[ "$left" -eq 0 ]] && ok "no stage link is left in the bin home" || bad "no stage link is left in the bin home" "$left left"
+
+# ---- B1: the relay log readers still find the log from the versioned install ----
+# relay-log, dws, standing-hook and director-mcp resolve the relay log as $RELAY_LOG, else the checkout three directories above
+# the script. In lib/skill-scripts/<id>/ that is $DIRECTOR_HOME, which holds no .git, so they must fall back to the configured
+# primary checkout. Each reader is loaded from its installed path and asked, with RELAY_LOG unset.
+prim="$root/primary"; mkdir -p "$prim/sim/notes"; git -C "$prim" init -q; : > "$prim/sim/notes/relay-log.md"
+loadfn() { # DIRECTOR_HOME, PRIMARY_ENV, script, function [arg]: print what the function returns, or NONE
+  local e=(); [[ -n "${2:-}" ]] && e=(DIRECTOR_PRIMARY_CHECKOUT="$2")
+  env -i HOME="$root/home" PATH="/usr/bin:/bin:/opt/homebrew/bin" TMPDIR="$root/tmp" DIRECTOR_HOME="$1" ${e[@]+"${e[@]}"} \
+    python3 -I - "$3" "$4" "${5:-}" <<'LOADFN_PY'
+import sys, importlib.machinery as m, importlib.util as u
+p, fn, arg = sys.argv[1:4]
+l = m.SourceFileLoader("probe", p); s = u.spec_from_loader("probe", l); mod = u.module_from_spec(s); l.exec_module(mod)
+r = getattr(mod, fn)(arg) if arg else getattr(mod, fn)()
+print(r if r else "NONE")
+LOADFN_PY
+}
+for pair in relay-log:find_log dws:relay_path standing-hook:relay_log_path; do
+  sc="${pair%%:*}"; fnn="${pair#*:}"
+  got="$(loadfn "$home/director" "$prim" "$bin/$sc" "$fnn" 2>&1 | tail -1)"
+  [[ "$got" == "$prim/sim/notes/relay-log.md" ]] && ok "B1: the installed $sc finds the relay log through DIRECTOR_PRIMARY_CHECKOUT" || bad "B1: the installed $sc finds the relay log through DIRECTOR_PRIMARY_CHECKOUT" "got '$got'"
+  mkdir -p "$root/hf"; printf '%s\n' "$prim" > "$root/hf/primary-checkout"
+  got="$(loadfn "$root/hf" "" "$bin/$sc" "$fnn" 2>&1 | tail -1)"
+  [[ "$got" == "$prim/sim/notes/relay-log.md" ]] && ok "B1: the installed $sc finds it through \$DIRECTOR_HOME/primary-checkout" || bad "B1: the installed $sc finds it through \$DIRECTOR_HOME/primary-checkout" "got '$got'"
+  got="$(loadfn "$root/nohome" "" "$bin/$sc" "$fnn" 2>&1 | tail -1)"
+  [[ "$got" == "NONE" ]] && ok "B1 guard: the installed $sc reports no path when no primary is configured" || bad "B1 guard: the installed $sc reports no path when no primary is configured" "got '$got'"
+done
+# introspect printed "(not built)" because it read git beside itself; from the version directory it reports the set id instead
+got="$(loadfn "$home/director" "" "$bin/introspect" own_revision "$vdir" 2>&1 | tail -1)"
+[[ "$got" == "$id" ]] && ok "B1: the installed introspect reports the version-directory id as its revision" || bad "B1: the installed introspect reports the version-directory id as its revision" "got '$got'"
+got="$(loadfn "$home/director" "" "$here/skills/director/scripts/introspect" own_revision "$here" 2>&1 | tail -1)"
+[[ "$got" == "$(git -C "$here" rev-parse HEAD)" ]] && ok "B1: introspect run from a checkout still reports the checkout's commit" || bad "B1: introspect run from a checkout still reports the checkout's commit" "got '$got'"
+# install.sh writes the primary-checkout file only when absent, and says when this checkout is not the configured one
+if [[ -f "$home/director/primary-checkout" && "$(head -n 1 "$home/director/primary-checkout")" == "$tops" ]]; then ok "B1: a clean install writes \$DIRECTOR_HOME/primary-checkout naming the checkout it ran from"; else bad "B1: a clean install writes \$DIRECTOR_HOME/primary-checkout naming the checkout it ran from" "$(cat "$home/director/primary-checkout" 2>&1)"; fi
+h3="$root/h3"; mkdir -p "$h3/home" "$h3/director"; printf '%s\n' "$prim" > "$h3/director/primary-checkout"
+run_install "$h3" || true
+[[ "$(head -n 1 "$h3/director/primary-checkout")" == "$prim" ]] && ok "B1: an existing primary-checkout file is never overwritten" || bad "B1: an existing primary-checkout file is never overwritten" "$(cat "$h3/director/primary-checkout")"
+grep -qF "not the configured primary checkout $prim" "$h3/out" && ok "B1: install.sh says when it ran from a checkout other than the configured primary" || bad "B1: install.sh says when it ran from a checkout other than the configured primary" "$(grep -i primary "$h3/out" | head -2)"
+
+# ---- N2: two installs of the same content racing must not nest a stage directory ----
+# A stub mktemp creates the version directory (with a file in it) just before the real stage is made, which is what the
+# loser of a race sees when it goes to move its stage into place.
+h4="$root/h4"; mkdir -p "$h4/home" "$h4/stub"
+cat > "$h4/stub/mktemp" <<STUB
+#!/bin/sh
+lib="$h4/director/lib/skill-scripts"
+if [ ! -d "\$lib/$id" ]; then mkdir -p "\$lib/$id"; : > "\$lib/$id/raced"; fi
+exec /usr/bin/mktemp "\$@"
+STUB
+chmod +x "$h4/stub/mktemp"
+if env -i HOME="$h4/home" PATH="$h4/stub:/usr/bin:/bin:/opt/homebrew/bin" TMPDIR="$root/tmp" CLAUDE_HOME="$h4/claude" DIRECTOR_HOME="$h4/director" DIRECTOR_STATE="$h4/director/state" "$here/install.sh" >"$h4/out" 2>&1; then ok "N2: an install that loses the race to create the version directory exits 0"; else bad "N2: an install that loses the race to create the version directory exits 0" "$(tail -3 "$h4/out")"; fi
+nest="$(find "$h4/director/lib/skill-scripts/$id" -maxdepth 1 -name '.stage.*' 2>/dev/null | grep -c . || true)"
+[[ "$nest" -eq 0 ]] && ok "N2: no stage directory is nested inside the version directory" || bad "N2: no stage directory is nested inside the version directory" "$nest nested"
+left="$(find "$h4/director/lib/skill-scripts" -maxdepth 1 -name '.stage.*' 2>/dev/null | grep -c . || true)"
+[[ "$left" -eq 0 ]] && ok "N2: the losing install's stage directory is not left behind" || bad "N2: the losing install's stage directory is not left behind" "$left left"
+
+# ---- N3 and N4: the check's messages ----
+if out="$(PRIMARY="$root/does-not-exist" chk "$c/bin-exempt" 2>&1)"; then bad "N3: a configured primary that does not exist fails" "exit 0"; else
+  grep -qF "the configured primary checkout $root/does-not-exist does not exist" <<<"$out" && ! grep -qF 'no primary checkout is configured' <<<"$out" && ok "N3: a configured primary that does not exist says so, not that none is configured" || bad "N3: a configured primary that does not exist says so, not that none is configured" "$out"; fi
+mkdir -p "$c/bin-missing"; ln -s "$c/repo/scripts/director" "$c/bin-missing/director"
+out="$(PRIMARY="$c/repo" chk "$c/bin-missing" 2>&1 || true)"
+grep -qF 'exempt: director-install -> not linked in this bin home' <<<"$out" && ok "N4: an exempt link that is missing prints a line too" || bad "N4: an exempt link that is missing prints a line too" "$out"
 
 echo "$pass passed, $fail failed; scratch kept at $root"
 [[ "$fail" -eq 0 ]]
