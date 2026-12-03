@@ -139,6 +139,11 @@ else
   grep -q "verify" "$out/stderr" \
     && ok "a failed verify is reported by name" \
     || bad "failed verify message" "$(cat "$out/stderr")"
+  # The last five lines of a long verify log are nested-run results and a summary; the cause is
+  # an earlier FAIL line, so the message must carry the first one (director#809, remainder c).
+  grep -q '^director-install: first FAIL line: FAIL ' "$out/stderr" \
+    && ok "a failed verify prints the first FAIL line of the log, not only its tail" \
+    || bad "failed verify: first FAIL line" "$(cat "$out/stderr")"
 fi
 
 # --- 8. a dirty working tree does not reach the installed bytes ---------------

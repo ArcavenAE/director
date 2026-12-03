@@ -960,7 +960,7 @@ nkeys() { if [[ -f "$fake/keys" ]]; then wc -l < "$fake/keys" | tr -d ' '; else 
 # a second. The helper under test is never part of the measurement, so a helper that has become
 # slow cannot widen the margins that exist to catch it. DEVCH_SCALE_CAP is the slowest host this
 # is meant to serve (corporate measures about 5 times a normal host, which is scale 1 or 2);
-# a host past it is reported as too slow to judge and the cases are skipped, not stretched.
+# a host past it is reported as too slow to judge and block D-1 is skipped, not stretched.
 DEVCH_SCALE_CAP=8
 devch_unit() { # prints the fastest of three reference round trips, in seconds
   hreset; composer_screen > "$fake/before"; : > "$fake/composer_now"
@@ -986,7 +986,7 @@ echo "NOTE devch margin scale: $scale (reference round trip ${unit:-unmeasured} 
 devch_too_slow=0
 if (( scale > DEVCH_SCALE_CAP )); then
   devch_too_slow=1
-  bad "devch: host too slow to judge" "reference round trip ${unit} s is scale $scale, above the cap $DEVCH_SCALE_CAP; the timing cases were not run"
+  bad "devch: host too slow to judge" "reference round trip ${unit} s is scale $scale, above the cap $DEVCH_SCALE_CAP; block D-1 (the devch cases) was not run"
   scale=1
 fi
 DL_EXTRA=$((4 * (scale - 1))); AFTER_EXTRA=$((2 * (scale - 1))); MARGIN_EXTRA=$((8 * (scale - 1)))

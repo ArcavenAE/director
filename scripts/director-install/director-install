@@ -199,7 +199,9 @@ install_cast_launch() {
     } > "$stage/STAMP"
     log="$stage/verify.log"
     if ! CAST_LAUNCH="$stage/cast-launch.sh" bash "$stage/verify-cast-launch.sh" >"$log" 2>&1; then
-      echo "director-install: verify-cast-launch failed for $ref ($sha); nothing was switched. Last lines:" >&2
+      echo "director-install: verify-cast-launch failed for $ref ($sha); nothing was switched." >&2
+      echo "director-install: first FAIL line: $(grep -m1 '^FAIL' "$log" || echo '(none in the log)')" >&2
+      echo "director-install: last lines:" >&2
       tail -5 "$log" >&2
       exit 1
     fi
