@@ -87,7 +87,7 @@ RELAY_LOG="$fresh" "$RL" append --to x --text first >/dev/null 2>&1 && grep -q '
 # --- no log path: refuse, never guess ------------------------------------------------
 cp "$RL" "$root/loose-relay-log"
 set +e
-env -u RELAY_LOG "$root/loose-relay-log" append --to x --text y >"$root/np" 2>&1; rc=$?
+env -u RELAY_LOG -u DIRECTOR_PRIMARY_CHECKOUT DIRECTOR_HOME="$root/no-director-home" "$root/loose-relay-log" append --to x --text y >"$root/np" 2>&1; rc=$?
 set -e
 [[ $rc -ne 0 ]] && grep -q 'RELAY_LOG' "$root/np" && ok "with no log path it refuses and names RELAY_LOG" || bad "with no log path it refuses" "rc=$rc $(cat "$root/np")"
 [[ ! -s "$poison/sim/notes/relay-log.md" ]] && ok "the no-log-path case wrote nothing to a configured primary" || bad "the no-log-path case wrote nothing to a configured primary" "$(head -c 200 "$poison/sim/notes/relay-log.md")"

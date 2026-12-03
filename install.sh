@@ -203,10 +203,14 @@ if [ "$MODE" = link ]; then
   if [ -L "$PRIMARY_FILE" ]; then
     echo "refusing to write through a symlink: $PRIMARY_FILE" >&2
     REFUSED+=("$PRIMARY_FILE")
-  elif [ ! -e "$PRIMARY_FILE" ]; then
-    printf '%s\n' "$SRC_REAL" > "$PRIMARY_FILE"
-    echo "  $PRIMARY_FILE -> $SRC_REAL (the primary checkout; edit the file if another one is)"
   else
+    if [ ! -e "$PRIMARY_FILE" ]; then
+      # The seed records the checkout that ran this install. DIRECTOR_PRIMARY_CHECKOUT is a per-process
+      # override the readers prefer, so it is not copied into a durable file; the note below says when
+      # the two differ.
+      printf '%s\n' "$SRC_REAL" > "$PRIMARY_FILE"
+      echo "  $PRIMARY_FILE -> $SRC_REAL (the primary checkout; edit the file if another one is)"
+    fi
     PRIMARY_NOW="${DIRECTOR_PRIMARY_CHECKOUT:-$(head -n 1 "$PRIMARY_FILE")}"
     PRIMARY_REAL="$(cd "$PRIMARY_NOW" 2>/dev/null && pwd -P || echo "$PRIMARY_NOW")"
     if [ "$PRIMARY_REAL" != "$SRC_REAL" ]; then

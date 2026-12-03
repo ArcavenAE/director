@@ -149,7 +149,7 @@ def main():
 
     log = find_log()
     if not log:
-        sys.exit("relay-log: no log path: set RELAY_LOG, or run this through a symlink into a director checkout that has sim/notes/")
+        sys.exit("relay-log: no log path: set RELAY_LOG, or name the primary checkout (one that has sim/notes/) in DIRECTOR_PRIMARY_CHECKOUT or in $DIRECTOR_HOME/primary-checkout")
     refuse_if_trackable(log)
     text = read_text(args)
     if not text.strip():

@@ -475,12 +475,12 @@ status 5 "$NODUE" '[]'
 # A host with a primary checkout configured has a log; the case must not read it. The poison primary stands for that host.
 mkdir -p "$root/poison/sim/notes"; git -C "$root/poison" init -q; : > "$root/poison/sim/notes/relay-log.md"
 export DIRECTOR_PRIMARY_CHECKOUT="$root/poison"
-nolog="$(env -u RELAY_LOG "$root/plug/a/b/c/standing-hook" 2>/dev/null | grep "$CARDLINE" || true)"
+nolog="$(env -u RELAY_LOG -u DIRECTOR_PRIMARY_CHECKOUT DIRECTOR_HOME="$root/no-director-home" "$root/plug/a/b/c/standing-hook" 2>/dev/null | grep "$CARDLINE" || true)"
 [[ "$nolog" == "relays asking the operator to decide with no card in the last 24 h: UNKNOWN (no relay log path: set RELAY_LOG, DIRECTOR_PRIMARY_CHECKOUT or \$DIRECTOR_HOME/primary-checkout)" ]] \
   && ok "hook_relays_with_no_card_reads_unknown_when_no_log_path_is_found" \
   || bad "hook_relays_with_no_card_reads_unknown_when_no_log_path_is_found" "got: [$nolog]"
 rm -f "$S"
-nolog="$(env -u RELAY_LOG "$root/plug/a/b/c/standing-hook" 2>/dev/null | grep "$CARDLINE" || true)"
+nolog="$(env -u RELAY_LOG -u DIRECTOR_PRIMARY_CHECKOUT DIRECTOR_HOME="$root/no-director-home" "$root/plug/a/b/c/standing-hook" 2>/dev/null | grep "$CARDLINE" || true)"
 [[ -z "$nolog" ]] && ok "hook_relays_with_no_card_no_log_path_is_silent_without_loop_status" || bad "hook_relays_with_no_card_no_log_path_is_silent_without_loop_status" "got: [$nolog]"
 if [[ -n "$saved_relay" ]]; then export RELAY_LOG="$saved_relay"; else unset RELAY_LOG; fi
 unset DIRECTOR_PRIMARY_CHECKOUT

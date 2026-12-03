@@ -1065,7 +1065,7 @@ def read_relay():
     out = {"ok": False, "why": "", "entries": {}, "outcomes": [], "legacy": 0, "newest": None}
     path = relay_path()
     if not path:
-        out["why"] = "no relay log path (set RELAY_LOG)"
+        out["why"] = "no relay log path (set RELAY_LOG, DIRECTOR_PRIMARY_CHECKOUT or $DIRECTOR_HOME/primary-checkout)"
         return out
     if not os.path.isfile(path):
         out["why"] = f"no relay log at {path}"
