@@ -29,6 +29,9 @@ export RELAY_LOG="$root/relay-log.md"
 poison="$root/poison"; mkdir -p "$poison/sim/notes"; git -C "$poison" init -q
 echo 'sim/notes/relay-log.md' > "$poison/.gitignore"; : > "$poison/sim/notes/relay-log.md"
 export DIRECTOR_PRIMARY_CHECKOUT="$poison"
+# The other half of the lookup, kept on the poison too: a scratch DIRECTOR_HOME whose primary-checkout names it. A call
+# that loses its own DIRECTOR_HOME= writes to the poison and fails, and never reaches the real ~/.director.
+export DIRECTOR_HOME="$root/dhome"; mkdir -p "$DIRECTOR_HOME"; printf '%s\n' "$poison" > "$DIRECTOR_HOME/primary-checkout"
 printf '# Relay log\n\n## R-7 (old) -> someone\nolder entry, hand typed\n' > "$RELAY_LOG"
 cp "$RELAY_LOG" "$root/before.md"
 
