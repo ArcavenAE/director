@@ -930,7 +930,7 @@ hrun() { # runs the helper with the fake tmux; leaves rc in $hrc and output in $
   local dl="${1:-2}"
   hrc=0
   hout="$(env -i PATH="$root/bin:/usr/bin:/bin" HOME="$root" TMPDIR="$root" FAKE="$fake" \
-    DIRECTOR_DEVCH_DEADLINE="$dl" DIRECTOR_DEVCH_POLL=0.1 DIRECTOR_DEVCH_AFTER=2 \
+    DIRECTOR_DEVCH_DEADLINE="$((dl + DL_EXTRA))" DIRECTOR_DEVCH_POLL=0.1 DIRECTOR_DEVCH_AFTER="$((2 + AFTER_EXTRA))" \
     DIRECTOR_DEVCH_COMPOSER_CHECK="$root/bin/composer-check-stub" \
     "$HELPER" --pane %7 2>&1)" || hrc=$?
 }
@@ -940,6 +940,34 @@ hrun() { # runs the helper with the fake tmux; leaves rc in $hrc and output in $
 hreset() { fake="$(mktemp -d "$root/fake.XXXXXX")"; }
 nkeys() { if [[ -f "$fake/keys" ]]; then wc -l < "$fake/keys" | tr -d ' '; else echo 0; fi; }
 
+# The margins below were set where one helper round trip (python3 start, one fake tmux capture,
+# one composer check) takes a fraction of a second. On a host where every process start is slower,
+# the same correct launcher ran past them, a different case each time (director#809). So the
+# round trip is timed here, on this host and through the same PATH the cases use, and the helper's
+# deadlines and every wall-clock margin below grow by a multiple of the whole seconds it takes
+# beyond the first: nothing changes on a host whose round trip is under a second.
+devch_unit() { # prints the fastest of three helper round trips, in seconds
+  hreset; composer_screen > "$fake/before"; : > "$fake/composer_now"
+  PATH="$root/bin:/usr/bin:/bin" python3 - "$HELPER" "$fake" "$root" <<'PY'
+import os, subprocess, sys, time
+helper, fake, root = sys.argv[1:4]
+env = {"PATH": f"{root}/bin:/usr/bin:/bin", "HOME": root, "TMPDIR": root, "FAKE": fake,
+       "DIRECTOR_DEVCH_DEADLINE": "120", "DIRECTOR_DEVCH_POLL": "0.1", "DIRECTOR_DEVCH_AFTER": "2",
+       "DIRECTOR_DEVCH_COMPOSER_CHECK": f"{root}/bin/composer-check-stub"}
+best = None
+for _ in range(3):
+    t0 = time.monotonic()
+    subprocess.run([helper, "--pane", "%7"], env=env, capture_output=True, timeout=300)
+    dt = time.monotonic() - t0
+    best = dt if best is None else min(best, dt)
+print(f"{best:.3f}")
+PY
+}
+unit="$(devch_unit 2>/dev/null)" || unit=""
+scale="$(python3 -c 'import math,sys; print(max(1, min(60, math.ceil(float(sys.argv[1])))))' "${unit:-0}" 2>/dev/null)" || scale=1
+[[ "$scale" =~ ^[0-9]+$ ]] || scale=1
+DL_EXTRA=$((4 * (scale - 1))); AFTER_EXTRA=$((2 * (scale - 1))); MARGIN_EXTRA=$((8 * (scale - 1)))
+echo "NOTE devch margin scale: $scale (helper round trip ${unit:-unmeasured} s)"
 
 # the exact dialog: one key, the digit 1, never Enter, then the composer is confirmed
 hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
@@ -960,7 +988,7 @@ hrun
 # any other screen: no key, polls to the deadline, exits 1 with the last screen named
 hreset; printf '%s\n' ' Do you trust the files in this folder?' ' ❯ 1. Yes, proceed' '   2. No, exit' > "$fake/before"
 hrun 1
-[[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"devch: gave up after 1 s, last screen was"*"Do you trust the files"* ]] \
+[[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"devch: gave up after $((1 + DL_EXTRA)) s, last screen was"*"Do you trust the files"* ]] \
   && ok "devch: another prompt gets no key and the helper gives up at the deadline naming the screen" \
   || bad "devch: another prompt" "rc=$hrc keys=$(nkeys) out=$hout"
 
@@ -968,7 +996,7 @@ hrun 1
 near() { # name, then the screen on stdin
   local name="$1" t0; hreset; cat > "$fake/before"
   t0=$SECONDS; hrun 30
-  [[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"devch: dialog text did not match"* && $((SECONDS - t0)) -lt 5 ]] \
+  [[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"devch: dialog text did not match"* && $((SECONDS - t0)) -lt $((5 + MARGIN_EXTRA)) ]] \
     && ok "devch: $name: no key, reports and stops at once" \
     || bad "devch: $name" "rc=$hrc keys=$(nkeys) secs=$((SECONDS - t0)) out=$hout"
 }
@@ -1019,7 +1047,7 @@ hrun 1
 # the bound: a screen that never shows the dialog ends the helper by itself
 hreset; printf '%s\n' ' loading' > "$fake/before"
 t0=$SECONDS; hrun 1
-[[ "$hrc" == 1 && $((SECONDS - t0)) -lt 6 ]] && ok "devch: the wait is bounded by the deadline" \
+[[ "$hrc" == 1 && $((SECONDS - t0)) -lt $((6 + MARGIN_EXTRA)) ]] && ok "devch: the wait is bounded by the deadline" \
   || bad "devch: the wait is bounded" "rc=$hrc secs=$((SECONDS - t0))"
 
 # a hung tmux or composer-check must not outlive the deadline: every call is bounded
@@ -1029,7 +1057,7 @@ hung() { # name, switch file, rc wanted, keys wanted, deadline
   hreset; if [[ "$sw" == hang_press ]]; then good_dialog > "$fake/before"; else printf '%s\n' ' loading' > "$fake/before"; fi
   : > "$fake/$sw"; t0=$SECONDS
   hrun "$dl"
-  [[ "$hrc" == "$wantrc" && "$(nkeys)" == "$wantkeys" && $((SECONDS - t0)) -lt $((dl + 4)) ]] \
+  [[ "$hrc" == "$wantrc" && "$(nkeys)" == "$wantkeys" && $((SECONDS - t0)) -lt $((dl + 4 + MARGIN_EXTRA)) ]] \
     && ok "devch: $name: ends in time with rc $wantrc and $wantkeys key(s)" \
     || bad "devch: $name" "rc=$hrc keys=$(nkeys) secs=$((SECONDS - t0)) out=$hout"
 }
@@ -1067,11 +1095,11 @@ hrun 3; cp "$root/bin/tmux-ok" "$root/bin/tmux"
 mkdir -p "$root/.local/state/wardrobe"
 devch_cast() { # extra KEY=VALUE pairs; role builder
   hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
-  cast builder FAKE="$fake" DIRECTOR_DEVCH_DEADLINE=3 DIRECTOR_DEVCH_POLL=0.1 DIRECTOR_DEVCH_AFTER=2 \
+  cast builder FAKE="$fake" DIRECTOR_DEVCH_DEADLINE="$((3 + DL_EXTRA))" DIRECTOR_DEVCH_POLL=0.1 DIRECTOR_DEVCH_AFTER="$((2 + AFTER_EXTRA))" \
     DIRECTOR_DEVCH_COMPOSER_CHECK="$root/bin/composer-check-stub" "$@"
 }
 if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0"; then
-  for _ in $(seq 1 50); do [[ -f "$fake/pressed" ]] && break; sleep 0.1; done
+  for _ in $(seq 1 $((50 + 10 * MARGIN_EXTRA))); do [[ -f "$fake/pressed" ]] && break; sleep 0.1; done
   [[ "$(cat "$fake/keys" 2>/dev/null)" == "send-keys -t %7 1" ]] \
     && ok "devch: a cue seat in a pane arms the helper and one key reaches the pane" \
     || bad "devch: armed through the launcher" "keys=$(cat "$fake/keys" 2>/dev/null) calls=$(cat "$fake/calls" 2>/dev/null)"
@@ -1090,7 +1118,7 @@ cp "$LAUNCH" "$inst/lib/cast-launch.sh"; cp "$HELPER" "$inst/lib/dismiss-devch";
 ln -sfn "$inst/lib/cast-launch.sh" "$inst/bin/cast-launch"
 LAUNCH_SAVED="$LAUNCH"; LAUNCH="$inst/bin/cast-launch"
 if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0"; then
-  for _ in $(seq 1 50); do [[ -f "$fake/pressed" ]] && break; sleep 0.1; done
+  for _ in $(seq 1 $((50 + 10 * MARGIN_EXTRA))); do [[ -f "$fake/pressed" ]] && break; sleep 0.1; done
   [[ "$(cat "$fake/keys" 2>/dev/null)" == "send-keys -t %7 1" ]] \
     && ok "devch: a launcher installed as a symlink finds the helper beside the real file" \
     || bad "devch: symlinked launcher" "keys=$(cat "$fake/keys" 2>/dev/null) err=$(cat "$root/out/stderr")"
