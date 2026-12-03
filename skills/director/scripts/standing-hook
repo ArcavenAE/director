@@ -475,15 +475,35 @@ CARD_PREFIX = "relays asking the operator to decide with no card in the last 24 
 RELAY_HEAD = re.compile(r"^## R-([0-9]+) \(([^)]*)\) -> ")
 
 
+def configured_primary():
+    """The primary checkout the install is configured with: $DIRECTOR_PRIMARY_CHECKOUT, else the first line of
+    $DIRECTOR_HOME/primary-checkout. The installed copies live under lib/skill-scripts/<id>/, with no checkout above
+    them, so this is how they find the checkout's sim/notes (ArcavenAE/director#811). None when neither is set."""
+    env = os.environ.get("DIRECTOR_PRIMARY_CHECKOUT")
+    if env:
+        return env
+    home = os.environ.get("DIRECTOR_HOME") or os.path.join(os.path.expanduser("~"), ".director")
+    try:
+        with open(os.path.join(home, "primary-checkout")) as f:
+            return f.readline().strip() or None
+    except OSError:
+        return None
+
+
 def relay_log_path():
     """The relay log relay-log writes: $RELAY_LOG, else sim/notes/relay-log.md of the checkout this script is
-    symlinked into. None when neither names a file."""
+    symlinked into, else of the configured primary checkout. None when none of them names a file."""
     env = os.environ.get("RELAY_LOG")
     if env:
         return env
-    root = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", ".."))
-    path = os.path.join(root, "sim", "notes", "relay-log.md")
-    return path if os.path.isfile(path) else None
+    here = os.path.dirname(os.path.realpath(__file__))
+    for root in (os.path.abspath(os.path.join(here, "..", "..", "..")), configured_primary()):
+        if not root:
+            continue
+        path = os.path.join(root, "sim", "notes", "relay-log.md")
+        if os.path.isfile(path):
+            return path
+    return None
 
 
 def beat_line():

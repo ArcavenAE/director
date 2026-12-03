@@ -185,14 +185,17 @@ grep -q '^Stalled ideas: none' "$skill" && ok "the shape has a none line for a s
 grep -q 'No cap is ruled' "$skill" && ! grep -q 'at most five lines' "$skill" && ok "the skill applies no cap until one is ruled" || bad "the skill applies no cap until one is ruled"
 grep -q 'under "Standing checklist"' "$skill" && ! grep -q 'as in the Standing checklist' "$skill" && ok "the scan-beat pointer names where it is described" || bad "the scan-beat pointer"
 
-# Every script SKILL.md names (an installed-path call or a bare mention) has an install_one line, so a
+# Every script SKILL.md names (an installed-path call or a bare mention) has an install_one or install_skill_script line, so a
 # host that installs from this file is not missing a tool the skill tells the session to run.
 # This is a test of the pairing, not a gate on anything else.
+# The pairing pattern must be able to fail: a name that install.sh does not install matches no line.
+pairs() { grep -qE "(install_one|install_skill_script) \"\\\$SRC/skills/director/scripts/$1\" \"\\\$DIRECTOR_HOME/bin/$1\"" "$here/install.sh"; }
+if pairs no-such-script-in-this-repo; then bad "the pairing check fails for a script install.sh does not install" "matched a name that is not installed"; else ok "the pairing check fails for a script install.sh does not install"; fi
 while read -r name; do
-  if grep -qE "install_one \"\\\$SRC/skills/director/scripts/$name\" \"\\\$DIRECTOR_HOME/bin/$name\"" "$here/install.sh"; then
+  if pairs "$name"; then
     ok "install.sh installs $name, which the skill names"
   else
-    bad "install.sh installs $name, which the skill names" "no install_one line for skills/director/scripts/$name"
+    bad "install.sh installs $name, which the skill names" "no install_one or install_skill_script line for skills/director/scripts/$name"
   fi
 done < <(
   { grep -oE '\$\{DIRECTOR_HOME:-\$HOME/\.director\}/bin/[A-Za-z0-9_-]+' "$skill" | sed -E 's#.*/bin/##'

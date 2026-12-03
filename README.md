@@ -127,7 +127,7 @@ into the platform's knowledge graph.
 ## Install the skill
 
 ```sh
-./install.sh          # symlink into ~/.claude, edits go live
+./install.sh          # symlink the skills into ~/.claude (edits go live); copy the bin scripts into lib/
 /director             # sweep: what is blocked on you
 /director standing    # adopt the role for the session
 ```
@@ -138,6 +138,19 @@ listed under "What install.sh links" into it, and creates the state root. It
 also writes a comment-only `idea-roots.conf` to the state root when that file is
 absent, and prints a line naming it: a root is a path on one machine, so add yours
 before running `dbi`.
+
+The scripts in `~/.director/bin` are the exception to "edits go live". In link mode
+`install.sh` copies the skill scripts as one set into
+`~/.director/lib/skill-scripts/<id>/`, where `<id>` is a content hash, and links `bin`
+to that directory, so a branch switch or an edit in a checkout cannot change an
+installed command. Run `install.sh` again to pick up a change; earlier ids stay for
+rollback. `director` and `director-install` stay linked into the checkout, and
+`scripts/verify-bin-links.sh` fails when a `bin` link resolves into a work tree
+other than the primary checkout, which you name with `DIRECTOR_PRIMARY_CHECKOUT` or
+one line in `~/.director/primary-checkout`. `install.sh` writes that file the first time
+it runs and never overwrites it. `relay-log`, `dws`, `standing-hook` and `director-mcp`
+use the same setting to find `sim/notes/relay-log.md`, because an installed copy has no
+checkout above it.
 
 ### What installs what
 
