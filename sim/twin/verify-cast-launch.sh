@@ -2097,6 +2097,56 @@ for v in "--allow-dirty" "Bad_ID" "a b" "../x" "front-office;"; do
   fi
 done
 
+# --- I-1074: a refusal leaves one line in a per-seat file, not only on stderr ---
+# stderr dies with the pane, so a refused spawn left nothing to read afterwards. The file is
+# <state>/cast-<seat>.log beside the spawn log: append-only, one line per refusal, the seat, the
+# time (UTC) and the refusal.
+castlog_of() { printf '%s/.local/state/wardrobe/cast-verify-%s-0.log' "$root" "$1"; }
+castlog_ok() { # role, text the line must hold
+  local f lines
+  f="$(castlog_of "$1")"
+  [[ -f "$f" ]] || { echo "no file $f"; return 1; }
+  lines="$(wc -l < "$f" | tr -d ' ')"
+  [[ "$lines" == 1 ]] || { echo "$lines lines: $(tr '\n' '|' < "$f")"; return 1; }
+  grep -qE "^seat=verify-$1-0 [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z cast-launch refused: " "$f" \
+    || { echo "line shape: $(cat "$f")"; return 1; }
+  grep -qF -- "$2" "$f" || { echo "line lacks '$2': $(cat "$f")"; return 1; }
+}
+# a slice.sh refusal (the writable-install case that crashed a seat), with slice.sh's own words
+envout_reset; : > "$root/out/slice.refuse"
+if cast maintainer; then bad "a slice.sh refusal: the launch succeeded"
+elif why="$(castlog_ok maintainer 'refusing: stub')"; then ok "a slice.sh refusal leaves one line naming the seat, the time and slice.sh's own refusal"
+else bad "a slice.sh refusal leaves one line in the per-seat file" "$why"; fi
+envout_reset
+# a refusal made by this script before slice.sh runs
+if cast scoped-builder; then bad "an unscoped scoped-builder: the launch succeeded"
+elif why="$(castlog_ok scoped-builder CAST_SCOPE)"; then ok "a CAST_SCOPE refusal leaves one line naming CAST_SCOPE"
+else bad "a CAST_SCOPE refusal leaves one line in the per-seat file" "$why"; fi
+if cast sideshow-builder DIRECTOR_AGENT_ID=Bad_Id; then bad "a bad bus id: the launch succeeded"
+elif why="$(castlog_ok sideshow-builder 'refusing id')"; then ok "a bus id refusal leaves one line naming the id"
+else bad "a bus id refusal leaves one line in the per-seat file" "$why"; fi
+# control: a cast that starts leaves no refusal file
+if cast envoy; then
+  [[ ! -e "$(castlog_of envoy)" ]] && ok "a cast that starts leaves no refusal file" || bad "a cast that starts left a refusal file" "$(cat "$(castlog_of envoy)")"
+else bad "control cast of envoy" "$(cat "$root/out/stderr")"; fi
+# append-only: a second refusal adds a line and keeps the first
+: > "$root/out/slice.refuse"
+cast marvel-builder >/dev/null 2>&1 || true
+first="$(cat "$(castlog_of marvel-builder)" 2>/dev/null || true)"
+cast marvel-builder >/dev/null 2>&1 || true
+second="$(cat "$(castlog_of marvel-builder)" 2>/dev/null || true)"
+if [[ -n "$first" && "$(printf '%s\n' "$second" | wc -l | tr -d ' ')" == 2 && "$(printf '%s\n' "$second" | head -1)" == "$first" ]]; then
+  ok "a second refusal appends a line and keeps the first"
+else bad "a second refusal appends a line and keeps the first" "first: $first | now: $second"; fi
+envout_reset
+# the log never changes the refusal: with the state directory blocked by a file, the cast still
+# refuses, and stderr still says so
+: > "$root/blocker"; : > "$root/out/slice.refuse"
+if cast builder WARDROBE_SPAWN_LOG="$root/blocker/x/spawn.log"; then bad "a refusal with an unwritable log directory: the launch succeeded"
+elif grep -qF "slice.sh refused the cast" "$root/out/stderr"; then ok "an unwritable log directory does not change the refusal"
+else bad "an unwritable log directory changed the refusal" "$(cat "$root/out/stderr")"; fi
+envout_reset
+
 # The summary fails closed: a tally that is missing, unreadable, a link, or not a
 # regular file means the counts are lost, and grep -c would read that as zero.
 if [[ ! -f "$tally" || -L "$tally" || ! -r "$tally" ]]; then
