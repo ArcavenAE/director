@@ -131,6 +131,9 @@ expect_proceed "CLEAN, open, not draft, checks passing, no child: PROCEED with t
 
 fixture; view OPEN false CLEAN > "$fx/view.json"
 expect_proceed "CLEAN with no checks reported: PROCEED (CLEAN already covers required checks)"
+grep -q "CLEAN, no checks configured, approved" "$fx/out" && ! grep -q "check(s) passing" "$fx/out" \
+  && ok "an empty rollup says 'no checks configured', never '0 check(s) passing'" \
+  || bad "an empty rollup says 'no checks configured', never '0 check(s) passing'" "$(cat "$fx/out")"
 
 # --- UNKNOWN fails closed ---------------------------------------------------------
 fixture; view OPEN false UNKNOWN > "$fx/view.json"
@@ -177,6 +180,27 @@ fixture; view OPEN false CLEAN "[$PENDING_RUN]" > "$fx/view.json"
 expect_stop "a check still running: STOP" "IN_PROGRESS"
 fixture; view OPEN false CLEAN "null" > "$fx/view.json"
 expect_stop "a check rollup that is not a list: STOP" "check"
+# A rollup whose only check-runs are SKIPPED or NEUTRAL means nothing ran (a PR that conflicts with
+# its base runs no pull_request workflow, and its one check-run can be a skipped one). It is not a pass.
+NEUTRAL_RUN='{"__typename":"CheckRun","name":"advisory","status":"COMPLETED","conclusion":"NEUTRAL"}'
+fixture; view OPEN false CLEAN "[$SKIPPED_RUN]" > "$fx/view.json"
+expect_stop "only a SKIPPED check-run: STOP, no check ran" "no check ran"
+# NEUTRAL keeps its current reading (it passes); whether it should is a question for director.
+# These two pin today's behavior: a NEUTRAL check-run alone proceeds, and a NEUTRAL beside a SKIPPED
+# one proceeds with only the NEUTRAL counted.
+fixture; view OPEN false CLEAN "[$NEUTRAL_RUN]" > "$fx/view.json"
+expect_proceed "only a NEUTRAL check-run: PROCEED (NEUTRAL still passes)"
+grep -q "1 check(s) passing" "$fx/out" && ok "a lone NEUTRAL check-run counts as 1" || bad "a lone NEUTRAL check-run counts as 1" "$(cat "$fx/out")"
+fixture; view OPEN false CLEAN "[$SKIPPED_RUN,$NEUTRAL_RUN]" > "$fx/view.json"
+expect_proceed "a SKIPPED and a NEUTRAL check-run: PROCEED on the NEUTRAL one"
+grep -q "1 check(s) passing" "$fx/out" && ok "a SKIPPED beside a NEUTRAL counts only the NEUTRAL" || bad "a SKIPPED beside a NEUTRAL counts only the NEUTRAL" "$(cat "$fx/out")"
+fixture; view OPEN false CLEAN "[$SUCCESS_RUN,$SKIPPED_RUN]" > "$fx/view.json"
+expect_proceed "a SUCCESS beside a SKIPPED check-run: PROCEED"
+grep -q "1 check(s) passing" "$fx/out" && ok "the PROCEED line counts only the check that ran" || bad "the PROCEED line counts only the check that ran" "$(cat "$fx/out")"
+fixture; view OPEN false CLEAN "[$GREEN_STATUS,$SKIPPED_RUN]" > "$fx/view.json"
+expect_proceed "a SUCCESS status context beside a SKIPPED check-run: PROCEED"
+fixture; view OPEN false CLEAN "[$SKIPPED_RUN,$FAILED_RUN]" > "$fx/view.json"
+expect_stop "a failed check beside a SKIPPED one: STOP naming the failure" "ci.*FAILURE"
 
 # --- stacked children (the R-152 specimen) ----------------------------------------
 fixture; view OPEN false CLEAN > "$fx/view.json"; echo 1 > "$fx/list.rc"
