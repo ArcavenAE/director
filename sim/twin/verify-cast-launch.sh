@@ -2153,6 +2153,21 @@ elif grep -qF "slice.sh refused the cast" "$root/out/stderr"; then ok "an unwrit
 else bad "an unwritable log directory changed the refusal" "$(cat "$root/out/stderr")"; fi
 envout_reset
 
+# a broker URL with userinfo never reaches the file or stderr: the bus pre-flight refusal names
+# the URL, and a password in it would be written to disk (review of #828)
+castlog_reset envoy; echo fail > "$root/out/preflight.fail"
+rc=0; cast envoy NATS_URL="nats://probe-user:probe-secret@127.0.0.1:1" || rc=$?
+cl="$(castlog_of envoy)"
+if (( rc == 0 )); then bad "a failing bus pre-flight: the launch succeeded"
+elif [[ ! -s "$cl" ]]; then bad "a bus pre-flight refusal leaves one line in the per-seat file" "no line in $cl"
+elif grep -qF probe-secret "$cl"; then bad "the per-seat file holds the password of NATS_URL" "$(cat "$cl")"
+elif grep -qF probe-secret "$root/out/stderr"; then bad "stderr holds the password of NATS_URL" "$(cat "$root/out/stderr")"
+elif ! grep -qF "127.0.0.1:1" "$cl"; then bad "the bus pre-flight refusal names the host and port" "$(cat "$cl")"
+else ok "a bus pre-flight refusal names host:port, and the password of NATS_URL is in neither the file nor stderr"; fi
+mode="$(stat -f %Lp "$cl" 2>/dev/null || stat -c %a "$cl" 2>/dev/null || echo unknown)"
+[[ "$mode" == 600 ]] && ok "a new refusal file is mode 0600" || bad "a new refusal file is mode 0600" "mode $mode"
+mkdir -p "$root/out"; : > "$root/out/preflight.fail"; envout_reset
+
 # The summary fails closed: a tally that is missing, unreadable, a link, or not a
 # regular file means the counts are lost, and grep -c would read that as zero.
 if [[ ! -f "$tally" || -L "$tally" || ! -r "$tally" ]]; then
