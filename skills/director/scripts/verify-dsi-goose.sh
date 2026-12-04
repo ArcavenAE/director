@@ -26,6 +26,8 @@
 #    naming the path (a missing store under GOOSE_PATH_ROOT stays silent);
 #  - with neither GOOSE_PATH_ROOT (absolute) nor DSI_GOOSE_DB set, no path is guessed: goose lists
 #    nothing and dsi says goose sessions are not located (adapter_notes, the roster, the run's output);
+#  - a store whose sessions table lacks the columns the reader needs leaves a note naming the file, and a dsi
+#    without that note is caught;
 #  - the store file is not touched, on each path that reads it (same bytes, no -wal, -shm or -journal
 #    beside it), and a dsi that writes it on the DSI_GOOSE_DB path is caught;
 #  - reference/adapters.md names goose in its table and in "Where each adapter reads".
@@ -152,6 +154,23 @@ note="$(js 'd.get("adapter_notes", {}).get("goose", "")')"
 [[ "$note" == *"$typo"* && "$note" == *"names no file"* ]] && ok "a DSI_GOOSE_DB that names no file leaves a note naming the path" || bad "a DSI_GOOSE_DB that names no file leaves a note naming the path" "got: $note"
 if run "GOOSE_PATH_ROOT=$root/none" -- --adapters=goose; then ok "dsi runs with a private root that holds no store"; else bad "dsi runs with a private root that holds no store" "$(cat "$root/out")"; fi
 [[ "$(js 'd.get("adapter_notes", {}).get("goose", "")')" == "" ]] && ok "a private root that holds no store stays silent" || bad "a private root that holds no store stays silent"
+
+# control: a dsi that never writes the schema-mismatch note must make the schema section FAIL on its own line. The
+# note is what a real goose store that differs from the design notes would meet first, so the verifier has to reach it.
+python3 -I -c 'import re,sys
+t=open(sys.argv[1]).read()
+n=re.sub(r"^(\s*)NOTES\[\"goose\"\] = f\"\{db\}: no sessions table[^\n]*$", r"\1pass", t, flags=re.M)
+if n == t:
+    sys.exit(3)
+open(sys.argv[2], "w").write(n)' "$DSI" "$root/dsi-noschemanote" || bad "control: could not build a dsi without the schema note from $DSI"
+chmod +x "$root/dsi-noschemanote"
+schema_caught() { # schema_caught <dsi>: 0 when the schema section, run with that dsi, reports its own FAIL line
+  local o
+  declare -F section_schema >/dev/null || return 1
+  o="$(DSI="$1" section_schema || true)"
+  grep -qxF 'FAIL a store whose sessions table lacks working_dir leaves a note naming the file' <<<"$o"
+}
+schema_caught "$root/dsi-noschemanote" && ok "control: a dsi without the schema note is caught" || bad "control: a dsi without the schema note is caught"
 
 # neither GOOSE_PATH_ROOT nor DSI_GOOSE_DB: no default path is guessed, and dsi says so
 if run -- --adapters=goose; then ok "dsi runs with neither GOOSE_PATH_ROOT nor DSI_GOOSE_DB"; else bad "dsi runs with neither GOOSE_PATH_ROOT nor DSI_GOOSE_DB" "$(cat "$root/out")"; fi
