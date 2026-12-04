@@ -40,9 +40,11 @@ refuse() {
   # Everything after scheme:// up to the LAST @ of a whitespace-bounded URL is dropped (the userinfo, whatever
   # "@" or "/" its password holds) before the message is printed or kept, so
   # no caller can put a broker password on the terminal or on disk (review of #828).
-  msg="$(printf '%s' "$1" | sed -E 's#([A-Za-z][A-Za-z0-9+.-]*://)[^[:space:]]*@#\1#g')"
+  # LC_ALL=C on sed, tr and cut: under a UTF-8 locale BSD sed and tr refuse a non-UTF-8 byte, which would empty the reason
+  # (the 600 is bytes; a multibyte character cut at the end of a long line is diagnostics only).
+  msg="$(printf '%s' "$1" | LC_ALL=C sed -E 's#([A-Za-z][A-Za-z0-9+.-]*://)[^[:space:]]*@#\1#g')"
   echo "$msg" >&2
-  line="$(printf '%s' "${msg#cast-launch: }" | tr '\n' ' ' | cut -c1-600)"
+  line="$(printf '%s' "${msg#cast-launch: }" | LC_ALL=C tr '\n' ' ' | LC_ALL=C cut -c1-600)"
   { mkdir -p "$(cast_log_dir)" && umask 077 && printf 'seat=%s %s cast-launch refused: %s\n' "$cast_log_seat" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$line" >> "$(cast_log_dir)/cast-$cast_log_seat.log"; } 2>/dev/null || true
   exit 1
 }

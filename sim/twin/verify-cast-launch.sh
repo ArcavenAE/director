@@ -2176,7 +2176,7 @@ case "\${1:-}" in
 esac
 STUB
 chmod +x "$root/gnu-bin/stat"
-mode="$(PATH="$root/gnu-bin:$PATH"; stat -f %Lp "$cl" 2>/dev/null || stat -c %a "$cl" 2>/dev/null || echo unknown)"
+mode="$(PATH="$root/gnu-bin:$PATH"; mode_of "$cl" 2>/dev/null || echo unknown)"
 [[ "$mode" == 600 ]] && ok "a new refusal file is mode 0600" || bad "a new refusal file is mode 0600" "mode $mode"
 mkdir -p "$root/out"; : > "$root/out/preflight.fail"; envout_reset
 # the strip is in refuse(), not in the caller: another refusal that names a URL with userinfo is cleaned too
@@ -2209,9 +2209,9 @@ castlog_reset envoy
 rc=0; cast envoy LANG=en_US.UTF-8 WARDROBE_ROOT=$'nats://u:p@h:1/\xff' || rc=$?
 cl="$(castlog_of envoy)"
 if (( rc == 0 )); then bad "a wardrobe root with a non-UTF-8 byte: the launch succeeded"
-elif ! grep -qF "no wardrobe root at nats://h:1/" "$cl"; then bad "a non-UTF-8 byte leaves the stored reason without its text" "file: $(cat "$cl")"
-elif ! grep -qF "no wardrobe root at nats://h:1/" "$root/out/stderr"; then bad "a non-UTF-8 byte leaves stderr without the reason" "stderr: $(cat "$root/out/stderr")"
-elif grep -qF "u:p@" "$cl"; then bad "a non-UTF-8 byte stops the strip of the userinfo" "$(cat "$cl")"
+elif ! LC_ALL=C grep -aqF "no wardrobe root at nats://h:1/" "$cl"; then bad "a non-UTF-8 byte leaves the stored reason without its text" "file: $(cat "$cl")"
+elif ! LC_ALL=C grep -aqF "no wardrobe root at nats://h:1/" "$root/out/stderr"; then bad "a non-UTF-8 byte leaves stderr without the reason" "stderr: $(cat "$root/out/stderr")"
+elif LC_ALL=C grep -aqF "u:p@" "$cl"; then bad "a non-UTF-8 byte stops the strip of the userinfo" "$(cat "$cl")"
 else ok "a non-UTF-8 byte in a refusal keeps the reason and still strips the userinfo, under a UTF-8 locale"; fi
 envout_reset
 
