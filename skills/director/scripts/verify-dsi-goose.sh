@@ -30,7 +30,8 @@
 #    without that note is caught;
 #  - the store file is not touched, on each path that reads it (same bytes, no -wal, -shm or -journal
 #    beside it), and a dsi that writes it on the DSI_GOOSE_DB path is caught;
-#  - reference/adapters.md names goose in its table and in "Where each adapter reads".
+#  - reference/adapters.md names goose in its table and in "Where each adapter reads", and says an immutable
+#    read can miss writes still in a -wal file.
 #
 # The scratch directory lives under TMPDIR and is left in place; this script deletes nothing.
 #
@@ -214,6 +215,14 @@ if run "GOOSE_PATH_ROOT=relative/root" -- --adapters=goose; then ok "dsi runs wi
 if run "GOOSE_PATH_ROOT=$root/goose" -- --adapters=goose; then ok "dsi runs again with the private root"; else bad "dsi runs again with the private root" "$(cat "$root/out")"; fi
 [[ "$(js 'd.get("adapter_notes", {}).get("goose", "")')" == "" ]] && ok "a located store raises no not-located note" || bad "a located store raises no not-located note"
 store_check "after the last run" "$db" "$before"
+
+# an immutable read cannot see writes still in a -wal file, so the reference says so, and the schema note, which is what an
+# unreadable-looking store reaches, says its newest writes may be in a -wal file
+tr '\n' ' ' <"$ADAPTERS_MD" | grep -qiE 'immutable[^.]*(cannot see|not see|miss)[^.]*-wal' && ok "adapters.md says an immutable read can miss writes not yet checkpointed from the -wal file" || bad "adapters.md says an immutable read can miss writes not yet checkpointed from the -wal file"
+nowal="$(mktemp -d "$root/wal.XXXXXX")"
+printf 'this is not a sqlite file\n' >"$nowal/junk.db"
+run "DSI_GOOSE_DB=$nowal/junk.db" -- --adapters=goose || true
+[[ "$(js 'd.get("adapter_notes", {}).get("goose", "")')" == *"-wal"* ]] && ok "the schema note says the newest writes may be in a -wal file" || bad "the schema note says the newest writes may be in a -wal file"
 
 # the reference
 grep -qE '^\| goose \|' "$ADAPTERS_MD" && ok "adapters.md has a goose row in the table" || bad "adapters.md has a goose row in the table"
