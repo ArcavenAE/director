@@ -40,6 +40,8 @@ eval "__cast_stub() $(declare -f cast | tail -n +2)"
 cast() {
   local r="$1"; shift
   local d=()
+  # arming needs tmux on the cast's PATH; the real fake tmux is written in the devch block below
+  [[ -x "$root/bin/tmux" ]] || { printf '#!/bin/sh\nexit 0\n' > "$root/bin/tmux"; chmod +x "$root/bin/tmux"; }
   [[ " $* " == *" TMUX_PANE="* ]] || d=(TMUX_PANE=%7 "TMUX=$root/fake.sock,1,0")
   __cast_stub "$r" ${d[@]+"${d[@]}"} "$@"
 }
