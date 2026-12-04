@@ -41,6 +41,7 @@ func TestForFilterBareRoleNames(t *testing.T) {
 	}{
 		{"a builder seat keeps a line for builder", seat("ops-builder-g9-0", "builder", bareRoleRows(), nil), "FOR builder\nplease look", false},
 		{"a builder seat keeps it when its own row is missing and a sibling replica holds the role", seat("ops-builder-g9-1", "builder", bareRoleRows(), nil), "FOR builder", false},
+		{"a courier seat keeps a line for courier when no row of any kind holds the role", seat("ops-courier-g1-0", "courier", bareRoleRows()[:6], nil), "FOR courier", false},
 		{"a planner seat keeps a line for planner", seat("ops-planner-g5-0", "planner", bareRoleRows(), nil), "FOR planner", false},
 		{"a role held by two teams delivers as a doubt to a seat of another role", seat("opsr-g4-0", "research-supervisor", bareRoleRows(), nil), "FOR builder", false},
 		{"a role held by one other team drops at a seat of another role", seat("opsr-g4-0", "research-supervisor", bareRoleRows(), nil), "FOR planner", true},
@@ -68,5 +69,13 @@ func TestCueReachesABuilderSeatForABareRoleName(t *testing.T) {
 	}
 	if n := cueQuietForLine(t, "ops-builder-g9-0", "builder", "FOR builder"); n != 1 {
 		t.Errorf("a builder got %d cue(s) for a line for builder, want 1", n)
+	}
+}
+
+// Where no row of any kind holds the role (this seat's own row is missing and no
+// sibling holds it), the seat's own role is the only thing that names it.
+func TestCueReachesASeatForItsOwnBareRoleWithNoRowHoldingIt(t *testing.T) {
+	if n := cueQuietForLine(t, "ops-courier-g1-0", "courier", "FOR courier"); n != 1 {
+		t.Errorf("a courier with no row holding its role got %d cue(s) for a line for courier, want 1", n)
 	}
 }
