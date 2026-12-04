@@ -1171,11 +1171,28 @@ else
   bad "devch: symlinked launcher cast" "$(cat "$root/out/stderr")"
 fi
 LAUNCH="$LAUNCH_SAVED"
-if devch_cast DIRECTOR_CUE=1; then
+# A cue seat that cannot arm the helper must not start at a dialog nobody will answer
+# (I-1059). The launcher drops the dev-channels flag, turns the cue off in the shim env, says
+# so on the spawn line, and writes one countable line to the spawn log so a sweep sees a
+# degraded seat without reading panes.
+devch_spawn_log="$root/out/devch-degraded-spawn.log"; rm -f "$devch_spawn_log"
+if devch_cast DIRECTOR_CUE=1 WARDROBE_SPAWN_LOG="$devch_spawn_log"; then
   sleep "$((1 + AFTER_EXTRA))"
   [[ ! -e "$fake/calls" ]] && grep -q "devch helper not armed" "$root/out/stderr" \
     && ok "devch: with no TMUX_PANE the helper is not armed and the launcher says so" \
     || bad "devch: no pane" "calls=$(cat "$fake/calls" 2>/dev/null) err=$(cat "$root/out/stderr")"
+  no_cue_flag \
+    && ok "devch: with no helper armed the dev-channels flag is not passed" \
+    || bad "devch: no pane, the dev-channels flag is still passed" "$(cat "$root/out/claude.args")"
+  [[ "$(grep -o '"DIRECTOR_CUE":"[^"]*"' "$root/out/claude.args" | head -1 | cut -d'"' -f4)" == 0 ]] \
+    && ok "devch: with no helper armed the shim env carries DIRECTOR_CUE=0" \
+    || bad "devch: no pane, the shim env still turns the cue on" "$(grep -o '"DIRECTOR_CUE":"[^"]*"' "$root/out/claude.args" | head -1)"
+  grep -q "cue OFF" "$root/out/stderr" \
+    && ok "devch: the spawn line says the seat started with the cue off" \
+    || bad "devch: the spawn line does not say the cue is off" "$(cat "$root/out/stderr")"
+  [[ "$(grep -c 'degraded=cue-off reason=devch-helper-not-armed' "$devch_spawn_log" 2>/dev/null)" == 1 ]] \
+    && ok "devch: one countable degraded line reaches the spawn log" \
+    || bad "devch: no countable degraded line in the spawn log" "$(cat "$devch_spawn_log" 2>/dev/null)"
 else
   bad "devch: cue seat cast outside a pane" "$(cat "$root/out/stderr")"
 fi
