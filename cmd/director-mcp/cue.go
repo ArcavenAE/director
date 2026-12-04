@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -168,7 +169,10 @@ type cue struct {
 	nonce  func() string
 
 	active        bool
-	lastTickDone  time.Time // when the watcher last finished a tick, or was switched on
+	lastTickDone  time.Time    // when the watcher last finished a tick, or was switched on
+	abandoned     atomic.Int32 // ticks left running past their deadline
+	stallMu       sync.Mutex
+	stallNoteAt   time.Time
 	state, reason string
 	selfNonce     string
 	selfSent      int       // self-test notices sent this start
@@ -697,8 +701,78 @@ func (c *cue) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			c.tick(ctx)
+			c.runTick(ctx)
 		}
+	}
+}
+
+const (
+	// tickDeadlinePolls is how many polls one tick may run before the watcher
+	// leaves it behind and polls again.
+	tickDeadlinePolls = 2
+	// tickMaxAbandoned bounds the ticks left running at once, so a call that
+	// never returns costs a few goroutines and not one per poll.
+	tickMaxAbandoned = 3
+	// tickNoteEvery rate limits the log line for a tick that outlived its deadline.
+	tickNoteEvery = time.Minute
+)
+
+// runTick runs one tick under a deadline of tickDeadlinePolls polls. A tick that
+// is still running after it is logged and left behind, and the next poll starts
+// a fresh one: a call inside a tick that never returns (a read that ignores its
+// context) used to stop sampling and cues for good with nothing in any log
+// (I-1074). An abandoned tick that returns later only updates the watcher's
+// state, as a slow tick would.
+func (c *cue) runTick(ctx context.Context) {
+	if c.abandoned.Load() >= tickMaxAbandoned {
+		c.noteStall("cue tick: %d ticks are still blocked, not starting another", c.abandoned.Load())
+		return
+	}
+	limit := tickDeadlinePolls * c.cfg.Poll
+	tctx, cancel := context.WithTimeout(ctx, limit)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.tick(tctx)
+	}()
+	select {
+	case <-done:
+		cancel()
+		return
+	case <-tctx.Done():
+	}
+	select {
+	case <-done:
+		cancel()
+		return
+	default:
+	}
+	if ctx.Err() != nil {
+		cancel()
+		return
+	}
+	c.abandoned.Add(1)
+	c.noteStall("cue tick: still running after %s, polling again; %d tick(s) blocked", limit, c.abandoned.Load())
+	go func() {
+		<-done
+		cancel()
+		c.abandoned.Add(-1)
+	}()
+}
+
+// noteStall logs a stalled tick, at most once per tickNoteEvery.
+func (c *cue) noteStall(format string, a ...any) {
+	if c.logf == nil {
+		return
+	}
+	c.stallMu.Lock()
+	due := c.stallNoteAt.IsZero() || time.Since(c.stallNoteAt) >= tickNoteEvery
+	if due {
+		c.stallNoteAt = time.Now()
+	}
+	c.stallMu.Unlock()
+	if due {
+		c.logf(format, a...)
 	}
 }
 
