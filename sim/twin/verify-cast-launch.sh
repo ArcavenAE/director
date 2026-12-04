@@ -1218,7 +1218,7 @@ if devch_cast DIRECTOR_CUE=1 WARDROBE_SPAWN_LOG="$devch_spawn_log"; then
   [[ ! -e "$fake/calls" ]] && grep -q "devch helper not armed" "$root/out/stderr" \
     && ok "devch: with no TMUX_PANE the helper is not armed and the launcher says so" \
     || bad "devch: no pane" "calls=$(cat "$fake/calls" 2>/dev/null) err=$(cat "$root/out/stderr")"
-  no_cue_flag \
+  ! grep -q -- "--dangerously-load-development-channels" "$root/out/claude.args" \
     && ok "devch: with no helper armed the dev-channels flag is not passed" \
     || bad "devch: no pane, the dev-channels flag is still passed" "$(cat "$root/out/claude.args")"
   [[ "$(grep -o '"DIRECTOR_CUE":"[^"]*"' "$root/out/claude.args" | head -1 | cut -d'"' -f4)" == 0 ]] \

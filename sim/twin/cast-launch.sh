@@ -394,11 +394,36 @@ elif [[ -z "${DIRECTOR_CUE+x}" && "$GROLE" == supervisor ]]; then
   done
   [[ -z "$cue_headless" ]] && cue_how="default for supervisor casts"
 fi
+# A cue seat starts at the development-channels prompt (below), and only dismiss-devch can
+# answer it. Where the helper cannot be armed (no helper beside this launcher, no tmux pane,
+# no tmux), the seat would wait for a person (I-1059), so it starts with the cue off instead.
+# That is a degraded seat, never a quiet one: the spawn line says so and one countable line
+# goes to the spawn log, so a sweep finds it without reading panes.
+devch_arm=""
+devch_degraded=""
+if [[ -n "$cue_how" ]]; then
+  # An installed launcher is a symlink into lib/cast-launch/<sha>/, where the helper sits beside it.
+  devch_src="${BASH_SOURCE[0]}"
+  while [[ -L "$devch_src" ]]; do
+    devch_t="$(readlink "$devch_src")"
+    if [[ "$devch_t" == /* ]]; then devch_src="$devch_t"; else devch_src="$(dirname "$devch_src")/$devch_t"; fi
+  done
+  devch="$(cd "$(dirname "$devch_src")" && pwd)/dismiss-devch"
+  if [[ -x "$devch" && -n "${TMUX_PANE:-}" && -n "${TMUX:-}" ]] && command -v tmux >/dev/null 2>&1; then
+    devch_arm=1
+  else
+    devch_degraded="$cue_how"
+    cue_how=""
+  fi
+fi
 if [[ -n "$cue_how" ]]; then
   cue_env=',"DIRECTOR_CUE":"1"'
   cue_args=(--dangerously-load-development-channels server:director)
   cue_note=", channel cue ON ($cue_how)"
 else
+  if [[ -n "$devch_degraded" ]]; then
+    cue_note=", channel cue OFF (asked for by $devch_degraded; started without it so no startup prompt waits)"
+  fi
   # The shim turns the cue on when DIRECTOR_CUE is unset, so a seat launched
   # without the channel must be told 0 outright, or it is cued on a channel it
   # never bound (director#719). The launcher decides once; the shim follows.
@@ -623,22 +648,15 @@ fi
 # reports into a log beside the spawn log. A seat with no cue starts no helper, and its
 # launch and spawn lines are unchanged.
 devch_note=""
-if [[ -n "$cue_how" ]]; then
-  # An installed launcher is a symlink into lib/cast-launch/<sha>/, where the helper sits beside it.
-  devch_src="${BASH_SOURCE[0]}"
-  while [[ -L "$devch_src" ]]; do
-    devch_t="$(readlink "$devch_src")"
-    if [[ "$devch_t" == /* ]]; then devch_src="$devch_t"; else devch_src="$(dirname "$devch_src")/$devch_t"; fi
-  done
-  devch="$(cd "$(dirname "$devch_src")" && pwd)/dismiss-devch"
-  if [[ -x "$devch" && -n "${TMUX_PANE:-}" && -n "${TMUX:-}" ]] && command -v tmux >/dev/null 2>&1; then
-    devch_log="$(dirname "$spawn_log")/devch-$DIRECTOR_AGENT_ID.log"
-    mkdir -p "$(dirname "$devch_log")" 2>/dev/null || true
-    ( "$devch" --pane "$TMUX_PANE" --tmux-arg=-S "--tmux-arg=${TMUX%%,*}" >>"$devch_log" 2>&1 </dev/null & )
-    devch_note=", devch helper armed"
-  else
-    devch_note=", devch helper not armed (it needs dismiss-devch beside this launcher, a tmux pane and tmux on PATH)"
-  fi
+if [[ -n "$devch_arm" ]]; then
+  devch_log="$(dirname "$spawn_log")/devch-$DIRECTOR_AGENT_ID.log"
+  mkdir -p "$(dirname "$devch_log")" 2>/dev/null || true
+  ( "$devch" --pane "$TMUX_PANE" --tmux-arg=-S "--tmux-arg=${TMUX%%,*}" >>"$devch_log" 2>&1 </dev/null & )
+  devch_note=", devch helper armed"
+elif [[ -n "$devch_degraded" ]]; then
+  devch_note=", devch helper not armed (it needs dismiss-devch beside this launcher, a tmux pane and tmux on PATH)"
+  mkdir -p "$(dirname "$spawn_log")" 2>/dev/null || true
+  printf 'seat=%s %s degraded=cue-off reason=devch-helper-not-armed\n' "$MARVEL_SESSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$spawn_log" 2>/dev/null || true
 fi
 
 if [[ -n "$CR_DIR" ]]; then
