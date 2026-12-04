@@ -188,7 +188,7 @@ section_schema
 # note is what a real goose store that differs from the design notes would meet first, so the verifier has to reach it.
 python3 -I -c 'import re,sys
 t=open(sys.argv[1]).read()
-n=re.sub(r"^(\s*)NOTES\[\"goose\"\] = f\"\{db\}: no sessions table[^\n]*$", r"\1pass", t, flags=re.M)
+n=re.sub(r"^(\s*)NOTES\[\"goose\"\] = f\"\{db\}: \{GOOSE_SCHEMA_NOTE\}\"$", r"\1pass", t, flags=re.M)
 if n == t:
     sys.exit(3)
 open(sys.argv[2], "w").write(n)' "$DSI" "$root/dsi-noschemanote" || bad "control: could not build a dsi without the schema note from $DSI"
