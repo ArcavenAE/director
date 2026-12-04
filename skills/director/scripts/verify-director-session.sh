@@ -483,31 +483,51 @@ if grep -n -E 'OVERLAY_ROOT|slice\.sh' "$SESSION" >/dev/null; then miss "the lau
 # claude and codex start. Any other adapter is refused with its name, "not started by this script" and
 # "no launcher", before it starts, even with a stub of it on PATH, so a missing binary is not the reason.
 # A name dsi does not inventory is refused as such.
-dsi_names="$(python3 -I -c 'import re,sys
+# The block is a function over a dsi file, so a control below can run it against a dsi that lacks a harness the
+# launcher names. hmiss counts a miss and, unless HB_QUIET=1, reports it as every other miss.
+hb_misses=0
+hmiss() { hb_misses=$((hb_misses+1)); [[ "${HB_QUIET:-0}" == 1 ]] || miss "$@"; }
+harness_block() { # harness_block <dsi file>
+  local dsi_file="$1" dsi_names all_names h
+  dsi_names="$(python3 -I -c 'import re,sys
 t=open(sys.argv[1]).read()
 m=re.search(r"^ADAPTERS = \{(.*?)\}", t, re.S | re.M)
-print(" ".join(re.findall(r"\"(\w+)\":\s*adapter_", m.group(1))) if m else "")' "$here/dsi")"
-[[ " $dsi_names " == *" claude "* && " $dsi_names " == *" codex "* ]] || miss "dsi's ADAPTERS table was not read: got '$dsi_names'"
-# goose is listed by hand as well: dsi adds it in ArcavenAE/director#819, and whichever of that PR and this
-# change merges second must not leave a harness dsi lists with no stated answer here.
-all_names="$dsi_names"
-[[ " $dsi_names " == *" goose "* ]] || all_names="$dsi_names goose"
-for h in $all_names; do
-  case "$h" in
-    claude|codex)
-      run "$work/plain" "${unset_seat[@]}" "${seat_a[@]}" -- --marvel-role --harness "$h"
-      [[ $rc -eq 0 && -n "$ran" ]] || miss "--harness $h should start: rc=$rc out=$out"
-      ;;
-    *)
-      mkstub "$h"; chmod +x "$work/bin/$h"
-      run "$work/plain" "${unset_seat[@]}" "${seat_a[@]}" -- --marvel-role --harness "$h"
-      [[ $rc -ne 0 && -z "$ran" && "$out" == *"--harness $h"* && "$out" == *"not started by this script"* && "$out" == *"no launcher"* ]] \
-        || miss "--harness $h (inventoried by dsi) should be refused with its reason: rc=$rc ran=$ran out=$out"
-      ;;
-  esac
-done
-run "$work/plain" "${unset_seat[@]}" "${seat_a[@]}" -- --marvel-role --harness nope
-[[ $rc -ne 0 && -z "$ran" && "$out" == *"'nope'"* && "$out" == *"dsi does not inventory"* ]] || miss "--harness nope should say dsi does not inventory it: rc=$rc out=$out"
+print(" ".join(re.findall(r"\"(\w+)\":\s*adapter_", m.group(1))) if m else "")' "$dsi_file")"
+  [[ " $dsi_names " == *" claude "* && " $dsi_names " == *" codex "* ]] || hmiss "dsi's ADAPTERS table was not read: got '$dsi_names'"
+  # goose is listed by hand as well: dsi adds it in ArcavenAE/director#819, and whichever of that PR and this
+  # change merges second must not leave a harness dsi lists with no stated answer here.
+  all_names="$dsi_names"
+  [[ " $dsi_names " == *" goose "* ]] || all_names="$dsi_names goose"
+  for h in $all_names; do
+    case "$h" in
+      claude|codex)
+        run "$work/plain" "${unset_seat[@]}" "${seat_a[@]}" -- --marvel-role --harness "$h"
+        [[ $rc -eq 0 && -n "$ran" ]] || hmiss "--harness $h should start: rc=$rc out=$out"
+        ;;
+      *)
+        mkstub "$h"; chmod +x "$work/bin/$h"
+        run "$work/plain" "${unset_seat[@]}" "${seat_a[@]}" -- --marvel-role --harness "$h"
+        [[ $rc -ne 0 && -z "$ran" && "$out" == *"--harness $h"* && "$out" == *"not started by this script"* && "$out" == *"no launcher"* ]] \
+          || hmiss "--harness $h (inventoried by dsi) should be refused with its reason: rc=$rc ran=$ran out=$out"
+        ;;
+    esac
+  done
+  run "$work/plain" "${unset_seat[@]}" "${seat_a[@]}" -- --marvel-role --harness nope
+  [[ $rc -ne 0 && -z "$ran" && "$out" == *"'nope'"* && "$out" == *"dsi does not inventory"* ]] || hmiss "--harness nope should say dsi does not inventory it: rc=$rc out=$out"
+}
+harness_block "$here/dsi"
+
+# control: a dsi that lacks goose, which the launcher still names, must make the block miss. The check has to read dsi
+# to pass, so a hand-written name cannot stand in for it.
+python3 -I -c 'import re,sys
+t=open(sys.argv[1]).read()
+n=re.sub(r",\s*\"goose\":\s*adapter_goose", "", t)
+if n == t:
+    sys.exit(3)
+open(sys.argv[2], "w").write(n)' "$here/dsi" "$work/dsi-nogoose" || miss "control: could not build a dsi without goose from $here/dsi"
+hb_misses=0
+HB_QUIET=1 harness_block "$work/dsi-nogoose"
+[[ $hb_misses -gt 0 ]] || miss "control: the --harness block passed against a dsi that lacks goose, so a hand-added name is standing in for dsi"
 
 # ---- missing claude ----
 rc=0
