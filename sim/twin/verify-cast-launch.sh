@@ -1106,6 +1106,19 @@ hrun 3
   && ok "devch: a dialog seen near the deadline still gets its one key, with its own bound" \
   || bad "devch: press near the deadline" "rc=$hrc keys=$(nkeys) out=$hout"
 
+# the fake capture fails closed on a late_dialog value that is not a number: an empty or
+# non-numeric file must not serve the dialog at once, because the case above would then
+# see it with the whole deadline left and pass without testing the press bound
+for badv in empty word; do
+  hreset; good_dialog > "$fake/before"
+  if [[ "$badv" == empty ]]; then : > "$fake/late_dialog"; else printf 'soon\n' > "$fake/late_dialog"; fi
+  srv=""; src=0
+  srv="$(env -i PATH="$root/bin:/usr/bin:/bin" FAKE="$fake" "$root/bin/tmux" capture-pane -p -t %7 2>/dev/null)" || src=$?
+  [[ "$src" != 0 && "$srv" != *"Loading development channels"* ]] \
+    && ok "devch: the fake capture refuses a $badv late_dialog value and serves no dialog" \
+    || bad "devch: fake capture, $badv late_dialog value" "rc=$src served=${srv:0:60}"
+done
+
 # a failed send-keys is reported, not hidden
 hreset; good_dialog > "$fake/before"
 cp "$root/bin/tmux" "$root/bin/tmux-ok"
