@@ -66,7 +66,13 @@ which is exactly the state-from-proxy defect finding-144 named at two layers.
 - crush's schema comments declare milliseconds while its own update trigger
   writes seconds. `_ts()` accepts either rather than trusting the store.
 - Every sqlite read opens `immutable=1`, so a live harness holding the file
-  is never blocked and nothing is ever written back.
+  is never blocked and nothing is ever written back. The cost: an immutable
+  read cannot see writes still in a `-wal` file, so a store in WAL mode that has
+  not been checkpointed can miss its newest sessions, or look like it has no
+  `sessions` table at all. A review measured this on a scratch WAL database with
+  autocheckpoint off: after one committed insert an `immutable=1` connection failed
+  with "no such table", and a read-only one counted the row. goose's journal mode
+  is not confirmed, and opencode and crush read the same way.
 - Row caps that bind silently are the finding-154 failure. The queries take
   a generous limit and let the time window do the filtering; a cap of 200 on
   opencode was quietly dropping 16 sessions before it was raised.

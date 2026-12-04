@@ -439,6 +439,8 @@ def _ts_any(v):
     return d.timestamp()
 
 
+GOOSE_SCHEMA_NOTE = ("no sessions table with id and working_dir columns, so its schema is not read "
+                     "(the file may not be sqlite, or its newest writes may be in a -wal file this read cannot see)")
 GOOSE_NOT_LOCATED = ("goose sessions are not located: set an absolute GOOSE_PATH_ROOT "
                      "or DSI_GOOSE_DB (dsi has no source for goose's default data directory)")
 
@@ -471,10 +473,14 @@ def adapter_goose():
         NOTES["goose"] = GOOSE_NOT_LOCATED
         return []
     if not os.path.exists(db):
+        if os.environ.get("DSI_GOOSE_DB") == db:
+            # The user named this file, so a typo is the likely cause: say so, so the roster does not
+            # read like a goose store with no sessions. A missing store under GOOSE_PATH_ROOT stays silent.
+            NOTES["goose"] = f"{db}: DSI_GOOSE_DB names no file"
         return []
     cols = {r["name"] for r in _sql(db, "pragma table_info(sessions)")}
     if not {"id", "working_dir"} <= cols:
-        NOTES["goose"] = f"{db}: no sessions table with id and working_dir columns, so its schema is not read"
+        NOTES["goose"] = f"{db}: {GOOSE_SCHEMA_NOTE}"
         return []
     want = [c for c in ("id", "name", "working_dir", "session_type",
                         "parent_session_id", "created_at", "updated_at") if c in cols]

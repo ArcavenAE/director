@@ -22,12 +22,16 @@
 #  - a session with a parent and a session whose type is not User are not;
 #  - a session older than the window is not;
 #  - a table with a column the reader does not know still reads;
-#  - a missing store is an empty result, not an error;
+#  - a missing store is an empty result, not an error, and a DSI_GOOSE_DB that names no file leaves a note
+#    naming the path (a missing store under GOOSE_PATH_ROOT stays silent);
 #  - with neither GOOSE_PATH_ROOT (absolute) nor DSI_GOOSE_DB set, no path is guessed: goose lists
 #    nothing and dsi says goose sessions are not located (adapter_notes, the roster, the run's output);
+#  - a store whose sessions table lacks the columns the reader needs leaves a note naming the file, and a dsi
+#    without that note is caught;
 #  - the store file is not touched, on each path that reads it (same bytes, no -wal, -shm or -journal
 #    beside it), and a dsi that writes it on the DSI_GOOSE_DB path is caught;
-#  - reference/adapters.md names goose in its table and in "Where each adapter reads".
+#  - reference/adapters.md names goose in its table and in "Where each adapter reads", and says an immutable
+#    read can miss writes still in a -wal file.
 #
 # The scratch directory lives under TMPDIR and is left in place; this script deletes nothing.
 #
@@ -142,6 +146,61 @@ caught "$root/wrap/dsi-exit1" && bad "control: a dsi that exits 1 and writes not
 if run "GOOSE_PATH_ROOT=$root/none" -- --adapters=goose; then ok "dsi runs with no goose store"; else bad "dsi runs with no goose store" "$(cat "$root/out")"; fi
 [[ "$(js 'len(d["sessions"])')" == 0 && "$(js 'd["adapter_errors"]')" == "{}" ]] && ok "a missing store is an empty result, not an error" || bad "a missing store is an empty result, not an error"
 
+# DSI_GOOSE_DB naming a file that does not exist is most likely a typo: dsi says so in a note, so the roster does
+# not read like a goose store with no sessions. A missing store under a private root stays silent, as above.
+typo="$root/goose/typo.db"
+if run "DSI_GOOSE_DB=$typo" -- --adapters=goose; then ok "dsi runs with a DSI_GOOSE_DB that names no file"; else bad "dsi runs with a DSI_GOOSE_DB that names no file" "$(cat "$root/out")"; fi
+[[ "$(js 'len(d["sessions"])')" == 0 && "$(js 'd["adapter_errors"]')" == "{}" ]] && ok "a DSI_GOOSE_DB that names no file lists nothing and reports no error" || bad "a DSI_GOOSE_DB that names no file lists nothing and reports no error"
+note="$(js 'd.get("adapter_notes", {}).get("goose", "")')"
+[[ "$note" == *"$typo"* && "$note" == *"names no file"* ]] && ok "a DSI_GOOSE_DB that names no file leaves a note naming the path" || bad "a DSI_GOOSE_DB that names no file leaves a note naming the path" "got: $note"
+if run "GOOSE_PATH_ROOT=$root/none" -- --adapters=goose; then ok "dsi runs with a private root that holds no store"; else bad "dsi runs with a private root that holds no store" "$(cat "$root/out")"; fi
+[[ "$(js 'd.get("adapter_notes", {}).get("goose", "")')" == "" ]] && ok "a private root that holds no store stays silent" || bad "a private root that holds no store stays silent"
+
+# section_schema: a store whose sessions table lacks working_dir, and a file that is not sqlite, each leave a note that
+# names the file. A function so the control below can run it against a dsi that never writes the note.
+section_schema() {
+  local sd
+  sd="$(mktemp -d "$root/schema.XXXXXX")"
+  python3 -I - "$sd/nowd.db" <<'PYS'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("create table sessions (id text primary key, name text, created_at text, updated_at text)")
+con.execute("insert into sessions values ('20261204_9', 'no working dir', '2026-12-04 00:00:00', '2026-12-04 00:00:00')")
+con.commit()
+con.close()
+PYS
+  printf 'this is not a sqlite file\n' >"$sd/junk.db"
+  local f n
+  for f in "$sd/nowd.db" "$sd/junk.db"; do
+    if run "DSI_GOOSE_DB=$f" -- --adapters=goose; then :; else bad "dsi runs with a store it cannot read ($(basename "$f"))" "$(cat "$root/out")"; fi
+    n="$(js 'd.get("adapter_notes", {}).get("goose", "")')"
+    if [[ "$f" == */nowd.db ]]; then
+      [[ "$n" == *"$f"* && "$n" == *"id and working_dir"* ]] && ok "a store whose sessions table lacks working_dir leaves a note naming the file" || bad "a store whose sessions table lacks working_dir leaves a note naming the file"
+    else
+      [[ "$n" == *"$f"* && "$n" == *"id and working_dir"* ]] && ok "a file that is not sqlite leaves a note naming the file" || bad "a file that is not sqlite leaves a note naming the file"
+    fi
+    [[ "$(js 'len(d["sessions"])')" == 0 && "$(js 'd["adapter_errors"]')" == "{}" ]] && ok "an unreadable store lists nothing and reports no error ($(basename "$f"))" || bad "an unreadable store lists nothing and reports no error ($(basename "$f"))"
+  done
+}
+section_schema
+
+# control: a dsi that never writes the schema-mismatch note must make the schema section FAIL on its own line. The
+# note is what a real goose store that differs from the design notes would meet first, so the verifier has to reach it.
+python3 -I -c 'import re,sys
+t=open(sys.argv[1]).read()
+n=re.sub(r"^(\s*)NOTES\[\"goose\"\] = f\"\{db\}: \{GOOSE_SCHEMA_NOTE\}\"$", r"\1pass", t, flags=re.M)
+if n == t:
+    sys.exit(3)
+open(sys.argv[2], "w").write(n)' "$DSI" "$root/dsi-noschemanote" || bad "control: could not build a dsi without the schema note from $DSI"
+chmod +x "$root/dsi-noschemanote"
+schema_caught() { # schema_caught <dsi>: 0 when the schema section, run with that dsi, reports its own FAIL line
+  local o
+  declare -F section_schema >/dev/null || return 1
+  o="$(DSI="$1" section_schema || true)"
+  grep -qxF 'FAIL a store whose sessions table lacks working_dir leaves a note naming the file' <<<"$o"
+}
+schema_caught "$root/dsi-noschemanote" && ok "control: a dsi without the schema note is caught" || bad "control: a dsi without the schema note is caught"
+
 # neither GOOSE_PATH_ROOT nor DSI_GOOSE_DB: no default path is guessed, and dsi says so
 if run -- --adapters=goose; then ok "dsi runs with neither GOOSE_PATH_ROOT nor DSI_GOOSE_DB"; else bad "dsi runs with neither GOOSE_PATH_ROOT nor DSI_GOOSE_DB" "$(cat "$root/out")"; fi
 [[ "$(js 'len(d["sessions"])')" == 0 && "$(js 'd["adapter_errors"]')" == "{}" ]] && ok "with neither set, goose lists nothing and reports no error" || bad "with neither set, goose lists nothing and reports no error"
@@ -156,6 +215,14 @@ if run "GOOSE_PATH_ROOT=relative/root" -- --adapters=goose; then ok "dsi runs wi
 if run "GOOSE_PATH_ROOT=$root/goose" -- --adapters=goose; then ok "dsi runs again with the private root"; else bad "dsi runs again with the private root" "$(cat "$root/out")"; fi
 [[ "$(js 'd.get("adapter_notes", {}).get("goose", "")')" == "" ]] && ok "a located store raises no not-located note" || bad "a located store raises no not-located note"
 store_check "after the last run" "$db" "$before"
+
+# an immutable read cannot see writes still in a -wal file, so the reference says so, and the schema note, which is what an
+# unreadable-looking store reaches, says its newest writes may be in a -wal file
+tr '\n' ' ' <"$ADAPTERS_MD" | grep -qiE 'immutable[^.]*(cannot see|not see|miss)[^.]*-wal' && ok "adapters.md says an immutable read can miss writes not yet checkpointed from the -wal file" || bad "adapters.md says an immutable read can miss writes not yet checkpointed from the -wal file"
+nowal="$(mktemp -d "$root/wal.XXXXXX")"
+printf 'this is not a sqlite file\n' >"$nowal/junk.db"
+run "DSI_GOOSE_DB=$nowal/junk.db" -- --adapters=goose || true
+[[ "$(js 'd.get("adapter_notes", {}).get("goose", "")')" == *"-wal"* ]] && ok "the schema note says the newest writes may be in a -wal file" || bad "the schema note says the newest writes may be in a -wal file"
 
 # the reference
 grep -qE '^\| goose \|' "$ADAPTERS_MD" && ok "adapters.md has a goose row in the table" || bad "adapters.md has a goose row in the table"
