@@ -36,10 +36,13 @@ cast_log_seat="$MARVEL_SESSION"
 [[ "$cast_log_seat" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || cast_log_seat=unknown-seat
 cast_log_dir() { dirname "${WARDROBE_SPAWN_LOG:-$HOME/.local/state/wardrobe/spawn.log}"; }
 refuse() {
-  local msg="$1" line
+  local msg line
+  # Userinfo in any URL (scheme://user:pass@host) is dropped before the message is printed or kept, so
+  # no caller can put a broker password on the terminal or on disk (review of #828).
+  msg="$(printf '%s' "$1" | sed -E 's#([A-Za-z][A-Za-z0-9+.-]*://)[^/@[:space:]]*@#\1#g')"
   echo "$msg" >&2
   line="$(printf '%s' "${msg#cast-launch: }" | tr '\n' ' ' | cut -c1-600)"
-  { mkdir -p "$(cast_log_dir)" && printf 'seat=%s %s cast-launch refused: %s\n' "$cast_log_seat" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$line" >> "$(cast_log_dir)/cast-$cast_log_seat.log"; } 2>/dev/null || true
+  { mkdir -p "$(cast_log_dir)" && umask 077 && printf 'seat=%s %s cast-launch refused: %s\n' "$cast_log_seat" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$line" >> "$(cast_log_dir)/cast-$cast_log_seat.log"; } 2>/dev/null || true
   exit 1
 }
 
@@ -553,7 +556,8 @@ cd "$TWIN_CWD" || { refuse "cast-launch: cannot cd to $TWIN_CWD (set TWIN_CWD to
 if [[ -z "$CR_DIR" ]]; then
 DIRECTOR_TEAM="$DIRECTOR_TEAM" DIRECTOR_WORKSPACE="$DIRECTOR_WORKSPACE" NATS_URL="$NATS_URL" \
   "$SHIM_BIN" --preflight \
-  || { refuse "cast-launch: bus pre-flight failed for agent://$DIRECTOR_TEAM/$DIRECTOR_AGENT_ID on $NATS_URL; not starting the harness (finding-166)"; }
+  || { bus_hp="${NATS_URL#*://}"; bus_hp="${bus_hp##*@}"; bus_hp="${bus_hp%%/*}"
+       refuse "cast-launch: bus pre-flight failed for agent://$DIRECTOR_TEAM/$DIRECTOR_AGENT_ID on $bus_hp; not starting the harness (finding-166)"; }
 fi
 
 # The Bedrock key (the operator's ruling, relayed by director on 2026-10-08). When
