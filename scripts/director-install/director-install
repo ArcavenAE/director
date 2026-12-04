@@ -201,6 +201,14 @@ install_cast_launch() {
     if ! CAST_LAUNCH="$stage/cast-launch.sh" bash "$stage/verify-cast-launch.sh" >"$log" 2>&1; then
       echo "director-install: verify-cast-launch failed for $ref ($sha); nothing was switched." >&2
       echo "director-install: first FAIL line: $(grep -m1 '^FAIL' "$log" || echo '(none in the log)')" >&2
+      # The stage, and the log inside it, is removed on exit. Keep the whole log beside the
+      # versions so a failed host can be read in full (director#809).
+      kept="$LIB/.verify-failed/$sha.log"
+      if mkdir -p "$LIB/.verify-failed" && cp "$log" "$kept.new.$$" && mv -f "$kept.new.$$" "$kept"; then
+        echo "director-install: full verifier log: $kept" >&2
+      else
+        echo "director-install: could not keep the verifier log under $LIB/.verify-failed" >&2
+      fi
       echo "director-install: last lines:" >&2
       tail -5 "$log" >&2
       exit 1

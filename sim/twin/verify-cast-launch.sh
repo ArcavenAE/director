@@ -1075,19 +1075,24 @@ t0=$SECONDS; hrun 1
 
 # a hung tmux or composer-check must not outlive the deadline: every call is bounded
 # by the helper's CALL_TIMEOUT and by the time the current wait has left
-hung() { # name, switch file, rc wanted, keys wanted, deadline
-  local name="$1" sw="$2" wantrc="$3" wantkeys="$4" dl="$5" t0
+hung() { # name, switch file, rc wanted, keys wanted, deadline, [allowed seconds]
+  local name="$1" sw="$2" wantrc="$3" wantkeys="$4" dl="$5" allow="${6:-$((${5} + 4))}" t0
   hreset; if [[ "$sw" == hang_press ]]; then good_dialog > "$fake/before"; else printf '%s\n' ' loading' > "$fake/before"; fi
   : > "$fake/$sw"; t0=$SECONDS
   hrun "$dl"
-  [[ "$hrc" == "$wantrc" && "$(nkeys)" == "$wantkeys" && $((SECONDS - t0)) -lt $((dl + 4 + MARGIN_EXTRA)) ]] \
+  [[ "$hrc" == "$wantrc" && "$(nkeys)" == "$wantkeys" && $((SECONDS - t0)) -lt $((allow + MARGIN_EXTRA)) ]] \
     && ok "devch: $name: ends in time with rc $wantrc and $wantkeys key(s)" \
     || bad "devch: $name" "rc=$hrc keys=$(nkeys) secs=$((SECONDS - t0)) out=$hout"
 }
 hung "a hung capture (clamped to the deadline)" hang_capture 1 0 2
 hung "a hung composer-check" hang_composer 1 0 2
-# the one press has its own bound (CALL_TIMEOUT, 10 s), not what the first wait has left
-hung "a hung send-keys" hang_press 4 1 8
+# the one press has its own bound (CALL_TIMEOUT, 10 s), not what the first wait has left. The
+# fake press sleeps 30 s, so the case allows 20 s: halfway between the helper's limit and the
+# sleep. A bound two seconds past the limit failed a correct helper that started 2 s late
+# (director#809, corporate: 12 s against 12 s). A helper that waits out the sleep, or whose limit
+# is 25 s, still fails here, on elapsed time and on the message below; a hang that ends between
+# 10 and 20 s passes this elapsed check, and the message check names the limit it ran under.
+hung "a hung send-keys" hang_press 4 1 8 20
 [[ "$hout" == *"timed out after 10 s"* ]] \
   && ok "devch: a send-keys that hangs is reported as timed out after the limit it ran under, never retried" \
   || bad "devch: hung send-keys message" "$hout"

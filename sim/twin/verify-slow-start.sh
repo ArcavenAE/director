@@ -8,7 +8,7 @@
 # verifier now measures one helper round trip on the host it runs on and scales every margin by how
 # many times slower that is than the reference, so the same launcher passes on both.
 #
-# Five checks, each run with VERIFY_ONLY=devch (only block D-1, about half a minute):
+# Checks, each run with VERIFY_ONLY=devch (only block D-1, about half a minute):
 #   1. a normal host: every case passes and the margin scale is 1;
 #   2. a slowed host (VERIFY_FORK_DELAY makes python3, the fake tmux and the composer-check stub
 #      each wait first): every case still passes;
@@ -81,6 +81,37 @@ if [[ "$rc" != 0 ]] && grep -q 'host too slow to judge' "$work/tooslow.log" && !
 else
   bad "a host past the cap fails loudly with 'host too slow to judge' and runs no timing case" \
       "rc=$rc $(grep -c '^PASS devch:' "$work/tooslow.log") PASS lines"
+fi
+
+# Load that arrives after the reference round trip was timed (director#809, corporate 2026-12-03:
+# reference 0.114 s, scale 1, then the hung-press case took 12 s against an allowance of 12 s).
+# The helper starts 2 s late, which the reference does not include, so the scale stays 1. The
+# press case must still pass: the helper kills the press at its own 10 s limit and the case's
+# bound must not sit within a couple of seconds of that limit.
+run presslate VERIFY_HELPER_DELAY=2
+[[ "$(scale_of presslate)" == 1 ]] \
+  && ok "a helper that starts 2 s late leaves the margin scale at 1" \
+  || bad "a helper that starts 2 s late leaves the margin scale at 1" "scale=[$(scale_of presslate)]"
+if grep -q '^PASS devch: a hung send-keys' "$work/presslate.log" && ! grep -q '^FAIL devch: a hung send-keys' "$work/presslate.log"; then
+  ok "a helper that starts 2 s late still passes the hung-press case"
+else
+  bad "a helper that starts 2 s late still passes the hung-press case" \
+      "$(grep 'devch: a hung send-keys' "$work/presslate.log" | head -2 | cut -c1-220)"
+fi
+
+# The hung-press case must still catch a real hang: a helper whose press limit is 25 s instead of
+# 10 s (the fake press sleeps 30 s) ends rc 4 after 25 s with a message naming 25 s, and both the
+# elapsed bound and the message check must fail it.
+mut="$work/mutant"; mkdir -p "$mut" && cp -R "$here/." "$mut/" || { echo "no mutant copy" >&2; exit 2; }
+sed 's/^CALL_TIMEOUT = 10\.0$/CALL_TIMEOUT = 25.0/' "$here/dismiss-devch" > "$mut/dismiss-devch"; chmod +x "$mut/dismiss-devch"
+cmp -s "$here/dismiss-devch" "$mut/dismiss-devch" && { echo "mutation did not apply" >&2; exit 2; }
+run mutant CAST_LAUNCH="$mut/cast-launch.sh"
+if [[ "$rc" != 0 ]] && grep -q '^FAIL devch: a hung send-keys' "$work/mutant.log" \
+   && grep -q '^FAIL devch: hung send-keys message' "$work/mutant.log"; then
+  ok "a helper whose press limit is 25 s fails the hung-press case on elapsed time and on its message"
+else
+  bad "a helper whose press limit is 25 s fails the hung-press case on elapsed time and on its message" \
+      "rc=$rc $(grep 'hung send-keys' "$work/mutant.log" | head -2 | cut -c1-200)"
 fi
 
 echo "$pass passed, $fail failed (logs in $work)"
