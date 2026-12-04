@@ -175,12 +175,18 @@ fi
 trust_cast() { # $1 = JSON text for HOME/.claude.json, or "none"; then extra KEY=VALUE pairs
   local h="$root/trusthome" j="$1"; shift; mkdir -p "$h"; rm -f "$h/.claude.json" "$root/out/claude.args"
   [[ "$j" == none ]] || printf '%s\n' "$j" > "$h/.claude.json"
-  env -i PATH="$root/bin:/usr/bin:/bin" HOME="$h" TMPDIR="$root" "$@" \
+  env -i PATH="$root/bin:/usr/bin:/bin" HOME="$h" TMPDIR="$root" \
     MARVEL_ROLE=builder MARVEL_SESSION=verify-trust-0 \
     WARDROBE_ROOT="$root/wardrobe/contents" DIRECTOR_SHIM_BIN="$root/bin/director-mcp" TWIN_CWD="$root" \
-    DIRECTOR_TEAM=fleet DIRECTOR_WORKSPACE=verifyws \
+    DIRECTOR_TEAM=fleet DIRECTOR_WORKSPACE=verifyws "$@" \
     "$LAUNCH" >"$root/out/stdout" 2>"$root/out/stderr"
 }
+# trust_refused RC: did the last trust_cast end in a trust refusal, and not in some other failure?
+trust_refused() { [[ "$1" != 0 ]]; }
+trust_cast none DIRECTOR_SHIM_BIN="$root/no-such-shim" && trc=0 || trc=$?
+trust_refused "$trc" \
+  && bad "trust: a cast that fails for an unrelated reason (no shim) reads as a trust refusal" "$(cat "$root/out/stderr")" \
+  || ok "trust: a cast that fails for an unrelated reason does not read as a trust refusal"
 if trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":false}}}"; then
   bad "trust: a folder recorded as not trusted was launched into" "$(cat "$root/out/stderr")"
 else
@@ -190,7 +196,7 @@ else
 fi
 # the error names the folder and the one step that trusts it, so a re-cast is one act
 trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":false}}}" || true
-grep -q "cd '$root' && claude" "$root/out/stderr" && grep -q "Yes, I trust this folder" "$root/out/stderr" && grep -q "claude" "$root/out/stderr" \
+grep -qF "cd $(printf %q "$root") && claude" "$root/out/stderr" && grep -q "Yes, I trust this folder" "$root/out/stderr" && grep -q "claude" "$root/out/stderr" \
   && ok "trust: the refusal names the folder and the step that trusts it" \
   || bad "trust: the refusal does not name the folder and the trusting step" "$(cat "$root/out/stderr")"
 if trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":true}}}"; then
@@ -206,10 +212,11 @@ fi
 # the host's record lives in CLAUDE_CONFIG_DIR when that is set, as claude reads it
 cfg="$root/trustcfg"; mkdir -p "$cfg"
 printf '%s\n' "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":false}}}" > "$cfg/.claude.json"
-if trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":true}}}" CLAUDE_CONFIG_DIR="$cfg"; then
-  bad "trust: CLAUDE_CONFIG_DIR's record says not trusted but HOME's says trusted, and the launch went on"
-else
+trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":true}}}" CLAUDE_CONFIG_DIR="$cfg" && trc=0 || trc=$?
+if trust_refused "$trc"; then
   ok "trust: the record in CLAUDE_CONFIG_DIR wins over HOME's"
+else
+  bad "trust: CLAUDE_CONFIG_DIR's record says not trusted but HOME's says trusted, and the launch went on" "$(cat "$root/out/stderr")"
 fi
 printf '%s\n' "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":true}}}" > "$cfg/.claude.json"
 if trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":false}}}" CLAUDE_CONFIG_DIR="$cfg"; then
