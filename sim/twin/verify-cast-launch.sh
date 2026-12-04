@@ -182,7 +182,7 @@ trust_cast() { # $1 = JSON text for HOME/.claude.json, or "none"; then extra KEY
     "$LAUNCH" >"$root/out/stdout" 2>"$root/out/stderr"
 }
 # trust_refused RC: did the last trust_cast end in a trust refusal, and not in some other failure?
-trust_refused() { [[ "$1" != 0 ]]; }
+trust_refused() { [[ "$1" != 0 ]] && grep -q "not trusted" "$root/out/stderr" && grep -q "$root" "$root/out/stderr" && [[ ! -e "$root/out/claude.args" ]]; }
 trust_cast none DIRECTOR_SHIM_BIN="$root/no-such-shim" && trc=0 || trc=$?
 trust_refused "$trc" \
   && bad "trust: a cast that fails for an unrelated reason (no shim) reads as a trust refusal" "$(cat "$root/out/stderr")" \
