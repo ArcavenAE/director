@@ -2179,6 +2179,16 @@ elif ! grep -qF "https://example.invalid/wardrobe" "$cl"; then bad "the URL stay
 else ok "refuse() drops the userinfo of any URL in a message, in the file and on stderr"; fi
 envout_reset
 
+# the success banner names the broker too, and it reaches the pane (and so any stored pane tail): a
+# URL with userinfo must not appear in it (review of #828)
+: > "$root/out/preflight.fail"
+rc=0; cast envoy NATS_URL="nats://probe-user:probe-secret@127.0.0.1:4222" || rc=$?
+if (( rc != 0 )); then bad "a cast with a userinfo NATS_URL: the launch failed" "$(cat "$root/out/stderr")"
+elif grep -qF probe-secret "$root/out/stderr"; then bad "the success banner holds the password of NATS_URL" "$(grep -F 'cast-launch:' "$root/out/stderr")"
+elif ! grep -qF " on 127.0.0.1:4222" "$root/out/stderr"; then bad "the success banner names the broker as host:port" "$(grep -F 'cast-launch:' "$root/out/stderr")"
+else ok "the success banner names the broker as host:port, without the password of NATS_URL"; fi
+envout_reset
+
 # The summary fails closed: a tally that is missing, unreadable, a link, or not a
 # regular file means the counts are lost, and grep -c would read that as zero.
 if [[ ! -f "$tally" || -L "$tally" || ! -r "$tally" ]]; then
