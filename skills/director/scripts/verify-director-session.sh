@@ -488,7 +488,11 @@ t=open(sys.argv[1]).read()
 m=re.search(r"^ADAPTERS = \{(.*?)\}", t, re.S | re.M)
 print(" ".join(re.findall(r"\"(\w+)\":\s*adapter_", m.group(1))) if m else "")' "$here/dsi")"
 [[ " $dsi_names " == *" claude "* && " $dsi_names " == *" codex "* ]] || miss "dsi's ADAPTERS table was not read: got '$dsi_names'"
-for h in $dsi_names; do
+# goose is listed by hand as well: dsi adds it in ArcavenAE/director#819, and whichever of that PR and this
+# change merges second must not leave a harness dsi lists with no stated answer here.
+all_names="$dsi_names"
+[[ " $dsi_names " == *" goose "* ]] || all_names="$dsi_names goose"
+for h in $all_names; do
   case "$h" in
     claude|codex)
       run "$work/plain" "${unset_seat[@]}" "${seat_a[@]}" -- --marvel-role --harness "$h"
