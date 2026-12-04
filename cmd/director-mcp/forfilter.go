@@ -12,10 +12,19 @@ package main
 // team is another seat. A predecessor of this seat (the same id with another
 // generation and the same replica index, on this team) is this seat; a parallel
 // replica (another index) is not. Anything
-// else delivers: no FOR line, a line that does not parse, an unknown name, a
-// name on a stale row, a roster that cannot be read. A drop acks the message
-// on the seat's durable, so a wrong drop loses mail, and every doubt goes to
-// delivery for that reason.
+// else delivers: no FOR line, a line that does not parse, a name that rows of
+// different teams answer to, a roster that cannot be read. A drop acks the
+// message on the seat's durable, so a wrong drop loses mail, and every doubt goes
+// to delivery for that reason.
+//
+// A name no live seat answers to is not a doubt about who it is for: nobody on the
+// roster is known to be the one. Such a line (an off-roster seat, a name on a stale
+// row, a descriptive line, a "<role>@<cluster>" no seat holds) goes to the
+// supervisor of record only, a seat whose role is "supervisor"; every other seat
+// drops it, unless it names this seat or a predecessor of this seat (director#707).
+// A "<role>@<cluster>" name resolves to the live seats that hold the role on that
+// cluster, and a seat answers to its own role at its own cluster, the alias the cast
+// record gives it.
 //
 // Where the names end. The FOR text is read as a comma-separated list, split on
 // commas before any word splitting. The first element is always names, so
@@ -260,7 +269,22 @@ func (f *forFilter) namesSelf(name, cluster string) bool {
 	if f.standsIn != "" && f.role != "" && (name == f.standsIn+"-"+f.role || name == "role://"+f.standsIn+"/"+f.role) {
 		return true // the stood-in team's name for this seat's own role (standsin.go)
 	}
+	// The cast alias: the spawner tells a seat to answer to "<its role>@<its cluster>",
+	// so a role written with this seat's own cluster names this seat (director#707).
+	if cluster != "" && f.role != "" && name == f.role {
+		return true
+	}
 	return name == f.team || forHas(forNames(f.agentID, f.team, f.role), name)
+}
+
+// ownLineage reports whether a name is this seat's own id or a predecessor's: the
+// same id with another generation and the same replica index. Mail for a seat that
+// has shifted reaches its successor even when the old row is gone.
+func (f *forFilter) ownLineage(name string) bool {
+	if !forGenOnly.MatchString(name) || !forGenOnly.MatchString(f.agentID) {
+		return false
+	}
+	return forGenOnly.ReplaceAllString(name, "$1") == forGenOnly.ReplaceAllString(f.agentID, "$1")
 }
 
 // otherSeat reports whether a token resolves, through fresh presence rows on
@@ -281,13 +305,19 @@ type seatKind int
 const (
 	seatOther   seatKind = iota // every fresh row that answers to the name is another seat
 	seatSelf                    // a row answers that is this seat, its predecessor or a seat it stands in for
-	seatUnknown                 // no fresh row answers, or rows of different teams do
+	seatUnknown                 // rows of different teams answer to the name: a doubt a later read may clear
+	seatNone                    // no fresh row answers to the name at all: the name is unresolved
 )
 
-// seatClass is otherSeat's three-way answer, so a caller can tell a seat proven
-// to be another from one proven to be this seat and from one the rows could not
-// place. Both of the last two deliver; only the last is a doubt that a later
-// roster read may clear (director#731).
+// seatClass is otherSeat's answer in four parts, so a caller can tell a seat proven
+// to be another from one proven to be this seat, from rows of different teams
+// that answer to one name (a doubt a later roster read may clear, director#731),
+// and from a name no fresh row answers to at all (seatNone).
+//
+// A name written with a cluster ("<role>@<cluster>") that no row answers to as an
+// agent id or a team-role name is read as a role: the fresh rows of that cluster
+// whose role it is. They all belong to one team and none is this seat: another
+// seat. One is this seat: this seat. Rows of more than one team: a doubt.
 func (f *forFilter) seatClass(name, cluster string, rows []map[string]any) seatKind {
 	own := forGenOnly.ReplaceAllString(f.agentID, "$1")
 	found, team0 := false, ""
@@ -318,7 +348,36 @@ func (f *forFilter) seatClass(name, cluster string, rows []map[string]any) seatK
 	if found {
 		return seatOther
 	}
-	return seatUnknown
+	if cluster != "" {
+		return f.roleClass(name, cluster, rows)
+	}
+	return seatNone
+}
+
+// roleClass resolves "<role>@<cluster>" through the rows' role column, for a name
+// no row answered to as an id or a team-role (director#707).
+func (f *forFilter) roleClass(role, cluster string, rows []map[string]any) seatKind {
+	found, team0 := false, ""
+	for _, r := range rows {
+		team, _ := r["team"].(string)
+		agent, _ := r["agent_id"].(string)
+		rrole, _ := r["role"].(string)
+		rc, _ := r["cluster"].(string)
+		if team == "" || agent == "" || !f.fresh(r) || rc != cluster || rrole != role {
+			continue
+		}
+		if agent == f.agentID || (team == f.team && f.ownLineage(agent)) {
+			return seatSelf
+		}
+		if found && team != team0 {
+			return seatUnknown
+		}
+		found, team0 = true, team
+	}
+	if found {
+		return seatOther
+	}
+	return seatNone
 }
 
 // fresh reports whether a presence row was written within forRowFresh. A row
@@ -389,14 +448,37 @@ func (f *forFilter) decideWith(ctx context.Context, e *Envelope, roster func(con
 		}
 		note("director-mcp: for-filter first decision read %d roster rows (roster rows are the global presence rows)", len(rows))
 	})
+	unresolved := false
 	for _, t := range toks {
 		name, cluster := forSplit(t)
-		if k := f.seatClass(name, cluster, rows); k != seatOther {
-			return false, "", k == seatUnknown
+		switch f.seatClass(name, cluster, rows) {
+		case seatSelf:
+			return false, "", false
+		case seatUnknown:
+			return false, "", true
+		case seatNone:
+			if f.ownLineage(name) {
+				return false, "", false // a predecessor of this seat whose row is gone: its successor reads the mail
+			}
+			unresolved = true
+		}
+	}
+	if unresolved {
+		// No live seat answers to at least one name on the line, so nobody on the
+		// roster is known to be the one it is for. It goes to the supervisor of
+		// record, a seat whose role is "supervisor", and every other seat drops it
+		// (director#707). It is still a doubt for the supervisor, as before: a later
+		// roster read may place the name.
+		if f.role == supervisorOfRecordRole {
+			return false, "", true
 		}
 	}
 	return true, text, false
 }
+
+// supervisorOfRecordRole is the role of the seat that keeps a line no live seat
+// answers to. It is the role the cast record gives a team's supervisor.
+const supervisorOfRecordRole = "supervisor"
 
 // foreign is the one decision whether the filter drops a message: false with
 // the filter off, otherwise drops(), with every doubt going to delivery. It
