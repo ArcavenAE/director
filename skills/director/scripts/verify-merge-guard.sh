@@ -131,6 +131,9 @@ expect_proceed "CLEAN, open, not draft, checks passing, no child: PROCEED with t
 
 fixture; view OPEN false CLEAN > "$fx/view.json"
 expect_proceed "CLEAN with no checks reported: PROCEED (CLEAN already covers required checks)"
+grep -q "CLEAN, no checks configured, approved" "$fx/out" && ! grep -q "check(s) passing" "$fx/out" \
+  && ok "an empty rollup says 'no checks configured', never '0 check(s) passing'" \
+  || bad "an empty rollup says 'no checks configured', never '0 check(s) passing'" "$(cat "$fx/out")"
 
 # --- UNKNOWN fails closed ---------------------------------------------------------
 fixture; view OPEN false UNKNOWN > "$fx/view.json"
