@@ -31,6 +31,7 @@ func unresolvedRows() []map[string]any {
 		forRow("alpha-supervisor-g1-0", "alpha", "supervisor", "c1", time.Second),
 		forRow("beta-supervisor-g1-0", "beta", "supervisor", "c1", time.Second),
 		forRow("old-seat-g1-0", "old", "reviewer", "c1", 10*time.Minute),
+		forRow("old-archivist-g1-0", "old", "archivist", "c1", 10*time.Minute),
 	}
 }
 
@@ -68,8 +69,13 @@ func TestForFilterUnresolvedLines(t *testing.T) {
 		{"an off-roster seat delivers to the supervisor of record", super(unresolvedRows(), nil), "FOR nobody-here\nplease look", false},
 		{"a descriptive line drops for a non-supervisor", research(unresolvedRows(), nil), "FOR the supervisor of record\nplease look", true},
 		{"a descriptive line delivers to the supervisor of record", super(unresolvedRows(), nil), "FOR the supervisor of record\nplease look", false},
-		{"a name on a stale row is unresolved, so a non-supervisor drops it", research(unresolvedRows(), nil), "FOR old-seat", true},
+		// A named seat whose row is stale may be alive and busy: siblings still deliver (director ruling 01M8ZPVM57).
+		{"a name on a stale row stays a doubt and delivers to a non-supervisor", research(unresolvedRows(), nil), "FOR old-seat", false},
 		{"a name on a stale row delivers to the supervisor of record", super(unresolvedRows(), nil), "FOR old-seat", false},
+		{"a role held only by a stale row stays a doubt and delivers to a non-supervisor", research(unresolvedRows(), nil), "FOR archivist@c1", false},
+		// Prose in the first comma element reads as names; words no seat answers to leave the line unresolved.
+		{"prose after a seat name in the first element drops for a non-supervisor", research(unresolvedRows(), nil), "FOR alpha-supervisor please look at the list", true},
+		{"prose after a seat name in the first element delivers to the supervisor of record", super(unresolvedRows(), nil), "FOR alpha-supervisor please look at the list", false},
 		{"another seat and an off-roster name drop for a non-supervisor", research(unresolvedRows(), nil), "FOR ops-builder and nobody-here", true},
 		// unchanged
 		{"a roster read that fails delivers to a non-supervisor", research(nil, context.DeadlineExceeded), "FOR nobody-here", false},
