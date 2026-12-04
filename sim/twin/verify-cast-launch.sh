@@ -184,9 +184,12 @@ trust_cast() { # $1 = JSON text for HOME/.claude.json, or "none"; then extra KEY
 # trust_refused RC: did the last trust_cast end in a trust refusal, and not in some other failure?
 trust_refused() { [[ "$1" != 0 ]] && grep -q "not trusted" "$root/out/stderr" && grep -q "$root" "$root/out/stderr" && [[ ! -e "$root/out/claude.args" ]]; }
 trust_cast none DIRECTOR_SHIM_BIN="$root/no-such-shim" && trc=0 || trc=$?
-trust_refused "$trc" \
-  && bad "trust: a cast that fails for an unrelated reason (no shim) reads as a trust refusal" "$(cat "$root/out/stderr")" \
-  || ok "trust: a cast that fails for an unrelated reason does not read as a trust refusal"
+# the control only counts when the cast really failed for the unrelated reason it was given
+if [[ "$trc" -ne 0 ]] && grep -q "shim not executable" "$root/out/stderr" && ! trust_refused "$trc"; then
+  ok "trust: a cast that fails for an unrelated reason does not read as a trust refusal"
+else
+  bad "trust: the unrelated-failure control did not see the failure it was given, or it read as a trust refusal" "rc=$trc $(cat "$root/out/stderr")"
+fi
 if trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":false}}}"; then
   bad "trust: a folder recorded as not trusted was launched into" "$(cat "$root/out/stderr")"
 else
