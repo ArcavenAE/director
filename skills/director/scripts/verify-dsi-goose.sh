@@ -6,10 +6,14 @@
 # docs/design/goose-adapter-v1.md, rows G11, G12, P4, P5, section 5): the store
 # is <data>/sessions/sessions.db; a session id looks like YYYYMMDD_N; a row
 # carries a working_dir, a session_type (User or not) and a parent_session_id; a
-# private GOOSE_PATH_ROOT moves the data directory. The timestamp column names
-# (created_at, updated_at) are an assumption: the notes do not name them, so the
-# reader probes the table for them and the fixture carries both text and epoch
-# values. A real goose store may differ, and this check says nothing about one.
+# private GOOSE_PATH_ROOT moves the data directory.
+#
+# ASSUMED, not shown in the notes: the session_type value "User" (the notes say
+# "User session type" in prose and give no stored value), the timestamp column
+# names created_at and updated_at, and the layout <root>/data/sessions/sessions.db
+# under a private root. The reader probes the table for the timestamp columns and
+# the fixture carries both text and epoch values. A real goose store may differ,
+# and this check says nothing about one.
 #
 # Covered:
 #  - goose is a registered adapter: it is in the default run, has a capability
@@ -21,7 +25,8 @@
 #  - a missing store is an empty result, not an error;
 #  - with neither GOOSE_PATH_ROOT (absolute) nor DSI_GOOSE_DB set, no path is guessed: goose lists
 #    nothing and dsi says goose sessions are not located (adapter_notes, the roster, the run's output);
-#  - the store file is not touched (same bytes, no -wal or -shm beside it);
+#  - the store file is not touched, on each path that reads it (same bytes, no -wal, -shm or -journal
+#    beside it), and a dsi that writes it on the DSI_GOOSE_DB path is caught;
 #  - reference/adapters.md names goose in its table and in "Where each adapter reads".
 #
 # The scratch directory lives under TMPDIR and is left in place; this script deletes nothing.
@@ -96,9 +101,23 @@ after="$(shasum -a 256 "$db" | cut -d' ' -f1)"
 left="$(find "$root/goose" \( -name '*-wal' -o -name '*-shm' -o -name '*-journal' \) | wc -l | tr -d ' ')"
 [[ "$left" == 0 ]] && ok "no -wal, -shm or -journal file appeared beside the store" || bad "no -wal, -shm or -journal file appeared beside the store" "$left found"
 
-# an explicit store path, with no private root
-if run "DSI_GOOSE_DB=$db" -- --adapters=goose; then ok "dsi runs with DSI_GOOSE_DB"; else bad "dsi runs with DSI_GOOSE_DB" "$(cat "$root/out")"; fi
-[[ "$(js 'len([s for s in d["sessions"] if s["adapter"] == "goose"])')" == 2 ]] && ok "DSI_GOOSE_DB names the store" || bad "DSI_GOOSE_DB names the store"
+# an explicit store path, with no private root. A function so the control below can run it
+# against a dsi that misbehaves on exactly this path.
+section_db() { # section_db <store file>
+  local d="$1"
+  if run "DSI_GOOSE_DB=$d" -- --adapters=goose; then ok "dsi runs with DSI_GOOSE_DB"; else bad "dsi runs with DSI_GOOSE_DB" "$(cat "$root/out")"; fi
+  [[ "$(js 'len([s for s in d["sessions"] if s["adapter"] == "goose"])')" == 2 ]] && ok "DSI_GOOSE_DB names the store" || bad "DSI_GOOSE_DB names the store"
+}
+section_db "$db"
+
+# control: a dsi that writes to the store only when DSI_GOOSE_DB is set must make that section FAIL.
+# The real dsi never does this, so the check is run against a wrapper that does, on a copy of the store.
+mkdir -p "$root/wrap" "$root/ctl"
+cp "$db" "$root/ctl/sessions.db"
+printf '%s\n' '#!/usr/bin/env bash' 'if [[ -n "${DSI_GOOSE_DB:-}" ]]; then printf x >>"$DSI_GOOSE_DB"; fi' "exec \"$DSI\" \"\$@\"" >"$root/wrap/dsi"
+chmod +x "$root/wrap/dsi"
+ctl_out="$(DSI="$root/wrap/dsi" section_db "$root/ctl/sessions.db" || true)"
+grep -q '^FAIL' <<<"$ctl_out" && ok "control: a dsi that writes the store on the DSI_GOOSE_DB path is caught" || bad "control: a dsi that writes the store on the DSI_GOOSE_DB path is caught"
 
 # no store at all
 if run "GOOSE_PATH_ROOT=$root/none" -- --adapters=goose; then ok "dsi runs with no goose store"; else bad "dsi runs with no goose store" "$(cat "$root/out")"; fi
