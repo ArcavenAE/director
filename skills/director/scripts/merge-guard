@@ -42,7 +42,10 @@
 # flag waives this check alone. A default branch that cannot be read STOPs.
 #
 # An empty check list after a successful read is an answer, not a failed read:
-# the repo reports no checks, and CLEAN already covers any required ones.
+# the repo reports no checks, and CLEAN already covers any required ones; the PROCEED
+# line then says "no checks configured". A list that has checks where none ran (every
+# check-run SKIPPED) is not a pass and STOPs "no check ran". A NEUTRAL check ran and
+# reported, so it counts as ran. The PROCEED line counts only the checks that ran.
 #
 # Operator merge exclusions (R-153) are checked first. The exclusion records are
 # read before gh is asked anything, from rulings.jsonl (MERGE_GUARD_RULINGS,
@@ -227,7 +230,12 @@ not_passing="$(jq -r '.statusCheckRollup[]
       | "\(.name) \(.conclusion // .status)"
     end' <<<"$json")"
 [[ -z "$not_passing" ]] || stop "checks not passing: $(tr '\n' ';' <<<"$not_passing" | sed 's/;$//')"
-nchecks="$(jq '.statusCheckRollup | length' <<<"$json")"
+ntotal="$(jq '.statusCheckRollup | length' <<<"$json")"
+# A SKIPPED check-run passes but did not run; every other passing check did (director ruling 01M8Z5FS69).
+nchecks="$(jq '[.statusCheckRollup[] | select((.__typename == "StatusContext") or ((.conclusion // "") != "SKIPPED"))] | length' <<<"$json")"
+[[ "$ntotal" -eq 0 || "$nchecks" -gt 0 ]] \
+  || stop "no check ran: all $ntotal check-run(s) were SKIPPED, and a skipped check is not a pass"
+if [[ "$ntotal" -eq 0 ]]; then checks_note="no checks configured"; else checks_note="$nchecks check(s) passing"; fi
 
 # Approval at the current head (director#159). A merge proceeds only on a
 # non-author approval of the commit being merged, given after that commit
@@ -294,8 +302,8 @@ jq -e 'type == "array" and all(.[]; type == "object" and (.number | type) == "nu
   || stop "the stacked-child read is not a list of PRs with numbers: $(head -c 160 <<<"$json" | tr '\n' ' ')"
 children="$(jq -r '[.[].number | "#\(.)"] | join(" ")' <<<"$json")" || stop "the stacked-child read could not be turned into PR numbers"
 if [[ -n "$children" ]]; then
-  echo "PROCEED-KEEP-BRANCH $repo#$num @$head_sha: OPEN, not draft, $base_note, CLEAN, $nchecks check(s) passing, approved at head by $fresh after $anchor_note; open PR(s) based on $head_ref: ${children% }. Merge with --match-head-commit $head_sha and WITHOUT --delete-branch, then confirm each child retargeted to the default branch (stacked-pr-merge-order)"
+  echo "PROCEED-KEEP-BRANCH $repo#$num @$head_sha: OPEN, not draft, $base_note, CLEAN, $checks_note, approved at head by $fresh after $anchor_note; open PR(s) based on $head_ref: ${children% }. Merge with --match-head-commit $head_sha and WITHOUT --delete-branch, then confirm each child retargeted to the default branch (stacked-pr-merge-order)"
   exit 0
 fi
 
-echo "PROCEED $repo#$num @$head_sha: OPEN, not draft, $base_note, CLEAN, $nchecks check(s) passing, approved at head by $fresh after $anchor_note, no stacked child, $excl_note"
+echo "PROCEED $repo#$num @$head_sha: OPEN, not draft, $base_note, CLEAN, $checks_note, approved at head by $fresh after $anchor_note, no stacked child, $excl_note"
