@@ -471,6 +471,10 @@ def adapter_goose():
         NOTES["goose"] = GOOSE_NOT_LOCATED
         return []
     if not os.path.exists(db):
+        if os.environ.get("DSI_GOOSE_DB") == db:
+            # The user named this file, so a typo is the likely cause: say so, so the roster does not
+            # read like a goose store with no sessions. A missing store under GOOSE_PATH_ROOT stays silent.
+            NOTES["goose"] = f"{db}: DSI_GOOSE_DB names no file"
         return []
     cols = {r["name"] for r in _sql(db, "pragma table_info(sessions)")}
     if not {"id", "working_dir"} <= cols:
