@@ -565,7 +565,8 @@ while True:
     p = os.path.dirname(p)
 PY
   then
-    echo "cast-launch: $(pwd -P) is not trusted on this host (no accepted trust for it or a parent in the host's claude record); not starting the harness, because the seat would wait at the trust dialog. Trusting a folder is the operator's call." >&2
+    twin_real="$(pwd -P)"
+    echo "cast-launch: $twin_real is not trusted on this host (no accepted trust for it or a parent in the host's claude record); not starting the harness, because the seat would wait at the trust dialog. Trusting a folder is the operator's call. To trust it, run: cd $twin_real && claude, choose \"Yes, I trust this folder\", then exit claude and cast again." >&2
     exit 1
   fi
 fi
