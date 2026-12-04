@@ -891,7 +891,7 @@ case "${1:-}" in
   capture-pane) [[ -f "$FAKE/hang_capture" ]] && sleep 8
                 [[ -f "$FAKE/fail_capture_after_press" && -f "$FAKE/keys" ]] && exit 1
                 if [[ -f "$FAKE/late_dialog" && ! -f "$FAKE/slept" ]]; then touch "$FAKE/slept"; d="$(cat "$FAKE/late_dialog")"; [[ "$d" =~ ^[0-9]+([.][0-9]+)?$ ]] || exit 1; sleep "$d"; fi
-                [[ -f "$FAKE/slow_capture" && -f "$FAKE/keys" ]] && sleep 0.3
+                if [[ -f "$FAKE/slow_capture" && -f "$FAKE/keys" ]]; then d="$(cat "$FAKE/slow_capture")"; sleep "${d:-0.3}"; fi
                 if [[ -f "$FAKE/pressed" ]]; then cat "$FAKE/after"; else cat "$FAKE/before"; fi ;;
   send-keys) echo "$*" >> "$FAKE/keys"; [[ -f "$FAKE/hang_press" ]] && sleep 30
              [[ -f "$FAKE/slow_press" ]] && sleep 1.5
@@ -1038,11 +1038,15 @@ hrun 5
 # the key is sent and the dialog stays, and a capture is slow once the wait ends: the
 # last capture of the wait is cut off by the time the wait has left, reads as empty,
 # and must not read as "the dialog is gone". Same words as the case above.
-hreset; good_dialog > "$fake/before"; : > "$fake/never_gone"; : > "$fake/slow_capture"
-hrun 5
-[[ "$hrc" == 3 && "$(nkeys)" == 1 && "$hout" == *"devch: dialog still shown after the press"* ]] \
+# The capture delay grows with the host's margin scale like the other waits, and the run
+# must last the wait after the press: a helper that quit early on the slow capture would
+# also read as "the dialog is still shown", so the elapsed time is checked too.
+hreset; good_dialog > "$fake/before"; : > "$fake/never_gone"
+awk -v s="$scale" 'BEGIN { print 0.3 * s }' > "$fake/slow_capture"
+t0=$SECONDS; hrun 5; elapsed=$((SECONDS - t0))
+[[ "$hrc" == 3 && "$(nkeys)" == 1 && "$hout" == *"devch: dialog still shown after the press"* && "$elapsed" -ge $((1 + AFTER_EXTRA)) ]] \
   && ok "devch: a slow last capture does not turn a dialog that stays into one that went" \
-  || bad "devch: dialog stays, slow last capture" "rc=$hrc keys=$(nkeys) out=$hout"
+  || bad "devch: dialog stays, slow last capture" "rc=$hrc keys=$(nkeys) elapsed=$elapsed out=$hout"
 
 # the key is sent and every capture after it fails: the screen after the press was never
 # seen, so the helper must say it could not read it and must not claim the dialog is
@@ -1168,7 +1172,7 @@ else
 fi
 LAUNCH="$LAUNCH_SAVED"
 if devch_cast DIRECTOR_CUE=1; then
-  sleep 1
+  sleep "$((1 + AFTER_EXTRA))"
   [[ ! -e "$fake/calls" ]] && grep -q "devch helper not armed" "$root/out/stderr" \
     && ok "devch: with no TMUX_PANE the helper is not armed and the launcher says so" \
     || bad "devch: no pane" "calls=$(cat "$fake/calls" 2>/dev/null) err=$(cat "$root/out/stderr")"
@@ -1181,7 +1185,7 @@ for v in unset 0; do
   else
     devch_cast TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" || { bad "devch: non-cue cast, cue $v" "$(cat "$root/out/stderr")"; continue; }
   fi
-  sleep 1
+  sleep "$((1 + AFTER_EXTRA))"
   [[ ! -e "$fake/calls" ]] && ! grep -qi "devch" "$root/out/stderr" \
     && ok "devch: a non-cue seat (cue $v) starts no helper and its spawn line says nothing of one" \
     || bad "devch: non-cue seat, cue $v" "calls=$(cat "$fake/calls" 2>/dev/null) err=$(cat "$root/out/stderr")"
