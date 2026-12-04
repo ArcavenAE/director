@@ -1119,6 +1119,20 @@ for badv in empty word; do
     || bad "devch: fake capture, $badv late_dialog value" "rc=$src served=${srv:0:60}"
 done
 
+# and the near-deadline case itself cannot pass on a bad late_dialog value: every capture
+# must fail, not only the first, so the helper gives up at its deadline and presses nothing.
+# A stub that refuses once and then serves the dialog with the whole wait left lets the
+# press-clamp mutant pass the case without testing the bound.
+for badv in empty word; do
+  hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+  if [[ "$badv" == empty ]]; then : > "$fake/late_dialog"; else printf 'soon\n' > "$fake/late_dialog"; fi
+  : > "$fake/slow_press"
+  hrun 3
+  [[ "$hrc" != 0 && "$(nkeys)" == 0 ]] \
+    && ok "devch: a $badv late_dialog value fails the near-deadline case instead of passing it" \
+    || bad "devch: near-deadline case, $badv late_dialog value" "rc=$hrc keys=$(nkeys) out=${hout:0:120}"
+done
+
 # a failed send-keys is reported, not hidden
 hreset; good_dialog > "$fake/before"
 cp "$root/bin/tmux" "$root/bin/tmux-ok"
