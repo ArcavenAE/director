@@ -62,8 +62,12 @@ type Server struct {
 	connecting func() (attempt int, lastErr string)
 	out        *bufio.Writer
 	outMu      sync.Mutex
-	tools      []toolDef
-	log        func(string, ...any)
+	// cueOut queues cue notices for their own writer (notifyCue).
+	cueOut      chan map[string]any
+	cueOutOnce  sync.Once
+	cueDropNote atomic.Int64
+	tools       []toolDef
+	log         func(string, ...any)
 	// cue is the P1 channel cue, nil unless the seat opted in (cue.go).
 	cue *cue
 	// running counts tools/call requests in flight; calls maps each one's
@@ -524,9 +528,35 @@ func (s *Server) cueBefore(name string, args json.RawMessage) func(any) {
 	return func(any) {}
 }
 
-// notifyCue writes one notifications/claude/channel line under outMu.
+// cueOutQueue is how many cue notices wait for the writer. A cue is a few lines
+// a minute at most, so a full queue means the writer is stuck on a client that
+// stopped reading.
+const cueOutQueue = 16
+
+// notifyCue hands one notifications/claude/channel line to the cue writer and
+// returns at once. The cue tick calls it, and a write under outMu to a client
+// that stopped reading the pipe blocks for as long as the client does: the tick
+// then never finishes, which stopped sampling and cues on a seat for 72 minutes
+// (I-1074). With the queue full the notice is dropped and the drop is logged
+// once a minute; the cue's own re-cue schedule covers a notice that was lost.
 func (s *Server) notifyCue(params map[string]any) {
-	s.write(map[string]any{"jsonrpc": "2.0", "method": "notifications/claude/channel", "params": params})
+	s.cueOutOnce.Do(func() {
+		s.cueOut = make(chan map[string]any, cueOutQueue)
+		go func() {
+			for p := range s.cueOut {
+				s.write(map[string]any{"jsonrpc": "2.0", "method": "notifications/claude/channel", "params": p})
+			}
+		}()
+	})
+	select {
+	case s.cueOut <- params:
+	default:
+		now := time.Now().Unix()
+		last := s.cueDropNote.Load()
+		if now-last >= 60 && s.cueDropNote.CompareAndSwap(last, now) && s.log != nil {
+			s.log("cue notice dropped: the writer has been blocked on the client's pipe with %d notices queued", cueOutQueue)
+		}
+	}
 }
 
 func (s *Server) reply(id json.RawMessage, result any) error {
