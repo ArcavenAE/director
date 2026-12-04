@@ -155,6 +155,34 @@ note="$(js 'd.get("adapter_notes", {}).get("goose", "")')"
 if run "GOOSE_PATH_ROOT=$root/none" -- --adapters=goose; then ok "dsi runs with a private root that holds no store"; else bad "dsi runs with a private root that holds no store" "$(cat "$root/out")"; fi
 [[ "$(js 'd.get("adapter_notes", {}).get("goose", "")')" == "" ]] && ok "a private root that holds no store stays silent" || bad "a private root that holds no store stays silent"
 
+# section_schema: a store whose sessions table lacks working_dir, and a file that is not sqlite, each leave a note that
+# names the file. A function so the control below can run it against a dsi that never writes the note.
+section_schema() {
+  local sd
+  sd="$(mktemp -d "$root/schema.XXXXXX")"
+  python3 -I - "$sd/nowd.db" <<'PYS'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("create table sessions (id text primary key, name text, created_at text, updated_at text)")
+con.execute("insert into sessions values ('20261204_9', 'no working dir', '2026-12-04 00:00:00', '2026-12-04 00:00:00')")
+con.commit()
+con.close()
+PYS
+  printf 'this is not a sqlite file\n' >"$sd/junk.db"
+  local f n
+  for f in "$sd/nowd.db" "$sd/junk.db"; do
+    if run "DSI_GOOSE_DB=$f" -- --adapters=goose; then :; else bad "dsi runs with a store it cannot read ($(basename "$f"))" "$(cat "$root/out")"; fi
+    n="$(js 'd.get("adapter_notes", {}).get("goose", "")')"
+    if [[ "$f" == */nowd.db ]]; then
+      [[ "$n" == *"$f"* && "$n" == *"id and working_dir"* ]] && ok "a store whose sessions table lacks working_dir leaves a note naming the file" || bad "a store whose sessions table lacks working_dir leaves a note naming the file"
+    else
+      [[ "$n" == *"$f"* && "$n" == *"id and working_dir"* ]] && ok "a file that is not sqlite leaves a note naming the file" || bad "a file that is not sqlite leaves a note naming the file"
+    fi
+    [[ "$(js 'len(d["sessions"])')" == 0 && "$(js 'd["adapter_errors"]')" == "{}" ]] && ok "an unreadable store lists nothing and reports no error ($(basename "$f"))" || bad "an unreadable store lists nothing and reports no error ($(basename "$f"))"
+  done
+}
+section_schema
+
 # control: a dsi that never writes the schema-mismatch note must make the schema section FAIL on its own line. The
 # note is what a real goose store that differs from the design notes would meet first, so the verifier has to reach it.
 python3 -I -c 'import re,sys
