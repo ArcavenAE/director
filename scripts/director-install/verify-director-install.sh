@@ -158,13 +158,13 @@ else
     [[ "$(grep -c '^FAIL' "$klog")" -ge 1 && "$(grep -c '^PASS' "$klog")" -ge 5 && "$(wc -l < "$klog")" -gt 10 ]] \
       && ok "the kept verifier log is the whole output: its FAIL lines and its PASS lines" \
       || bad "kept log is whole" "$(wc -l < "$klog") lines, $(grep -c '^FAIL' "$klog") FAIL, $(grep -c '^PASS' "$klog") PASS"
-    [[ "$(grep -cE '^[0-9]+ passed, [0-9]+ failed' "$klog")" == 1 ]] \
-      && ok "the kept verifier log carries the summary line" \
-      || bad "kept log summary line"
+    grep -qxF "$(tail -1 "$klog")" "$out/stderr" \
+      && ok "the kept verifier log ends with the last line the message prints" \
+      || bad "kept log tail" "last line: $(tail -1 "$klog")"
   else
     bad "the kept verifier log is under the install home" "no log"
     bad "the kept verifier log is the whole output" "no log"
-    bad "the kept verifier log carries the summary line" "no log"
+    bad "the kept verifier log ends with the last line the message prints" "no log"
   fi
 fi
 
