@@ -19,6 +19,8 @@
 #  - a session older than the window is not;
 #  - a table with a column the reader does not know still reads;
 #  - a missing store is an empty result, not an error;
+#  - with neither GOOSE_PATH_ROOT (absolute) nor DSI_GOOSE_DB set, no path is guessed: goose lists
+#    nothing and dsi says goose sessions are not located (adapter_notes, the roster, the run's output);
 #  - the store file is not touched (same bytes, no -wal or -shm beside it);
 #  - reference/adapters.md names goose in its table and in "Where each adapter reads".
 #
@@ -102,9 +104,24 @@ if run "DSI_GOOSE_DB=$db" -- --adapters=goose; then ok "dsi runs with DSI_GOOSE_
 if run "GOOSE_PATH_ROOT=$root/none" -- --adapters=goose; then ok "dsi runs with no goose store"; else bad "dsi runs with no goose store" "$(cat "$root/out")"; fi
 [[ "$(js 'len(d["sessions"])')" == 0 && "$(js 'd["adapter_errors"]')" == "{}" ]] && ok "a missing store is an empty result, not an error" || bad "a missing store is an empty result, not an error"
 
+# neither GOOSE_PATH_ROOT nor DSI_GOOSE_DB: no default path is guessed, and dsi says so
+if run -- --adapters=goose; then ok "dsi runs with neither GOOSE_PATH_ROOT nor DSI_GOOSE_DB"; else bad "dsi runs with neither GOOSE_PATH_ROOT nor DSI_GOOSE_DB" "$(cat "$root/out")"; fi
+[[ "$(js 'len(d["sessions"])')" == 0 && "$(js 'd["adapter_errors"]')" == "{}" ]] && ok "with neither set, goose lists nothing and reports no error" || bad "with neither set, goose lists nothing and reports no error"
+note="$(js 'd.get("adapter_notes", {}).get("goose", "")')"
+[[ "$note" == *"not located"* && "$note" == *GOOSE_PATH_ROOT* && "$note" == *DSI_GOOSE_DB* ]] && ok "with neither set, adapter_notes.goose says sessions are not located and names both variables" || bad "with neither set, adapter_notes.goose says sessions are not located and names both variables" "got: $note"
+grep -q 'goose sessions are not located' "$state/roster.md" && ok "with neither set, the roster says goose sessions are not located" || bad "with neither set, the roster says goose sessions are not located"
+grep -q 'goose sessions are not located' "$root/out" && ok "with neither set, the run's output says goose sessions are not located" || bad "with neither set, the run's output says goose sessions are not located"
+# a relative private root is ignored by goose (G9), so it counts as not set
+if run "GOOSE_PATH_ROOT=relative/root" -- --adapters=goose; then ok "dsi runs with a relative GOOSE_PATH_ROOT"; else bad "dsi runs with a relative GOOSE_PATH_ROOT" "$(cat "$root/out")"; fi
+[[ "$(js 'd.get("adapter_notes", {}).get("goose", "")')" == *"not located"* ]] && ok "a relative GOOSE_PATH_ROOT counts as not set" || bad "a relative GOOSE_PATH_ROOT counts as not set"
+# a located store raises no note
+if run "GOOSE_PATH_ROOT=$root/goose" -- --adapters=goose; then ok "dsi runs again with the private root"; else bad "dsi runs again with the private root" "$(cat "$root/out")"; fi
+[[ "$(js 'd.get("adapter_notes", {}).get("goose", "")')" == "" ]] && ok "a located store raises no not-located note" || bad "a located store raises no not-located note"
+
 # the reference
 grep -qE '^\| goose \|' "$ADAPTERS_MD" && ok "adapters.md has a goose row in the table" || bad "adapters.md has a goose row in the table"
 grep -qE '^- \*\*goose\*\*' "$ADAPTERS_MD" && ok "adapters.md says where goose is read" || bad "adapters.md says where goose is read"
+grep -q 'not located' "$ADAPTERS_MD" && ok "adapters.md says what dsi reports with no store set" || bad "adapters.md says what dsi reports with no store set"
 
 echo "$pass passed, $fail failed (scratch: $root)"
 [[ "$fail" -eq 0 ]]
