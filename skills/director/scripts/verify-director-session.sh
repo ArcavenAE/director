@@ -478,6 +478,33 @@ run "$work/plain" "${unset_seat[@]}" "${seat_a[@]}" -- --marvel-role --harness c
 # The mode needs no role library: the launcher names none.
 if grep -n -E 'OVERLAY_ROOT|slice\.sh' "$SESSION" >/dev/null; then miss "the launcher reaches for the fleet's role-library launcher"; fi
 
+# ---- --harness: each harness dsi inventories is started, or refused with a stated reason ----
+# The names are read from dsi's own ADAPTERS table, so a harness added there must be handled here or this fails.
+# claude and codex start. Any other adapter is refused with its name, "not started by this script" and
+# "no launcher", before it starts, even with a stub of it on PATH, so a missing binary is not the reason.
+# A name dsi does not inventory is refused as such.
+dsi_names="$(python3 -I -c 'import re,sys
+t=open(sys.argv[1]).read()
+m=re.search(r"^ADAPTERS = \{(.*?)\}", t, re.S | re.M)
+print(" ".join(re.findall(r"\"(\w+)\":\s*adapter_", m.group(1))) if m else "")' "$here/dsi")"
+[[ " $dsi_names " == *" claude "* && " $dsi_names " == *" codex "* ]] || miss "dsi's ADAPTERS table was not read: got '$dsi_names'"
+for h in $dsi_names; do
+  case "$h" in
+    claude|codex)
+      run "$work/plain" "${unset_seat[@]}" "${seat_a[@]}" -- --marvel-role --harness "$h"
+      [[ $rc -eq 0 && -n "$ran" ]] || miss "--harness $h should start: rc=$rc out=$out"
+      ;;
+    *)
+      mkstub "$h"; chmod +x "$work/bin/$h"
+      run "$work/plain" "${unset_seat[@]}" "${seat_a[@]}" -- --marvel-role --harness "$h"
+      [[ $rc -ne 0 && -z "$ran" && "$out" == *"--harness $h"* && "$out" == *"not started by this script"* && "$out" == *"no launcher"* ]] \
+        || miss "--harness $h (inventoried by dsi) should be refused with its reason: rc=$rc ran=$ran out=$out"
+      ;;
+  esac
+done
+run "$work/plain" "${unset_seat[@]}" "${seat_a[@]}" -- --marvel-role --harness nope
+[[ $rc -ne 0 && -z "$ran" && "$out" == *"'nope'"* && "$out" == *"dsi does not inventory"* ]] || miss "--harness nope should say dsi does not inventory it: rc=$rc out=$out"
+
 # ---- missing claude ----
 rc=0
 out="$(cd "$work/plain" && env -i HOME="$work" PATH="/usr/bin:/bin" "$SESSION" 2>&1 </dev/null)" || rc=$?
