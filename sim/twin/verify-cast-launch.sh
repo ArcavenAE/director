@@ -33,6 +33,18 @@ bad() { echo "FAIL $1${2:+ -- $2}"; echo F >> "$tally"; }
 
 # the stubs and cast() live in cast-stubs.sh, shared with parity-table.sh
 source "$here/cast-stubs.sh"
+# A cue seat now needs an armable devch helper to keep the cue on (I-1059): a pane, TMUX and
+# tmux. The cue-on cases below give cast() a pane by default; a case that wants no pane
+# passes TMUX_PANE= (empty) itself.
+eval "__cast_stub() $(declare -f cast | tail -n +2)"
+cast() {
+  local r="$1"; shift
+  local d=()
+  # arming needs tmux on the cast's PATH; the real fake tmux is written in the devch block below
+  [[ -x "$root/bin/tmux" ]] || { printf '#!/bin/sh\nexit 0\n' > "$root/bin/tmux"; chmod +x "$root/bin/tmux"; }
+  [[ " $* " == *" TMUX_PANE="* ]] || d=(TMUX_PANE=%7 "TMUX=$root/fake.sock,1,0")
+  __cast_stub "$r" ${d[@]+"${d[@]}"} "$@"
+}
 tally="$root/tally"; : > "$tally"
 
 # VERIFY_ONLY=devch runs only the development-channels cases (block D-1), so a slow-start
@@ -153,6 +165,77 @@ else
   grep -q "DIRECTOR_CLUSTER" "$root/out/stderr" \
     && ok "supervisor: a cluster outside [A-Za-z0-9_-] is refused before it becomes a subject" \
     || bad "cluster class refusal" "$(cat "$root/out/stderr")"
+fi
+
+# --- 10b. a folder the host has not trusted is refused, never launched into (I-1059) -----
+# claude stops a new seat at "Is this a project you created or one you trust?" and waits for a
+# person. The launcher neither answers that dialog nor pre-accepts trust (trusting a folder is
+# the operator's call); where the host's own record says the folder is not trusted it refuses
+# with a plain error. No record at all is unknown, not untrusted, and launches as before.
+trust_cast() { # $1 = JSON text for HOME/.claude.json, or "none"; then extra KEY=VALUE pairs
+  local h="$root/trusthome" j="$1"; shift; mkdir -p "$h"; rm -f "$h/.claude.json" "$root/out/claude.args"
+  [[ "$j" == none ]] || printf '%s\n' "$j" > "$h/.claude.json"
+  env -i PATH="$root/bin:/usr/bin:/bin" HOME="$h" TMPDIR="$root" \
+    MARVEL_ROLE=builder MARVEL_SESSION=verify-trust-0 \
+    WARDROBE_ROOT="$root/wardrobe/contents" DIRECTOR_SHIM_BIN="$root/bin/director-mcp" TWIN_CWD="$root" \
+    DIRECTOR_TEAM=fleet DIRECTOR_WORKSPACE=verifyws "$@" \
+    "$LAUNCH" >"$root/out/stdout" 2>"$root/out/stderr"
+}
+# trust_refused RC: did the last trust_cast end in a trust refusal, and not in some other failure?
+trust_refused() { [[ "$1" != 0 ]] && grep -q "not trusted" "$root/out/stderr" && grep -q "$root" "$root/out/stderr" && [[ ! -e "$root/out/claude.args" ]]; }
+trust_cast none DIRECTOR_SHIM_BIN="$root/no-such-shim" && trc=0 || trc=$?
+# the control only counts when the cast really failed for the unrelated reason it was given
+if [[ "$trc" -ne 0 ]] && grep -q "shim not executable" "$root/out/stderr" && ! trust_refused "$trc"; then
+  ok "trust: a cast that fails for an unrelated reason does not read as a trust refusal"
+else
+  bad "trust: the unrelated-failure control did not see the failure it was given, or it read as a trust refusal" "rc=$trc $(cat "$root/out/stderr")"
+fi
+if trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":false}}}"; then
+  bad "trust: a folder recorded as not trusted was launched into" "$(cat "$root/out/stderr")"
+else
+  grep -q "not trusted" "$root/out/stderr" && grep -q "$root" "$root/out/stderr" && [[ ! -e "$root/out/claude.args" ]] \
+    && ok "trust: a folder recorded as not trusted is refused with a plain error and no harness starts" \
+    || bad "trust: refusal message or a harness started" "$(cat "$root/out/stderr")"
+fi
+# the error names the folder and the one step that trusts it, so a re-cast is one act
+trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":false}}}" || true
+grep -qF "cd $(printf %q "$root") && claude" "$root/out/stderr" && grep -q "Yes, I trust this folder" "$root/out/stderr" && grep -q "claude" "$root/out/stderr" \
+  && ok "trust: the refusal names the folder and the step that trusts it" \
+  || bad "trust: the refusal does not name the folder and the trusting step" "$(cat "$root/out/stderr")"
+if trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":true}}}"; then
+  ok "trust: a folder recorded as trusted launches"
+else
+  bad "trust: a trusted folder was refused" "$(cat "$root/out/stderr")"
+fi
+if trust_cast none; then
+  ok "trust: with no host record the launcher does not guess and launches"
+else
+  bad "trust: no record was refused" "$(cat "$root/out/stderr")"
+fi
+# the host's record lives in CLAUDE_CONFIG_DIR when that is set, as claude reads it
+cfg="$root/trustcfg"; mkdir -p "$cfg"
+printf '%s\n' "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":false}}}" > "$cfg/.claude.json"
+trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":true}}}" CLAUDE_CONFIG_DIR="$cfg" && trc=0 || trc=$?
+if trust_refused "$trc"; then
+  ok "trust: the record in CLAUDE_CONFIG_DIR wins over HOME's"
+else
+  bad "trust: CLAUDE_CONFIG_DIR's record says not trusted but HOME's says trusted, and the launch went on" "$(cat "$root/out/stderr")"
+fi
+printf '%s\n' "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":true}}}" > "$cfg/.claude.json"
+if trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":false}}}" CLAUDE_CONFIG_DIR="$cfg"; then
+  ok "trust: a trusting record in CLAUDE_CONFIG_DIR launches even where HOME's does not"
+else
+  bad "trust: CLAUDE_CONFIG_DIR's trusting record was ignored" "$(cat "$root/out/stderr")"
+fi
+# no readable record: the launch goes on and the spawn line says the check did not happen
+trust_cast none || true
+grep -q "trust not checked: no host record" "$root/out/stderr" \
+  && ok "trust: with no host record the spawn line says trust was not checked" \
+  || bad "trust: the spawn line is silent when no record exists" "$(cat "$root/out/stderr")"
+if trust_cast "{\"projects\":{\"$(dirname "$root")\":{\"hasTrustDialogAccepted\":true}}}"; then
+  ok "trust: a folder under a trusted parent launches"
+else
+  bad "trust: a folder under a trusted parent was refused" "$(cat "$root/out/stderr")"
 fi
 
 # --- 11. the shim default resolves under ~/.director, no env var needed ------
@@ -891,7 +974,7 @@ case "${1:-}" in
   capture-pane) [[ -f "$FAKE/hang_capture" ]] && sleep 8
                 [[ -f "$FAKE/fail_capture_after_press" && -f "$FAKE/keys" ]] && exit 1
                 if [[ -f "$FAKE/late_dialog" && ! -f "$FAKE/slept" ]]; then touch "$FAKE/slept"; d="$(cat "$FAKE/late_dialog")"; [[ "$d" =~ ^[0-9]+([.][0-9]+)?$ ]] || exit 1; sleep "$d"; fi
-                [[ -f "$FAKE/slow_capture" && -f "$FAKE/keys" ]] && sleep 0.3
+                if [[ -f "$FAKE/slow_capture" && -f "$FAKE/keys" ]]; then d="$(cat "$FAKE/slow_capture")"; sleep "${d:-0.3}"; fi
                 if [[ -f "$FAKE/pressed" ]]; then cat "$FAKE/after"; else cat "$FAKE/before"; fi ;;
   send-keys) echo "$*" >> "$FAKE/keys"; [[ -f "$FAKE/hang_press" ]] && sleep 30
              [[ -f "$FAKE/slow_press" ]] && sleep 1.5
@@ -1038,11 +1121,15 @@ hrun 5
 # the key is sent and the dialog stays, and a capture is slow once the wait ends: the
 # last capture of the wait is cut off by the time the wait has left, reads as empty,
 # and must not read as "the dialog is gone". Same words as the case above.
-hreset; good_dialog > "$fake/before"; : > "$fake/never_gone"; : > "$fake/slow_capture"
-hrun 5
-[[ "$hrc" == 3 && "$(nkeys)" == 1 && "$hout" == *"devch: dialog still shown after the press"* ]] \
+# The capture delay grows with the host's margin scale like the other waits, and the run
+# must last the wait after the press: a helper that quit early on the slow capture would
+# also read as "the dialog is still shown", so the elapsed time is checked too.
+hreset; good_dialog > "$fake/before"; : > "$fake/never_gone"
+awk -v s="$scale" 'BEGIN { print 0.3 * s }' > "$fake/slow_capture"
+t0=$SECONDS; hrun 5; elapsed=$((SECONDS - t0))
+[[ "$hrc" == 3 && "$(nkeys)" == 1 && "$hout" == *"devch: dialog still shown after the press"* && "$elapsed" -ge $((1 + AFTER_EXTRA)) ]] \
   && ok "devch: a slow last capture does not turn a dialog that stays into one that went" \
-  || bad "devch: dialog stays, slow last capture" "rc=$hrc keys=$(nkeys) out=$hout"
+  || bad "devch: dialog stays, slow last capture" "rc=$hrc keys=$(nkeys) elapsed=$elapsed out=$hout"
 
 # the key is sent and every capture after it fails: the screen after the press was never
 # seen, so the helper must say it could not read it and must not claim the dialog is
@@ -1167,11 +1254,28 @@ else
   bad "devch: symlinked launcher cast" "$(cat "$root/out/stderr")"
 fi
 LAUNCH="$LAUNCH_SAVED"
-if devch_cast DIRECTOR_CUE=1; then
-  sleep 1
+# A cue seat that cannot arm the helper must not start at a dialog nobody will answer
+# (I-1059). The launcher drops the dev-channels flag, turns the cue off in the shim env, says
+# so on the spawn line, and writes one countable line to the spawn log so a sweep sees a
+# degraded seat without reading panes.
+devch_spawn_log="$root/out/devch-degraded-spawn.log"; rm -f "$devch_spawn_log"
+if devch_cast DIRECTOR_CUE=1 TMUX_PANE= WARDROBE_SPAWN_LOG="$devch_spawn_log"; then
+  sleep "$((1 + AFTER_EXTRA))"
   [[ ! -e "$fake/calls" ]] && grep -q "devch helper not armed" "$root/out/stderr" \
     && ok "devch: with no TMUX_PANE the helper is not armed and the launcher says so" \
     || bad "devch: no pane" "calls=$(cat "$fake/calls" 2>/dev/null) err=$(cat "$root/out/stderr")"
+  ! grep -q -- "--dangerously-load-development-channels" "$root/out/claude.args" \
+    && ok "devch: with no helper armed the dev-channels flag is not passed" \
+    || bad "devch: no pane, the dev-channels flag is still passed" "$(cat "$root/out/claude.args")"
+  [[ "$(grep -o '"DIRECTOR_CUE":"[^"]*"' "$root/out/claude.args" | head -1 | cut -d'"' -f4)" == 0 ]] \
+    && ok "devch: with no helper armed the shim env carries DIRECTOR_CUE=0" \
+    || bad "devch: no pane, the shim env still turns the cue on" "$(grep -o '"DIRECTOR_CUE":"[^"]*"' "$root/out/claude.args" | head -1)"
+  grep -q "cue OFF" "$root/out/stderr" \
+    && ok "devch: the spawn line says the seat started with the cue off" \
+    || bad "devch: the spawn line does not say the cue is off" "$(cat "$root/out/stderr")"
+  [[ "$(grep -c 'degraded=cue-off reason=devch-helper-not-armed' "$devch_spawn_log" 2>/dev/null)" == 1 ]] \
+    && ok "devch: one countable degraded line reaches the spawn log" \
+    || bad "devch: no countable degraded line in the spawn log" "$(cat "$devch_spawn_log" 2>/dev/null)"
 else
   bad "devch: cue seat cast outside a pane" "$(cat "$root/out/stderr")"
 fi
@@ -1181,7 +1285,7 @@ for v in unset 0; do
   else
     devch_cast TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" || { bad "devch: non-cue cast, cue $v" "$(cat "$root/out/stderr")"; continue; }
   fi
-  sleep 1
+  sleep "$((1 + AFTER_EXTRA))"
   [[ ! -e "$fake/calls" ]] && ! grep -qi "devch" "$root/out/stderr" \
     && ok "devch: a non-cue seat (cue $v) starts no helper and its spawn line says nothing of one" \
     || bad "devch: non-cue seat, cue $v" "calls=$(cat "$fake/calls" 2>/dev/null) err=$(cat "$root/out/stderr")"
