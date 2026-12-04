@@ -673,7 +673,9 @@ fi
 if [[ -n "$CR_DIR" ]]; then
   echo "cast-launch: $MARVEL_SESSION -> role/$WROLE CLEAN ROOM, no director shim, CLAUDE_CONFIG_DIR $CR_DIR, cwd $TWIN_CWD$bedrock_note" >&2
 else
-echo "cast-launch: $MARVEL_SESSION -> role/$WROLE identity=${IDENTITY:-none} as agent://$DIRECTOR_TEAM/$DIRECTOR_AGENT_ID${GLOBAL_ADDR:+ and $GLOBAL_ADDR} on $NATS_URL, cwd $TWIN_CWD$cue_note$devch_note$bedrock_note" >&2
+# The banner reaches the pane, and so any stored pane tail: name the broker as host:port, never the URL.
+banner_hp="${NATS_URL#*://}"; banner_hp="${banner_hp##*@}"; banner_hp="${banner_hp%%/*}"
+echo "cast-launch: $MARVEL_SESSION -> role/$WROLE identity=${IDENTITY:-none} as agent://$DIRECTOR_TEAM/$DIRECTOR_AGENT_ID${GLOBAL_ADDR:+ and $GLOBAL_ADDR} on $banner_hp, cwd $TWIN_CWD$cue_note$devch_note$bedrock_note" >&2
 fi
 # The role mark (aae-orc-20062): this pid survives the exec, so it is the
 # shim's parent pid; the shim holds a director identity only with it.
