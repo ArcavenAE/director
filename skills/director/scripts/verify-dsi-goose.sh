@@ -22,7 +22,8 @@
 #  - a session with a parent and a session whose type is not User are not;
 #  - a session older than the window is not;
 #  - a table with a column the reader does not know still reads;
-#  - a missing store is an empty result, not an error;
+#  - a missing store is an empty result, not an error, and a DSI_GOOSE_DB that names no file leaves a note
+#    naming the path (a missing store under GOOSE_PATH_ROOT stays silent);
 #  - with neither GOOSE_PATH_ROOT (absolute) nor DSI_GOOSE_DB set, no path is guessed: goose lists
 #    nothing and dsi says goose sessions are not located (adapter_notes, the roster, the run's output);
 #  - the store file is not touched, on each path that reads it (same bytes, no -wal, -shm or -journal
@@ -141,6 +142,16 @@ caught "$root/wrap/dsi-exit1" && bad "control: a dsi that exits 1 and writes not
 # no store at all
 if run "GOOSE_PATH_ROOT=$root/none" -- --adapters=goose; then ok "dsi runs with no goose store"; else bad "dsi runs with no goose store" "$(cat "$root/out")"; fi
 [[ "$(js 'len(d["sessions"])')" == 0 && "$(js 'd["adapter_errors"]')" == "{}" ]] && ok "a missing store is an empty result, not an error" || bad "a missing store is an empty result, not an error"
+
+# DSI_GOOSE_DB naming a file that does not exist is most likely a typo: dsi says so in a note, so the roster does
+# not read like a goose store with no sessions. A missing store under a private root stays silent, as above.
+typo="$root/goose/typo.db"
+if run "DSI_GOOSE_DB=$typo" -- --adapters=goose; then ok "dsi runs with a DSI_GOOSE_DB that names no file"; else bad "dsi runs with a DSI_GOOSE_DB that names no file" "$(cat "$root/out")"; fi
+[[ "$(js 'len(d["sessions"])')" == 0 && "$(js 'd["adapter_errors"]')" == "{}" ]] && ok "a DSI_GOOSE_DB that names no file lists nothing and reports no error" || bad "a DSI_GOOSE_DB that names no file lists nothing and reports no error"
+note="$(js 'd.get("adapter_notes", {}).get("goose", "")')"
+[[ "$note" == *"$typo"* && "$note" == *"names no file"* ]] && ok "a DSI_GOOSE_DB that names no file leaves a note naming the path" || bad "a DSI_GOOSE_DB that names no file leaves a note naming the path" "got: $note"
+if run "GOOSE_PATH_ROOT=$root/none" -- --adapters=goose; then ok "dsi runs with a private root that holds no store"; else bad "dsi runs with a private root that holds no store" "$(cat "$root/out")"; fi
+[[ "$(js 'd.get("adapter_notes", {}).get("goose", "")')" == "" ]] && ok "a private root that holds no store stays silent" || bad "a private root that holds no store stays silent"
 
 # neither GOOSE_PATH_ROOT nor DSI_GOOSE_DB: no default path is guessed, and dsi says so
 if run -- --adapters=goose; then ok "dsi runs with neither GOOSE_PATH_ROOT nor DSI_GOOSE_DB"; else bad "dsi runs with neither GOOSE_PATH_ROOT nor DSI_GOOSE_DB" "$(cat "$root/out")"; fi
