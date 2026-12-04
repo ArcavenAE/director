@@ -73,6 +73,12 @@ func TestForFilterUnresolvedLines(t *testing.T) {
 		{"a name on a stale row stays a doubt and delivers to a non-supervisor", research(unresolvedRows(), nil), "FOR old-seat", false},
 		{"a name on a stale row delivers to the supervisor of record", super(unresolvedRows(), nil), "FOR old-seat", false},
 		{"a role held only by a stale row stays a doubt and delivers to a non-supervisor", research(unresolvedRows(), nil), "FOR archivist@c1", false},
+		// A seat moved to a mirror team: its old <team>-<role> name matches no team of any row, but a live seat on the
+		// cluster holds that role. Losing mail silently is worse than an extra wake, so it is a doubt (director 01M8ZQ12S5).
+		{"a team-role name whose team no row has, with a live seat holding the role, delivers as a doubt", research(unresolvedRows(), nil), "FOR mirrorteam-builder", false},
+		{"the same with a cluster suffix delivers as a doubt", research(unresolvedRows(), nil), "FOR mirrorteam-builder@c1", false},
+		{"a team-role name whose role no live seat holds is still unresolved", research(unresolvedRows(), nil), "FOR mirrorteam-courier", true},
+		{"a team-role name whose team has rows is not a mirror team, so it is unresolved", research(unresolvedRows(), nil), "FOR alpha-builder", true},
 		// Prose in the first comma element reads as names; words no seat answers to leave the line unresolved.
 		{"prose after a seat name in the first element drops for a non-supervisor", research(unresolvedRows(), nil), "FOR alpha-supervisor please look at the list", true},
 		{"prose after a seat name in the first element delivers to the supervisor of record", super(unresolvedRows(), nil), "FOR alpha-supervisor please look at the list", false},
@@ -120,6 +126,12 @@ func TestCueQuietForUnresolvedLineOnASharedAddress(t *testing.T) {
 
 // The spawner writes "FOR <role>@<cluster>" into a seat's cast record as a name the seat
 // answers to, so a seat is cued for its own role at its own cluster.
+func TestCueStillReachesASeatForAMirrorTeamName(t *testing.T) {
+	if n := cueQuietForLine(t, "opsr-g4-0", "research-supervisor", "FOR mirrorteam-builder"); n != 1 {
+		t.Errorf("a research supervisor got %d cue(s) for a team-role name of a mirror team, want 1", n)
+	}
+}
+
 func TestCueStillReachesASeatForItsOwnRoleAlias(t *testing.T) {
 	if n := cueQuietForLine(t, "opsr-g4-0", "research-supervisor", "FOR research-supervisor@c1"); n != 1 {
 		t.Errorf("a research supervisor got %d cue(s) for its own role alias, want 1", n)
