@@ -24,6 +24,8 @@ package main
 // A "<role>@<cluster>" name resolves to the live seats that hold the role on that
 // cluster, and a seat answers to its own role at its own cluster, the alias the cast
 // record gives it.
+// A <team>-<role> name whose team no row has, while a live seat holds the role, is a
+// seat moved to another team and stays a doubt (director ruling 01M8ZQ12S5).
 // A name that only a stale row answers to stays a doubt and delivers: that seat may be
 // alive and busy (director ruling 01M8ZPVM57).
 //
@@ -356,10 +358,43 @@ func (f *forFilter) seatClass(name, cluster string, rows []map[string]any) seatK
 	if stale {
 		return seatUnknown
 	}
+	if f.mirrorTeamName(name, cluster, rows) {
+		return seatUnknown
+	}
 	if cluster != "" {
 		return f.roleClass(name, cluster, rows)
 	}
 	return seatNone
+}
+
+// mirrorTeamName reports whether a name reads as <team>-<role> where no row has that
+// team and a fresh row on the cluster (any cluster when none is named) holds that
+// role: a seat moved to another team, written with its old team name. Dropping that
+// mail would lose it silently, so the caller treats it as a doubt (director#707,
+// director ruling 01M8ZQ12S5).
+func (f *forFilter) mirrorTeamName(name, cluster string, rows []map[string]any) bool {
+	for _, r := range rows {
+		role, _ := r["role"].(string)
+		rc, _ := r["cluster"].(string)
+		if role == "" || !f.fresh(r) || (cluster != "" && rc != cluster) || !strings.HasSuffix(name, "-"+role) {
+			continue
+		}
+		team := strings.TrimSuffix(name, "-"+role)
+		if team == "" {
+			continue
+		}
+		known := false
+		for _, o := range rows {
+			if ot, _ := o["team"].(string); ot == team {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return true
+		}
+	}
+	return false
 }
 
 // roleClass resolves "<role>@<cluster>" through the rows' role column, for a name
