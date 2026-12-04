@@ -75,6 +75,16 @@ con.close()
 PY
 before="$(shasum -a 256 "$db" | cut -d' ' -f1)"
 
+# store_check <label> <store file> <sha256 before>: the file has the same bytes, and no -wal, -shm or
+# -journal file sits beside it. Called after every run that reads the store, on every path that reads it.
+store_check() {
+  local after left
+  after="$(shasum -a 256 "$2" | cut -d' ' -f1)"
+  [[ "$3" == "$after" ]] && ok "the store file has the same bytes ($1)" || bad "the store file has the same bytes ($1)"
+  left="$(find "$(dirname "$2")" -maxdepth 1 \( -name '*-wal' -o -name '*-shm' -o -name '*-journal' \) | wc -l | tr -d ' ')"
+  [[ "$left" == 0 ]] && ok "no -wal, -shm or -journal file appeared beside the store ($1)" || bad "no -wal, -shm or -journal file appeared beside the store ($1)" "$left found"
+}
+
 run() { # run <extra env...> -- <dsi args...>: HOME is the scratch home, state is scratch
   local envs=()
   while [[ $# -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done
@@ -96,17 +106,16 @@ ids="$(js '",".join(sorted(s["session_id"] for s in d["sessions"] if s["adapter"
 grep -qE '^\| goose \| 2 \|' "$state/roster.md" && ok "the roster table has a goose row with 2 sessions" || bad "the roster table has a goose row with 2 sessions"
 
 # the store is read, never written
-after="$(shasum -a 256 "$db" | cut -d' ' -f1)"
-[[ "$before" == "$after" ]] && ok "the store file has the same bytes after the run" || bad "the store file has the same bytes after the run"
-left="$(find "$root/goose" \( -name '*-wal' -o -name '*-shm' -o -name '*-journal' \) | wc -l | tr -d ' ')"
-[[ "$left" == 0 ]] && ok "no -wal, -shm or -journal file appeared beside the store" || bad "no -wal, -shm or -journal file appeared beside the store" "$left found"
+store_check "after the private-root run" "$db" "$before"
 
 # an explicit store path, with no private root. A function so the control below can run it
 # against a dsi that misbehaves on exactly this path.
 section_db() { # section_db <store file>
-  local d="$1"
+  local d="$1" h
+  h="$(shasum -a 256 "$d" | cut -d' ' -f1)"
   if run "DSI_GOOSE_DB=$d" -- --adapters=goose; then ok "dsi runs with DSI_GOOSE_DB"; else bad "dsi runs with DSI_GOOSE_DB" "$(cat "$root/out")"; fi
   [[ "$(js 'len([s for s in d["sessions"] if s["adapter"] == "goose"])')" == 2 ]] && ok "DSI_GOOSE_DB names the store" || bad "DSI_GOOSE_DB names the store"
+  store_check "after the DSI_GOOSE_DB run" "$d" "$h"
 }
 section_db "$db"
 
@@ -136,6 +145,7 @@ if run "GOOSE_PATH_ROOT=relative/root" -- --adapters=goose; then ok "dsi runs wi
 # a located store raises no note
 if run "GOOSE_PATH_ROOT=$root/goose" -- --adapters=goose; then ok "dsi runs again with the private root"; else bad "dsi runs again with the private root" "$(cat "$root/out")"; fi
 [[ "$(js 'd.get("adapter_notes", {}).get("goose", "")')" == "" ]] && ok "a located store raises no not-located note" || bad "a located store raises no not-located note"
+store_check "after the last run" "$db" "$before"
 
 # the reference
 grep -qE '^\| goose \|' "$ADAPTERS_MD" && ok "adapters.md has a goose row in the table" || bad "adapters.md has a goose row in the table"
