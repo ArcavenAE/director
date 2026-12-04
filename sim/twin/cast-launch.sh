@@ -547,10 +547,15 @@ cd "$TWIN_CWD" || { echo "cast-launch: cannot cd to $TWIN_CWD (set TWIN_CWD to a
 # A folder the host has not trusted stops the seat at claude's "Is this a project you created
 # or one you trust?" dialog until a person answers (I-1059). This launcher neither answers it
 # nor writes trust: trusting a folder is the operator's call. Where the host's own record
-# (HOME/.claude.json) exists and shows no accepted trust for this folder or a parent, refuse
+# (CLAUDE_CONFIG_DIR/.claude.json, else HOME/.claude.json) exists and shows no accepted trust for this folder or a parent, refuse
 # with a plain error. No readable record is unknown, so the launch goes on as before.
-if [[ -z "${CR_DIR:-}" && -r "$HOME/.claude.json" ]]; then
-  if ! python3 -I - "$HOME/.claude.json" "$(pwd -P)" <<'PY'
+trust_note=""
+trust_rec="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+if [[ -z "${CR_DIR:-}" && ! -r "$trust_rec" ]]; then
+  trust_note=", trust not checked: no host record"
+fi
+if [[ -z "${CR_DIR:-}" && -r "$trust_rec" ]]; then
+  if ! python3 -I - "$trust_rec" "$(pwd -P)" <<'PY'
 import json, os, sys
 try:
     projects = json.load(open(sys.argv[1])).get("projects", {})
@@ -566,7 +571,7 @@ while True:
 PY
   then
     twin_real="$(pwd -P)"
-    echo "cast-launch: $twin_real is not trusted on this host (no accepted trust for it or a parent in the host's claude record); not starting the harness, because the seat would wait at the trust dialog. Trusting a folder is the operator's call. To trust it, run: cd $twin_real && claude, choose \"Yes, I trust this folder\", then exit claude and cast again." >&2
+    echo "cast-launch: $twin_real is not trusted on this host (no accepted trust for it or a parent in the host's claude record); not starting the harness, because the seat would wait at the trust dialog. Trusting a folder is the operator's call. To trust it, run: cd '$twin_real' && claude, choose \"Yes, I trust this folder\", then exit claude and cast again." >&2
     exit 1
   fi
 fi
@@ -690,7 +695,7 @@ fi
 if [[ -n "$CR_DIR" ]]; then
   echo "cast-launch: $MARVEL_SESSION -> role/$WROLE CLEAN ROOM, no director shim, CLAUDE_CONFIG_DIR $CR_DIR, cwd $TWIN_CWD$bedrock_note" >&2
 else
-echo "cast-launch: $MARVEL_SESSION -> role/$WROLE identity=${IDENTITY:-none} as agent://$DIRECTOR_TEAM/$DIRECTOR_AGENT_ID${GLOBAL_ADDR:+ and $GLOBAL_ADDR} on $NATS_URL, cwd $TWIN_CWD$cue_note$devch_note$bedrock_note" >&2
+echo "cast-launch: $MARVEL_SESSION -> role/$WROLE identity=${IDENTITY:-none} as agent://$DIRECTOR_TEAM/$DIRECTOR_AGENT_ID${GLOBAL_ADDR:+ and $GLOBAL_ADDR} on $NATS_URL, cwd $TWIN_CWD$cue_note$devch_note$trust_note$bedrock_note" >&2
 fi
 # The role mark (aae-orc-20062): this pid survives the exec, so it is the
 # shim's parent pid; the shim holds a director identity only with it.
