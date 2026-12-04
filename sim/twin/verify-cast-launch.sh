@@ -890,11 +890,19 @@ while [[ "${1:-}" == -S || "${1:-}" == -L ]]; do shift 2; done
 case "${1:-}" in
   capture-pane) [[ -f "$FAKE/hang_capture" ]] && sleep 8
                 [[ -f "$FAKE/fail_capture_after_press" && -f "$FAKE/keys" ]] && exit 1
-                if [[ -f "$FAKE/late_dialog" && ! -f "$FAKE/slept" ]]; then touch "$FAKE/slept"; sleep 1.7; fi
+                if [[ -f "$FAKE/late_dialog" && ! -f "$FAKE/slept" ]]; then
+                  # the dialog is due $d s after the first capture; captures before the last 8 s of
+                  # that wait return a blank screen at once, because the helper cuts one capture off
+                  # at 10 s and a single long sleep would be cut off with it
+                  d="$(cat "$FAKE/late_dialog")"; [[ "$d" =~ ^[0-9]+([.][0-9]+)?$ ]] || exit 1
+                  w="$(perl -MTime::HiRes=time -e 'my $f = "$ARGV[0]/late_t0"; my $t; if (open(my $h, "<", $f)) { $t = <$h>; chomp $t } else { $t = time; open(my $o, ">", $f) or exit 1; print $o $t } printf "%.3f", $t + $ARGV[1] - time' "$FAKE" "$d")" || exit 1
+                  if awk -v w="$w" 'BEGIN { exit !(w > 8) }'; then exit 0; fi
+                  touch "$FAKE/slept"; sleep "$(awk -v w="$w" 'BEGIN { if (w < 0) w = 0; printf "%.3f", w }')"
+                fi
                 [[ -f "$FAKE/slow_capture" && -f "$FAKE/keys" ]] && sleep 0.3
                 if [[ -f "$FAKE/pressed" ]]; then cat "$FAKE/after"; else cat "$FAKE/before"; fi ;;
   send-keys) echo "$*" >> "$FAKE/keys"; [[ -f "$FAKE/hang_press" ]] && sleep 30
-             [[ -f "$FAKE/slow_press" ]] && sleep 0.6
+             [[ -f "$FAKE/slow_press" ]] && sleep 1.5
              [[ -f "$FAKE/never_gone" ]] || touch "$FAKE/pressed" ;;
 esac
 STUB
@@ -1100,11 +1108,42 @@ hung "a hung send-keys" hang_press 4 1 8 20
 # a dialog first seen with almost none of the first wait left still gets its key: the
 # press is not clamped by that wait
 hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
-: > "$fake/late_dialog"; : > "$fake/slow_press"
-hrun 2
+# the fake capture counts its sleep from its own start, after the process start that a slow host
+# makes wait first, so the dialog is timed one process start (a third of the reference round trip)
+# short of 2 + DL_EXTRA: it then arrives about 1 s before the deadline at every scale
+late="$(awk -v d="$((2 + DL_EXTRA))" -v u="${unit:-0}" 'BEGIN { x = d - u / 3; if (x < 1) x = 1; printf "%.2f", x }')"
+printf '%s\n' "$late" > "$fake/late_dialog"; : > "$fake/slow_press"
+hrun 3
 [[ "$hrc" == 0 && "$(nkeys)" == 1 && "$hout" == *"devch: dismissed, composer reached"* ]] \
   && ok "devch: a dialog seen near the deadline still gets its one key, with its own bound" \
   || bad "devch: press near the deadline" "rc=$hrc keys=$(nkeys) out=$hout"
+
+# the fake capture fails closed on a late_dialog value that is not a number: an empty or
+# non-numeric file must not serve the dialog at once, because the case above would then
+# see it with the whole deadline left and pass without testing the press bound
+for badv in empty word; do
+  hreset; good_dialog > "$fake/before"
+  if [[ "$badv" == empty ]]; then : > "$fake/late_dialog"; else printf 'soon\n' > "$fake/late_dialog"; fi
+  srv=""; src=0
+  srv="$(env -i PATH="$root/bin:/usr/bin:/bin" FAKE="$fake" "$root/bin/tmux" capture-pane -p -t %7 2>/dev/null)" || src=$?
+  [[ "$src" != 0 && "$srv" != *"Loading development channels"* ]] \
+    && ok "devch: the fake capture refuses a $badv late_dialog value and serves no dialog" \
+    || bad "devch: fake capture, $badv late_dialog value" "rc=$src served=${srv:0:60}"
+done
+
+# and the near-deadline case itself cannot pass on a bad late_dialog value: every capture
+# must fail, not only the first, so the helper gives up at its deadline and presses nothing.
+# A stub that refuses once and then serves the dialog with the whole wait left lets the
+# press-clamp mutant pass the case without testing the bound.
+for badv in empty word; do
+  hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+  if [[ "$badv" == empty ]]; then : > "$fake/late_dialog"; else printf 'soon\n' > "$fake/late_dialog"; fi
+  : > "$fake/slow_press"
+  hrun 3
+  [[ "$hrc" != 0 && "$(nkeys)" == 0 ]] \
+    && ok "devch: a $badv late_dialog value fails the near-deadline case instead of passing it" \
+    || bad "devch: near-deadline case, $badv late_dialog value" "rc=$hrc keys=$(nkeys) out=${hout:0:120}"
+done
 
 # a failed send-keys is reported, not hidden
 hreset; good_dialog > "$fake/before"
