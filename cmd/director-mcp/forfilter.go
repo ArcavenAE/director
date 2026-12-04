@@ -17,14 +17,15 @@ package main
 // message on the seat's durable, so a wrong drop loses mail, and every doubt goes
 // to delivery for that reason.
 //
-// A name no live seat answers to is not a doubt about who it is for: nobody on the
-// roster is known to be the one. Such a line (an off-roster seat, a name on a stale
-// row, a descriptive line, a "<role>@<cluster>" no seat holds) goes to the
-// supervisor of record only, a seat whose role is "supervisor"; every other seat
+// A name that matches no row at all is not a doubt about who it is for: nobody on
+// the roster is known to be the one. Such a line (an off-roster seat, a descriptive
+// line, a "<role>@<cluster>" no seat holds) goes to the supervisor of record only, a seat whose role is "supervisor"; every other seat
 // drops it, unless it names this seat or a predecessor of this seat (director#707).
 // A "<role>@<cluster>" name resolves to the live seats that hold the role on that
 // cluster, and a seat answers to its own role at its own cluster, the alias the cast
 // record gives it.
+// A name that only a stale row answers to stays a doubt and delivers: that seat may be
+// alive and busy (director ruling 01M8ZPVM57).
 //
 // Where the names end. The FOR text is read as a comma-separated list, split on
 // commas before any word splitting. The first element is always names, so
@@ -320,16 +321,20 @@ const (
 // seat. One is this seat: this seat. Rows of more than one team: a doubt.
 func (f *forFilter) seatClass(name, cluster string, rows []map[string]any) seatKind {
 	own := forGenOnly.ReplaceAllString(f.agentID, "$1")
-	found, team0 := false, ""
+	found, stale, team0 := false, false, ""
 	for _, r := range rows {
 		team, _ := r["team"].(string)
 		agent, _ := r["agent_id"].(string)
 		role, _ := r["role"].(string)
 		rc, _ := r["cluster"].(string)
-		if team == "" || agent == "" || !f.fresh(r) || (cluster != "" && rc != cluster) {
+		if team == "" || agent == "" || (cluster != "" && rc != cluster) {
 			continue
 		}
 		if !forHas(forNames(agent, team, role), name) {
+			continue
+		}
+		if !f.fresh(r) {
+			stale = true // a seat by that name that may still be alive: not "matches nothing"
 			continue
 		}
 		if agent == f.agentID || (team == f.team && forGenOnly.ReplaceAllString(agent, "$1") == own) {
@@ -348,6 +353,9 @@ func (f *forFilter) seatClass(name, cluster string, rows []map[string]any) seatK
 	if found {
 		return seatOther
 	}
+	if stale {
+		return seatUnknown
+	}
 	if cluster != "" {
 		return f.roleClass(name, cluster, rows)
 	}
@@ -357,13 +365,17 @@ func (f *forFilter) seatClass(name, cluster string, rows []map[string]any) seatK
 // roleClass resolves "<role>@<cluster>" through the rows' role column, for a name
 // no row answered to as an id or a team-role (director#707).
 func (f *forFilter) roleClass(role, cluster string, rows []map[string]any) seatKind {
-	found, team0 := false, ""
+	found, stale, team0 := false, false, ""
 	for _, r := range rows {
 		team, _ := r["team"].(string)
 		agent, _ := r["agent_id"].(string)
 		rrole, _ := r["role"].(string)
 		rc, _ := r["cluster"].(string)
-		if team == "" || agent == "" || !f.fresh(r) || rc != cluster || rrole != role {
+		if team == "" || agent == "" || rc != cluster || rrole != role {
+			continue
+		}
+		if !f.fresh(r) {
+			stale = true // a seat in that role that may still be alive
 			continue
 		}
 		if agent == f.agentID || (team == f.team && f.ownLineage(agent)) {
@@ -376,6 +388,9 @@ func (f *forFilter) roleClass(role, cluster string, rows []map[string]any) seatK
 	}
 	if found {
 		return seatOther
+	}
+	if stale {
+		return seatUnknown
 	}
 	return seatNone
 }
