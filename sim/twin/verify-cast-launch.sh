@@ -172,10 +172,10 @@ fi
 # person. The launcher neither answers that dialog nor pre-accepts trust (trusting a folder is
 # the operator's call); where the host's own record says the folder is not trusted it refuses
 # with a plain error. No record at all is unknown, not untrusted, and launches as before.
-trust_cast() { # $1 = JSON text for HOME/.claude.json, or "none"
-  local h="$root/trusthome"; mkdir -p "$h"; rm -f "$h/.claude.json" "$root/out/claude.args"
-  [[ "$1" == none ]] || printf '%s\n' "$1" > "$h/.claude.json"
-  env -i PATH="$root/bin:/usr/bin:/bin" HOME="$h" TMPDIR="$root" \
+trust_cast() { # $1 = JSON text for HOME/.claude.json, or "none"; then extra KEY=VALUE pairs
+  local h="$root/trusthome" j="$1"; shift; mkdir -p "$h"; rm -f "$h/.claude.json" "$root/out/claude.args"
+  [[ "$j" == none ]] || printf '%s\n' "$j" > "$h/.claude.json"
+  env -i PATH="$root/bin:/usr/bin:/bin" HOME="$h" TMPDIR="$root" "$@" \
     MARVEL_ROLE=builder MARVEL_SESSION=verify-trust-0 \
     WARDROBE_ROOT="$root/wardrobe/contents" DIRECTOR_SHIM_BIN="$root/bin/director-mcp" TWIN_CWD="$root" \
     DIRECTOR_TEAM=fleet DIRECTOR_WORKSPACE=verifyws \
@@ -190,7 +190,7 @@ else
 fi
 # the error names the folder and the one step that trusts it, so a re-cast is one act
 trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":false}}}" || true
-grep -q "cd $root" "$root/out/stderr" && grep -q "Yes, I trust this folder" "$root/out/stderr" && grep -q "claude" "$root/out/stderr" \
+grep -q "cd '$root' && claude" "$root/out/stderr" && grep -q "Yes, I trust this folder" "$root/out/stderr" && grep -q "claude" "$root/out/stderr" \
   && ok "trust: the refusal names the folder and the step that trusts it" \
   || bad "trust: the refusal does not name the folder and the trusting step" "$(cat "$root/out/stderr")"
 if trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":true}}}"; then
@@ -203,6 +203,25 @@ if trust_cast none; then
 else
   bad "trust: no record was refused" "$(cat "$root/out/stderr")"
 fi
+# the host's record lives in CLAUDE_CONFIG_DIR when that is set, as claude reads it
+cfg="$root/trustcfg"; mkdir -p "$cfg"
+printf '%s\n' "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":false}}}" > "$cfg/.claude.json"
+if trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":true}}}" CLAUDE_CONFIG_DIR="$cfg"; then
+  bad "trust: CLAUDE_CONFIG_DIR's record says not trusted but HOME's says trusted, and the launch went on"
+else
+  ok "trust: the record in CLAUDE_CONFIG_DIR wins over HOME's"
+fi
+printf '%s\n' "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":true}}}" > "$cfg/.claude.json"
+if trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":false}}}" CLAUDE_CONFIG_DIR="$cfg"; then
+  ok "trust: a trusting record in CLAUDE_CONFIG_DIR launches even where HOME's does not"
+else
+  bad "trust: CLAUDE_CONFIG_DIR's trusting record was ignored" "$(cat "$root/out/stderr")"
+fi
+# no readable record: the launch goes on and the spawn line says the check did not happen
+trust_cast none || true
+grep -q "trust not checked: no host record" "$root/out/stderr" \
+  && ok "trust: with no host record the spawn line says trust was not checked" \
+  || bad "trust: the spawn line is silent when no record exists" "$(cat "$root/out/stderr")"
 if trust_cast "{\"projects\":{\"$(dirname "$root")\":{\"hasTrustDialogAccepted\":true}}}"; then
   ok "trust: a folder under a trusted parent launches"
 else
