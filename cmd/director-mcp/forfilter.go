@@ -273,8 +273,10 @@ func (f *forFilter) namesSelf(name, cluster string) bool {
 		return true // the stood-in team's name for this seat's own role (standsin.go)
 	}
 	// The cast alias: the spawner tells a seat to answer to "<its role>@<its cluster>",
-	// so a role written with this seat's own cluster names this seat (director#707).
-	if cluster != "" && f.role != "" && name == f.role {
+	// so a role written with this seat's own cluster names this seat (director#707). A
+	// bare role, written with no cluster, names it too: a seat of that role keeps the mail
+	// even when its own row is not on the roster (director#823 review).
+	if f.role != "" && name == f.role {
 		return true
 	}
 	return name == f.team || forHas(forNames(f.agentID, f.team, f.role), name)
@@ -361,10 +363,7 @@ func (f *forFilter) seatClass(name, cluster string, rows []map[string]any) seatK
 	if f.mirrorTeamName(name, cluster, rows) {
 		return seatUnknown
 	}
-	if cluster != "" {
-		return f.roleClass(name, cluster, rows)
-	}
-	return seatNone
+	return f.roleClass(name, cluster, rows)
 }
 
 // mirrorTeamName reports whether a name reads as <team>-<role> where no row has that
@@ -398,7 +397,8 @@ func (f *forFilter) mirrorTeamName(name, cluster string, rows []map[string]any) 
 }
 
 // roleClass resolves "<role>@<cluster>" through the rows' role column, for a name
-// no row answered to as an id or a team-role (director#707).
+// no row answered to as an id or a team-role (director#707). A bare role, written
+// with no cluster, reads the rows of every cluster (director#823 review).
 func (f *forFilter) roleClass(role, cluster string, rows []map[string]any) seatKind {
 	found, stale, team0 := false, false, ""
 	for _, r := range rows {
@@ -406,7 +406,7 @@ func (f *forFilter) roleClass(role, cluster string, rows []map[string]any) seatK
 		agent, _ := r["agent_id"].(string)
 		rrole, _ := r["role"].(string)
 		rc, _ := r["cluster"].(string)
-		if team == "" || agent == "" || rc != cluster || rrole != role {
+		if team == "" || agent == "" || (cluster != "" && rc != cluster) || rrole != role {
 			continue
 		}
 		if !f.fresh(r) {
@@ -498,13 +498,20 @@ func (f *forFilter) decideWith(ctx context.Context, e *Envelope, roster func(con
 		}
 		note("director-mcp: for-filter first decision read %d roster rows (roster rows are the global presence rows)", len(rows))
 	})
-	unresolved := false
+	unresolved, roleDoubt := false, false
 	for _, t := range toks {
 		name, cluster := forSplit(t)
 		switch f.seatClass(name, cluster, rows) {
 		case seatSelf:
 			return false, "", false
 		case seatUnknown:
+			if cluster == "" && holdsRole(name, rows) {
+				// A bare word that is also a role is a doubt only while every other
+				// token on the line resolves: "FOR the supervisor of record" holds the
+				// word "supervisor" and three words no seat answers to, and is prose.
+				roleDoubt = true
+				continue
+			}
 			return false, "", true
 		case seatNone:
 			if f.ownLineage(name) {
@@ -522,8 +529,20 @@ func (f *forFilter) decideWith(ctx context.Context, e *Envelope, roster func(con
 		if f.role == supervisorOfRecordRole {
 			return false, "", true
 		}
+	} else if roleDoubt {
+		return false, "", true
 	}
 	return true, text, false
+}
+
+// holdsRole reports whether any row has this role.
+func holdsRole(role string, rows []map[string]any) bool {
+	for _, r := range rows {
+		if rr, _ := r["role"].(string); rr == role {
+			return true
+		}
+	}
+	return false
 }
 
 // supervisorOfRecordRole is the role of the seat that keeps a line no live seat
