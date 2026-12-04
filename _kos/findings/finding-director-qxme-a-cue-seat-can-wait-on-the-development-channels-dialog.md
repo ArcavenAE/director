@@ -69,7 +69,11 @@ Corporate's one known case ran the 2026-11-25 launcher and the helper was not ar
 
 ## 6. The /autocompact dialog
 
-Not yet read. The pane showed a choice dialog that settled itself; whether it can stop a seat is open.
+Not measured. The corporate pane showed a choice dialog for /autocompact that settled itself, and nothing in `cast-launch.sh` or `dismiss-devch` names it, so no code here answers it or waits on it. Whether it can stop a seat needs a seat to reach it, which no probe here did. It stays open, with this finding's counts as the baseline: the 91 dismissed logs on this host and the 40 on kinu show no seat stopped before the composer.
+
+## 6a. Options not taken in this fix
+
+Packaging director as a plugin, so that `--channels` can name an approved plugin channel, is the one route found to a cue with no dialog at all (section 5). It is a larger change to how director-mcp is installed and is an option for a later decision, not part of this fix. The fix here keeps the development flag and the helper, and starts the seat with the cue off, visibly, where the helper cannot be armed.
 
 ## 7. Relevant paths
 
