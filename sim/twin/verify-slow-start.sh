@@ -84,9 +84,9 @@ else
 fi
 
 # A host at margin scale 3 (each process start waits 0.75 s, a reference round trip of about 2.8 s):
-# every case passes, the near-deadline case included. Its late capture is the fake tmux, whose own
-# start waits first, so the dialog must be timed from the helper's clock and not from the stub's
-# start, or the process start eats the slack before the deadline and the helper gives up.
+# every case passes, the near-deadline case included. The helper cuts one capture off at 10 s, and
+# at this scale the dialog is due 9 s after the first capture, so a single long sleep inside one
+# capture is cut off and the helper gives up before the dialog is served.
 run slow3 VERIFY_FORK_DELAY=0.75
 s3="$(scale_of slow3)"
 if [[ "$rc" == 0 ]] && grep -q ' 0 failed$' "$work/slow3.log" && [[ -n "$s3" && "$s3" -ge 3 ]] 2>/dev/null; then

@@ -890,7 +890,15 @@ while [[ "${1:-}" == -S || "${1:-}" == -L ]]; do shift 2; done
 case "${1:-}" in
   capture-pane) [[ -f "$FAKE/hang_capture" ]] && sleep 8
                 [[ -f "$FAKE/fail_capture_after_press" && -f "$FAKE/keys" ]] && exit 1
-                if [[ -f "$FAKE/late_dialog" && ! -f "$FAKE/slept" ]]; then d="$(cat "$FAKE/late_dialog")"; [[ "$d" =~ ^[0-9]+([.][0-9]+)?$ ]] || exit 1; touch "$FAKE/slept"; sleep "$d"; fi
+                if [[ -f "$FAKE/late_dialog" && ! -f "$FAKE/slept" ]]; then
+                  # the dialog is due $d s after the first capture; captures before the last 8 s of
+                  # that wait return a blank screen at once, because the helper cuts one capture off
+                  # at 10 s and a single long sleep would be cut off with it
+                  d="$(cat "$FAKE/late_dialog")"; [[ "$d" =~ ^[0-9]+([.][0-9]+)?$ ]] || exit 1
+                  w="$(perl -MTime::HiRes=time -e 'my $f = "$ARGV[0]/late_t0"; my $t; if (open(my $h, "<", $f)) { $t = <$h>; chomp $t } else { $t = time; open(my $o, ">", $f) or exit 1; print $o $t } printf "%.3f", $t + $ARGV[1] - time' "$FAKE" "$d")" || exit 1
+                  if awk -v w="$w" 'BEGIN { exit !(w > 8) }'; then exit 0; fi
+                  touch "$FAKE/slept"; sleep "$(awk -v w="$w" 'BEGIN { if (w < 0) w = 0; printf "%.3f", w }')"
+                fi
                 [[ -f "$FAKE/slow_capture" && -f "$FAKE/keys" ]] && sleep 0.3
                 if [[ -f "$FAKE/pressed" ]]; then cat "$FAKE/after"; else cat "$FAKE/before"; fi ;;
   send-keys) echo "$*" >> "$FAKE/keys"; [[ -f "$FAKE/hang_press" ]] && sleep 30
@@ -1100,7 +1108,11 @@ hung "a hung send-keys" hang_press 4 1 8 20
 # a dialog first seen with almost none of the first wait left still gets its key: the
 # press is not clamped by that wait
 hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
-printf '%s\n' "$((2 + DL_EXTRA))" > "$fake/late_dialog"; : > "$fake/slow_press"
+# the fake capture counts its sleep from its own start, after the process start that a slow host
+# makes wait first, so the dialog is timed one process start (a third of the reference round trip)
+# short of 2 + DL_EXTRA: it then arrives about 1 s before the deadline at every scale
+late="$(awk -v d="$((2 + DL_EXTRA))" -v u="${unit:-0}" 'BEGIN { x = d - u / 3; if (x < 1) x = 1; printf "%.2f", x }')"
+printf '%s\n' "$late" > "$fake/late_dialog"; : > "$fake/slow_press"
 hrun 3
 [[ "$hrc" == 0 && "$(nkeys)" == 1 && "$hout" == *"devch: dismissed, composer reached"* ]] \
   && ok "devch: a dialog seen near the deadline still gets its one key, with its own bound" \
