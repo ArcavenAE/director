@@ -890,7 +890,7 @@ while [[ "${1:-}" == -S || "${1:-}" == -L ]]; do shift 2; done
 case "${1:-}" in
   capture-pane) [[ -f "$FAKE/hang_capture" ]] && sleep 8
                 [[ -f "$FAKE/fail_capture_after_press" && -f "$FAKE/keys" ]] && exit 1
-                if [[ -f "$FAKE/late_dialog" && ! -f "$FAKE/slept" ]]; then touch "$FAKE/slept"; sleep 2.0; fi
+                if [[ -f "$FAKE/late_dialog" && ! -f "$FAKE/slept" ]]; then touch "$FAKE/slept"; sleep "$(cat "$FAKE/late_dialog")"; fi
                 [[ -f "$FAKE/slow_capture" && -f "$FAKE/keys" ]] && sleep 0.3
                 if [[ -f "$FAKE/pressed" ]]; then cat "$FAKE/after"; else cat "$FAKE/before"; fi ;;
   send-keys) echo "$*" >> "$FAKE/keys"; [[ -f "$FAKE/hang_press" ]] && sleep 30
@@ -1100,7 +1100,7 @@ hung "a hung send-keys" hang_press 4 1 8 20
 # a dialog first seen with almost none of the first wait left still gets its key: the
 # press is not clamped by that wait
 hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
-: > "$fake/late_dialog"; : > "$fake/slow_press"
+printf '%s\n' "$((2 + DL_EXTRA))" > "$fake/late_dialog"; : > "$fake/slow_press"
 hrun 3
 [[ "$hrc" == 0 && "$(nkeys)" == 1 && "$hout" == *"devch: dismissed, composer reached"* ]] \
   && ok "devch: a dialog seen near the deadline still gets its one key, with its own bound" \
