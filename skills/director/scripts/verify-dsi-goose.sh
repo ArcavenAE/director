@@ -125,11 +125,12 @@ mkdir -p "$root/wrap" "$root/ctl"
 cp "$db" "$root/ctl/sessions.db"
 printf '%s\n' '#!/usr/bin/env bash' 'if [[ -n "${DSI_GOOSE_DB:-}" ]]; then printf x >>"$DSI_GOOSE_DB"; fi' "exec \"$DSI\" \"\$@\"" >"$root/wrap/dsi"
 chmod +x "$root/wrap/dsi"
-# caught <wrapper dsi>: 0 when section_db, run with that dsi on a copy of the store, reports a FAIL.
+# caught <wrapper dsi>: 0 when section_db, run with that dsi on a copy of the store, reports the store
+# check's own FAIL line (the whole line, so a dsi that fails for another reason does not count).
 caught() {
   local o
   o="$(DSI="$1" section_db "$root/ctl/sessions.db" || true)"
-  grep -q '^FAIL' <<<"$o"
+  grep -qxF 'FAIL the store file has the same bytes (after the DSI_GOOSE_DB run)' <<<"$o"
 }
 caught "$root/wrap/dsi" && ok "control: a dsi that writes the store on the DSI_GOOSE_DB path is caught" || bad "control: a dsi that writes the store on the DSI_GOOSE_DB path is caught"
 # control of the control: a dsi that fails and writes nothing must not count as a catch
