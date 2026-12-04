@@ -168,6 +168,7 @@ type cue struct {
 	nonce  func() string
 
 	active        bool
+	lastTickDone  time.Time // when the watcher last finished a tick, or was switched on
 	state, reason string
 	selfNonce     string
 	selfSent      int       // self-test notices sent this start
@@ -247,6 +248,7 @@ func (c *cue) handshake(clientVersion string) (version string, channel bool) {
 	defer c.mu.Unlock()
 	if c.cfg.Enabled && slices.Contains(c.cfg.Versions, clientVersion) {
 		c.active, c.state, c.reason = true, cueStateUnver, ""
+		c.lastTickDone = c.now()
 		return clientVersion, true
 	}
 	c.active, c.state = false, cueStateOff
@@ -342,13 +344,33 @@ func (c *cue) waitEnd() {
 	c.mu.Unlock()
 }
 
+// tickDone stamps the end of a tick, whatever way it ended.
+func (c *cue) tickDone() {
+	c.mu.Lock()
+	c.lastTickDone = c.now()
+	c.mu.Unlock()
+}
+
+// tickStaleAfter is how many polls without a finished tick make the watcher
+// stop counting as sampling.
+const tickStaleAfter = 3
+
 // sampling reports whether the watcher reads inbox state on every poll, which
 // also samples the seat's pending tracker. An inactive cue's tick returns
-// before the read, so the heartbeat samples instead.
+// before the read, so the heartbeat samples instead. So does a cue whose tick
+// has not finished for tickStaleAfter polls: the pending age is cleared only
+// by a later sample, and a tick that never returns would leave the age growing
+// on a seat with no mail (I-1074).
 func (c *cue) sampling() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.active
+	if !c.active {
+		return false
+	}
+	if c.cfg.Poll <= 0 || c.lastTickDone.IsZero() {
+		return true
+	}
+	return c.now().Sub(c.lastTickDone) < tickStaleAfter*c.cfg.Poll
 }
 
 // reconnected makes the next tick treat whatever is waiting as an arrival, so
@@ -483,6 +505,7 @@ func (c *cue) params(m *cueMeta, count uint64, now time.Time) map[string]any {
 // tick is one watcher pass: read the pending count, cue new arrivals with
 // coalescing, and run the receipt window (sections 3.4 and 3.5).
 func (c *cue) tick(ctx context.Context) {
+	defer c.tickDone()
 	c.mu.Lock()
 	if !c.active {
 		c.mu.Unlock()
