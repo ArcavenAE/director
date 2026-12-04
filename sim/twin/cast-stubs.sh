@@ -42,7 +42,7 @@ STUB
 # The shim stub records the environment the pre-flight really runs with.
 cat > "$root/bin/director-mcp" <<STUB
 #!/usr/bin/env bash
-if [[ "\${1:-}" == "--preflight" ]]; then env > "$root/out/preflight.env"; fi
+if [[ "\${1:-}" == "--preflight" ]]; then env > "$root/out/preflight.env"; [[ -s "$root/out/preflight.fail" ]] && exit 1; fi
 exit 0
 STUB
 # The claude stub records the environment it inherits and the args it is given,

@@ -2097,6 +2097,134 @@ for v in "--allow-dirty" "Bad_ID" "a b" "../x" "front-office;"; do
   fi
 done
 
+# --- I-1074: a refusal leaves one line in a per-seat file, not only on stderr ---
+# stderr dies with the pane, so a refused spawn left nothing to read afterwards. The file is
+# <state>/cast-<seat>.log beside the spawn log: append-only, one line per refusal, the seat, the
+# time (UTC) and the refusal.
+castlog_of() { printf '%s/.local/state/wardrobe/cast-verify-%s-0.log' "$root" "$1"; }
+# Earlier cases in this script refuse these seats too, so each case starts from an empty file.
+castlog_reset() { mkdir -p "$(dirname "$(castlog_of "$1")")"; : > "$(castlog_of "$1")"; }
+castlog_ok() { # role, text the line must hold
+  local f lines
+  f="$(castlog_of "$1")"
+  [[ -f "$f" ]] || { echo "no file $f"; return 1; }
+  lines="$(wc -l < "$f" | tr -d ' ')"
+  [[ "$lines" == 1 ]] || { echo "$lines lines: $(tr '\n' '|' < "$f")"; return 1; }
+  grep -qE "^seat=verify-$1-0 [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z cast-launch refused: " "$f" \
+    || { echo "line shape: $(cat "$f")"; return 1; }
+  grep -qF -- "$2" "$f" || { echo "line lacks '$2': $(cat "$f")"; return 1; }
+}
+# a slice.sh refusal (the writable-install case that crashed a seat), with slice.sh's own words
+envout_reset; : > "$root/out/slice.refuse"; castlog_reset maintainer
+if cast maintainer; then bad "a slice.sh refusal: the launch succeeded"
+elif why="$(castlog_ok maintainer 'refusing: stub')"; then ok "a slice.sh refusal leaves one line naming the seat, the time and slice.sh's own refusal"
+else bad "a slice.sh refusal leaves one line in the per-seat file" "$why"; fi
+envout_reset
+# a refusal made by this script before slice.sh runs
+castlog_reset scoped-builder
+if cast scoped-builder; then bad "an unscoped scoped-builder: the launch succeeded"
+elif why="$(castlog_ok scoped-builder CAST_SCOPE)"; then ok "a CAST_SCOPE refusal leaves one line naming CAST_SCOPE"
+else bad "a CAST_SCOPE refusal leaves one line in the per-seat file" "$why"; fi
+castlog_reset sideshow-builder
+if cast sideshow-builder DIRECTOR_AGENT_ID=Bad_Id; then bad "a bad bus id: the launch succeeded"
+elif why="$(castlog_ok sideshow-builder 'refusing id')"; then ok "a bus id refusal leaves one line naming the id"
+else bad "a bus id refusal leaves one line in the per-seat file" "$why"; fi
+# control: a cast that starts leaves no refusal file
+if cast envoy; then
+  [[ ! -e "$(castlog_of envoy)" ]] && ok "a cast that starts leaves no refusal file" || bad "a cast that starts left a refusal file" "$(cat "$(castlog_of envoy)")"
+else bad "control cast of envoy" "$(cat "$root/out/stderr")"; fi
+# append-only: a second refusal adds a line and keeps the first
+: > "$root/out/slice.refuse"; castlog_reset marvel-builder
+cast marvel-builder >/dev/null 2>&1 || true
+first="$(cat "$(castlog_of marvel-builder)" 2>/dev/null || true)"
+cast marvel-builder >/dev/null 2>&1 || true
+second="$(cat "$(castlog_of marvel-builder)" 2>/dev/null || true)"
+if [[ -n "$first" && "$(printf '%s\n' "$second" | wc -l | tr -d ' ')" == 2 && "$(printf '%s\n' "$second" | head -1)" == "$first" ]]; then
+  ok "a second refusal appends a line and keeps the first"
+else bad "a second refusal appends a line and keeps the first" "first: $first | now: $second"; fi
+envout_reset
+# the log never changes the refusal: with the state directory blocked by a file, the cast still
+# refuses, and stderr still says so
+: > "$root/blocker"; : > "$root/out/slice.refuse"
+rc=0; cast builder WARDROBE_SPAWN_LOG="$root/blocker/x/spawn.log" || rc=$?
+if (( rc == 0 )); then bad "a refusal with an unwritable log directory: the launch succeeded"
+elif (( rc != 1 )); then bad "an unwritable log directory changed the exit of a refusal" "exit $rc, want 1, the exit every other refusal gives"
+elif grep -qF "slice.sh refused the cast" "$root/out/stderr"; then ok "an unwritable log directory does not change the refusal or its exit 1"
+else bad "an unwritable log directory changed the refusal" "$(cat "$root/out/stderr")"; fi
+envout_reset
+
+# a broker URL with userinfo never reaches the file or stderr: the bus pre-flight refusal names
+# the URL, and a password in it would be written to disk (review of #828)
+# a log directory no earlier case used, so the file is created by this refusal and its mode is the script's own
+echo fail > "$root/out/preflight.fail"
+rc=0; cast envoy WARDROBE_SPAWN_LOG="$root/modedir/spawn.log" NATS_URL="nats://probe-user:probe-secret@127.0.0.1:1" || rc=$?
+cl="$root/modedir/cast-verify-envoy-0.log"
+if (( rc == 0 )); then bad "a failing bus pre-flight: the launch succeeded"
+elif [[ ! -s "$cl" ]]; then bad "a bus pre-flight refusal leaves one line in the per-seat file" "no line in $cl"
+elif grep -qF probe-secret "$cl"; then bad "the per-seat file holds the password of NATS_URL" "$(cat "$cl")"
+elif grep -qF probe-secret "$root/out/stderr"; then bad "stderr holds the password of NATS_URL" "$(cat "$root/out/stderr")"
+elif ! grep -qF " on 127.0.0.1:1; not starting" "$cl"; then bad "the bus pre-flight refusal names host:port, not the URL" "$(cat "$cl")"
+else ok "a bus pre-flight refusal names host:port, and the password of NATS_URL is in neither the file nor stderr"; fi
+# a GNU-like stat first on PATH (there, `stat -f` means filesystem status and exits 0): the mode is read
+# the way mode_of() reads it, GNU first, so the value is the file's own on either stat
+gnu_real="$(command -v stat)"; mkdir -p "$root/gnu-bin"
+cat > "$root/gnu-bin/stat" <<STUB
+#!/usr/bin/env bash
+case "\${1:-}" in
+  -f) echo "  File: \"\${3:-}\""; echo "    ID: 0 Namelen: 255 Type: stub"; exit 0 ;;
+  -c) "$gnu_real" -c "\$2" "\$3" 2>/dev/null || exec "$gnu_real" -f "\${2//%a/%Lp}" "\$3" ;;
+esac
+STUB
+chmod +x "$root/gnu-bin/stat"
+mode="$(PATH="$root/gnu-bin:$PATH"; mode_of "$cl" 2>/dev/null || echo unknown)"
+[[ "$mode" == 600 ]] && ok "a new refusal file is mode 0600" || bad "a new refusal file is mode 0600" "mode $mode"
+mkdir -p "$root/out"; : > "$root/out/preflight.fail"; envout_reset
+# the strip is in refuse(), not in the caller: another refusal that names a URL with userinfo is cleaned too
+castlog_reset envoy
+rc=0; cast envoy WARDROBE_ROOT="https://probe-user:probe-secret@example.invalid/wardrobe" || rc=$?
+cl="$(castlog_of envoy)"
+if (( rc == 0 )); then bad "a wardrobe root that is not a directory: the launch succeeded"
+elif [[ ! -s "$cl" ]]; then bad "a refusal that names a URL leaves one line in the per-seat file" "no line in $cl"
+elif grep -qF probe-secret "$cl" || grep -qF probe-secret "$root/out/stderr"; then bad "a URL's password reaches the file or stderr through another refusal" "$(cat "$cl")"
+elif ! grep -qF "https://example.invalid/wardrobe" "$cl"; then bad "the URL stays in the line without its userinfo" "$(cat "$cl")"
+else ok "refuse() drops the userinfo of any URL in a message, in the file and on stderr"; fi
+envout_reset
+# a password that holds an "@" or a "/": refuse() strips through the LAST "@" of the URL, so no part of it is left
+for shape in 'p@ss' 'p/w'; do
+  castlog_reset envoy
+  rc=0; cast envoy WARDROBE_ROOT="nats://user:${shape}@host:4222" || rc=$?
+  cl="$(castlog_of envoy)"; leak=""
+  for frag in "$shape" "${shape#*[@/]}@"; do
+    grep -qF -- "$frag" "$cl" && leak+=" file:$frag"; grep -qF -- "$frag" "$root/out/stderr" && leak+=" stderr:$frag"
+  done
+  if (( rc == 0 )); then bad "a wardrobe root that is not a directory: the launch succeeded"
+  elif [[ -n "$leak" ]]; then bad "a password of the shape $shape reaches the file or stderr" "$leak | $(cat "$cl")"
+  elif ! grep -qF "no wardrobe root at nats://host:4222" "$cl"; then bad "the URL stays in the line as nats://host:4222 (password shape $shape)" "$(cat "$cl")"
+  else ok "refuse() leaves no part of a password of the shape $shape"; fi
+  envout_reset
+done
+
+# a refusal text with a byte that is not UTF-8, under a UTF-8 locale: the strip must not eat the reason
+castlog_reset envoy
+rc=0; cast envoy LANG=en_US.UTF-8 WARDROBE_ROOT=$'nats://u:p@h:1/\xff' || rc=$?
+cl="$(castlog_of envoy)"
+if (( rc == 0 )); then bad "a wardrobe root with a non-UTF-8 byte: the launch succeeded"
+elif ! LC_ALL=C grep -aqF "no wardrobe root at nats://h:1/" "$cl"; then bad "a non-UTF-8 byte leaves the stored reason without its text" "file: $(cat "$cl")"
+elif ! LC_ALL=C grep -aqF "no wardrobe root at nats://h:1/" "$root/out/stderr"; then bad "a non-UTF-8 byte leaves stderr without the reason" "stderr: $(cat "$root/out/stderr")"
+elif LC_ALL=C grep -aqF "u:p@" "$cl"; then bad "a non-UTF-8 byte stops the strip of the userinfo" "$(cat "$cl")"
+else ok "a non-UTF-8 byte in a refusal keeps the reason and still strips the userinfo, under a UTF-8 locale"; fi
+envout_reset
+
+# the success banner names the broker too, and it reaches the pane (and so any stored pane tail): a
+# URL with userinfo must not appear in it (review of #828)
+: > "$root/out/preflight.fail"
+rc=0; cast envoy NATS_URL="nats://probe-user:probe-secret@127.0.0.1:4222" || rc=$?
+if (( rc != 0 )); then bad "a cast with a userinfo NATS_URL: the launch failed" "$(cat "$root/out/stderr")"
+elif grep -qF probe-secret "$root/out/stderr"; then bad "the success banner holds the password of NATS_URL" "$(grep -F 'cast-launch:' "$root/out/stderr")"
+elif ! grep -qF " on 127.0.0.1:4222" "$root/out/stderr"; then bad "the success banner names the broker as host:port" "$(grep -F 'cast-launch:' "$root/out/stderr")"
+else ok "the success banner names the broker as host:port, without the password of NATS_URL"; fi
+envout_reset
+
 # The summary fails closed: a tally that is missing, unreadable, a link, or not a
 # regular file means the counts are lost, and grep -c would read that as zero.
 if [[ ! -f "$tally" || -L "$tally" || ! -r "$tally" ]]; then

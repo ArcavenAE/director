@@ -24,6 +24,31 @@ set -euo pipefail
 : "${MARVEL_ROLE:?cast-launch: MARVEL_ROLE is set by marvel baseEnv; run under marvel}"
 : "${MARVEL_SESSION:?cast-launch: MARVEL_SESSION is set by marvel baseEnv; run under marvel}"
 
+# Refusals that go through refuse(): the message to stderr as before, and one line
+# to a per-seat file beside the spawn log, <state>/cast-<seat>.log (I-1074). stderr dies with the
+# pane, so a refused spawn left nothing to read afterwards. The file is append-only, one line per
+# refusal: seat=<seat> <UTC time> cast-launch refused: <message>. A failed write is ignored, so the
+# log never changes a refusal; the message never holds a credential, only names and paths.
+# Not through refuse(), so not in the file: the two : "${...:?}" checks above (no seat name yet), the
+# later : "${...:?}" checks for DIRECTOR_CLUSTER and TWIN_CWD, which stop with the shell's own message,
+# and the three Bedrock keychain refusals, whose block must stay byte-identical to claude-bedrock-launch.
+cast_log_seat="$MARVEL_SESSION"
+[[ "$cast_log_seat" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || cast_log_seat=unknown-seat
+cast_log_dir() { dirname "${WARDROBE_SPAWN_LOG:-$HOME/.local/state/wardrobe/spawn.log}"; }
+refuse() {
+  local msg line
+  # Everything after scheme:// up to the LAST @ of a whitespace-bounded URL is dropped (the userinfo, whatever
+  # "@" or "/" its password holds) before the message is printed or kept, so
+  # no caller can put a broker password on the terminal or on disk (review of #828).
+  # LC_ALL=C on sed, tr and cut: under a UTF-8 locale BSD sed and tr refuse a non-UTF-8 byte, which would empty the reason
+  # (the 600 is bytes; a multibyte character cut at the end of a long line is diagnostics only).
+  msg="$(printf '%s' "$1" | LC_ALL=C sed -E 's#([A-Za-z][A-Za-z0-9+.-]*://)[^[:space:]]*@#\1#g')"
+  echo "$msg" >&2
+  line="$(printf '%s' "${msg#cast-launch: }" | LC_ALL=C tr '\n' ' ' | LC_ALL=C cut -c1-600)"
+  { mkdir -p "$(cast_log_dir)" && umask 077 && printf 'seat=%s %s cast-launch refused: %s\n' "$cast_log_seat" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$line" >> "$(cast_log_dir)/cast-$cast_log_seat.log"; } 2>/dev/null || true
+  exit 1
+}
+
 # The wardrobe install root: a clean, read-only checkout at the commit the
 # operator names (precondition 1 wants a tag; until one exists WARDROBE_REF
 # records the sha the twin was cast from, and the spawn line carries tree=).
@@ -93,8 +118,7 @@ esac
 # carry no scope text of their own, so they need CAST_SCOPE; a cast without one
 # would be an unscoped builder, which is refused.
 if [[ ( "$MARVEL_ROLE" == scoped-builder || "$MARVEL_ROLE" == hardware-builder || "$MARVEL_ROLE" == usher-track-2-builder || "$MARVEL_ROLE" == usher-track-3-builder || "$MARVEL_ROLE" == builder-i804 || "$MARVEL_ROLE" == ab852-* ) && -z "$SCOPE" ]]; then
-  echo "cast-launch: role $MARVEL_ROLE needs CAST_SCOPE (its scope comes only from the private seat file); set CAST_SCOPE and cast again" >&2
-  exit 1
+  refuse "cast-launch: role $MARVEL_ROLE needs CAST_SCOPE (its scope comes only from the private seat file); set CAST_SCOPE and cast again"
 fi
 # The clean-room mode (wardrobe finding-wardrobe-keku items 1, 3 and 4). Chosen by
 # CAST_CLEAN_ROOM_DIR, an environment variable and not a flag, because every flag
@@ -122,9 +146,9 @@ fi
 # credential.
 CR_DIR="${CAST_CLEAN_ROOM_DIR:-}"
 CR_SETTINGS=""
-cr_fail() { echo "cast-launch: CAST_CLEAN_ROOM_DIR: $1; not starting the harness" >&2; exit 1; }
+cr_fail() { refuse "cast-launch: CAST_CLEAN_ROOM_DIR: $1; not starting the harness"; }
 if [[ -z "$CR_DIR" && "${CAST_CLEAN_ROOM_DRY_RUN:-0}" == 1 ]]; then
-  echo "cast-launch: CAST_CLEAN_ROOM_DRY_RUN=1 needs CAST_CLEAN_ROOM_DIR, the per-seat config directory the settings file is written in" >&2; exit 1
+  refuse "cast-launch: CAST_CLEAN_ROOM_DRY_RUN=1 needs CAST_CLEAN_ROOM_DIR, the per-seat config directory the settings file is written in"
 fi
 if [[ -n "$CR_DIR" ]]; then
   [[ "$CR_DIR" == /* ]] || cr_fail "'$CR_DIR' is not an absolute path"
@@ -200,16 +224,16 @@ esac
 # refusal there ends the cast below. An unset or empty value leaves the default mapping.
 if [[ -n "${CAST_IDENTITY:-}" ]]; then
   [[ "$CAST_IDENTITY" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] \
-    || { echo "cast-launch: CAST_IDENTITY '$CAST_IDENTITY' is not an identity id (lower-case letters, digits and single hyphens, starting with a letter); not starting the harness" >&2; exit 1; }
+    || { refuse "cast-launch: CAST_IDENTITY '$CAST_IDENTITY' is not an identity id (lower-case letters, digits and single hyphens, starting with a letter); not starting the harness"; }
   IDENTITY="$CAST_IDENTITY"
 fi
 
-[[ -d "$WARDROBE_ROOT/roles" ]] || { echo "cast-launch: no wardrobe root at $WARDROBE_ROOT (set WARDROBE_ROOT)" >&2; exit 1; }
+[[ -d "$WARDROBE_ROOT/roles" ]] || { refuse "cast-launch: no wardrobe root at $WARDROBE_ROOT (set WARDROBE_ROOT)"; }
 if [[ -z "$CR_DIR" ]]; then
-[[ -x "$SHIM_BIN" ]] || { echo "cast-launch: director shim not executable at $SHIM_BIN; build and install it there (cd cmd/director-mcp in the director checkout, then go build -o \"\$HOME/.director/bin/director-mcp\" .) or set DIRECTOR_SHIM_BIN to its path. Never point it inside a temporary directory: a scratchpad path is reaped and every later cast fails here" >&2; exit 1; }
+[[ -x "$SHIM_BIN" ]] || { refuse "cast-launch: director shim not executable at $SHIM_BIN; build and install it there (cd cmd/director-mcp in the director checkout, then go build -o \"\$HOME/.director/bin/director-mcp\" .) or set DIRECTOR_SHIM_BIN to its path. Never point it inside a temporary directory: a scratchpad path is reaped and every later cast fails here"; }
 fi
 slice_sh="$(dirname "$WARDROBE_ROOT")/scripts/slice.sh"
-[[ -x "$slice_sh" ]] || { echo "cast-launch: $slice_sh missing; the install root is a full checkout" >&2; exit 1; }
+[[ -x "$slice_sh" ]] || { refuse "cast-launch: $slice_sh missing; the install root is a full checkout"; }
 
 # The slice, and the spawn line as a side effect (precondition 3: a failed
 # log write is a refusal inside slice.sh). ALLOW_PROPOSAL=0 to cast ratified only.
@@ -230,21 +254,28 @@ export WARDROBE_SPAWN_LOG="$spawn_log"
 # refused cast leaves an older file untouched. Only then is the file read, and only
 # that exact line is exported; any other content is a refusal, never ignored.
 envout="$(mktemp "${TMPDIR:-/tmp}/cast-env-out.XXXXXX")" \
-  || { echo "cast-launch: cannot create the --env-out file; not starting the harness" >&2; exit 1; }
+  || { refuse "cast-launch: cannot create the --env-out file; not starting the harness"; }
 slice_args+=(--env-out "$envout")
-if ! slice="$("$slice_sh" "${slice_args[@]}")"; then
-  rm -f "$envout"; echo "cast-launch: slice.sh refused the cast; not starting the harness" >&2; exit 1
+# slice.sh's own words go to a per-seat file as well as the terminal, so the refusal log can carry
+# the reason (a writable install, a dirty tree). The file is rewritten by each cast.
+slice_errf="$(cast_log_dir)/cast-$cast_log_seat.slice-err"
+mkdir -p "$(cast_log_dir)" 2>/dev/null || slice_errf=/dev/null
+if ! slice="$("$slice_sh" "${slice_args[@]}" 2>"$slice_errf")"; then
+  slice_why=""
+  if [[ "$slice_errf" != /dev/null ]]; then cat "$slice_errf" >&2 || true; slice_why="$(head -n 3 "$slice_errf" 2>/dev/null | tr '\n' ' ')"; fi
+  rm -f "$envout"; refuse "cast-launch: slice.sh refused the cast; not starting the harness${slice_why:+ (slice.sh said: $slice_why)}"
 fi
+if [[ "$slice_errf" != /dev/null && -s "$slice_errf" ]]; then cat "$slice_errf" >&2 || true; fi
 # The script ends in exec, so no EXIT trap would run: the file goes as soon as it is read.
 # A cat that fails is a refusal: the substitution would otherwise take printf's status
 # and read an unreadable file as empty, starting the harness with auto memory on.
 envout_text="$(cat "$envout" && printf x)" \
-  || { rm -f "$envout"; echo "cast-launch: cannot read the --env-out file; not starting the harness" >&2; exit 1; }
+  || { rm -f "$envout"; refuse "cast-launch: cannot read the --env-out file; not starting the harness"; }
 envout_text="${envout_text%x}"; rm -f "$envout"
 case "$envout_text" in
   "") ;;
   "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"$'\n') export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1;;
-  *) echo "cast-launch: slice.sh wrote something other than CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 to the --env-out file; refusing, not starting the harness" >&2; exit 1;;
+  *) refuse "cast-launch: slice.sh wrote something other than CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 to the --env-out file; refusing, not starting the harness";;
 esac
 
 # In the clean-room mode none of the bus wiring below runs (no id, relay log, role, global
@@ -254,7 +285,7 @@ if [[ -z "$CR_DIR" ]]; then
 # the declared identity block exists; marvel wins if it already set it.
 export DIRECTOR_AGENT_ID="${DIRECTOR_AGENT_ID:-$MARVEL_SESSION}"
 if [[ ! "$DIRECTOR_AGENT_ID" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]]; then
-  echo "cast-launch: refusing id '$DIRECTOR_AGENT_ID'; it must match the closed class (R-76), never rewritten" >&2; exit 1
+  refuse "cast-launch: refusing id '$DIRECTOR_AGENT_ID'; it must match the closed class (R-76), never rewritten"
 fi
 # The relay log (director#634). The shim's inbox_summary joins a reply to its ask
 # through the relay log and warns, on every call, when it finds none. The seat is
@@ -282,7 +313,7 @@ fi
 # senders address; marvel wins if it already set DIRECTOR_ROLE.
 export DIRECTOR_ROLE="${DIRECTOR_ROLE:-$MARVEL_ROLE}"
 if [[ ! "$DIRECTOR_ROLE" =~ ^[A-Za-z0-9_-]+$ ]]; then
-  echo "cast-launch: refusing role '$DIRECTOR_ROLE'; the class is [A-Za-z0-9_-] (R-76), never rewritten" >&2; exit 1
+  refuse "cast-launch: refusing role '$DIRECTOR_ROLE'; the class is [A-Za-z0-9_-] (R-76), never rewritten"
 fi
 # The seat's lineage (B2-R1, sim/design/asks-die-unread.md section 3). marvel
 # sets MARVEL_PREDECESSOR to "<workspace>/<id>" for a seat a shift, a wake or a
@@ -339,13 +370,13 @@ if [[ -n "${DIRECTOR_GLOBAL_DOMAIN:-}" && -n "$GROLE" ]]; then
   # both are interpolated into the mcp_json below, so each takes the same class
   # check the id takes: rejected, never rewritten (R-76).
   if [[ ! "$DIRECTOR_GLOBAL_DOMAIN" =~ ^[A-Za-z0-9_-]+$ ]]; then
-    echo "cast-launch: refusing DIRECTOR_GLOBAL_DOMAIN '$DIRECTOR_GLOBAL_DOMAIN'; the class is [A-Za-z0-9_-] (R-76)" >&2; exit 1
+    refuse "cast-launch: refusing DIRECTOR_GLOBAL_DOMAIN '$DIRECTOR_GLOBAL_DOMAIN'; the class is [A-Za-z0-9_-] (R-76)"
   fi
   if [[ ! "$DIRECTOR_CLUSTER" =~ ^[A-Za-z0-9_-]+$ ]]; then
-    echo "cast-launch: refusing DIRECTOR_CLUSTER '$DIRECTOR_CLUSTER'; the class is [A-Za-z0-9_-] (R-76)" >&2; exit 1
+    refuse "cast-launch: refusing DIRECTOR_CLUSTER '$DIRECTOR_CLUSTER'; the class is [A-Za-z0-9_-] (R-76)"
   fi
   if [[ -n "${DIRECTOR_GLOBAL_ROLE:-}" && "${DIRECTOR_GLOBAL_ROLE}" != "$GROLE" ]]; then
-    echo "cast-launch: DIRECTOR_GLOBAL_ROLE='$DIRECTOR_GLOBAL_ROLE' in the environment contradicts the cast (role/$WROLE derives '$GROLE'); the global role comes from the cast, not from the daemon" >&2; exit 1
+    refuse "cast-launch: DIRECTOR_GLOBAL_ROLE='$DIRECTOR_GLOBAL_ROLE' in the environment contradicts the cast (role/$WROLE derives '$GROLE'); the global role comes from the cast, not from the daemon"
   fi
   export DIRECTOR_GLOBAL_DOMAIN DIRECTOR_CLUSTER
   export DIRECTOR_GLOBAL_ROLE="$GROLE"
@@ -444,7 +475,7 @@ fi
 if [[ "$GROLE" == supervisor && -n "$GLOBAL_ADDR" ]]; then
   peer="${DIRECTOR_PEER_CLUSTER:-}"
   if [[ -n "$peer" && ! "$peer" =~ ^[A-Za-z0-9_-]+$ ]]; then
-    echo "cast-launch: refusing DIRECTOR_PEER_CLUSTER '$peer'; the class is [A-Za-z0-9_-] (R-76)" >&2; exit 1
+    refuse "cast-launch: refusing DIRECTOR_PEER_CLUSTER '$peer'; the class is [A-Za-z0-9_-] (R-76)"
   fi
   if [[ -n "$peer" && "$peer" != "$DIRECTOR_CLUSTER" ]]; then reach="global://$peer/supervisor"; else reach="global://director"; fi
   startup_note="After the ruling 84 echo, as a startup duty: send one reach test to $reach, note whether an ack came back and how long it took, and report both to global://director. It is a check, not a gate: route as usual whatever it shows (director#180)."
@@ -517,7 +548,7 @@ set -- ${passthrough[@]+"${passthrough[@]}"}
 # ships. Never bypass the dialog with dangerous permissions: the twin runs at
 # the read floor.
 TWIN_CWD="${TWIN_CWD:?cast-launch: set TWIN_CWD to a directory the harness trusts on THIS host; there is no default, so a wrong same-named path cannot launch a session in the wrong place silently}"
-cd "$TWIN_CWD" || { echo "cast-launch: cannot cd to $TWIN_CWD (set TWIN_CWD to a trusted workspace)" >&2; exit 1; }
+cd "$TWIN_CWD" || { refuse "cast-launch: cannot cd to $TWIN_CWD (set TWIN_CWD to a trusted workspace)"; }
 
 # Pre-flight the bus before the harness starts (finding-166, candidate R-93):
 # the shim as an MCP server exits nonzero on an unreachable or unprovisioned
@@ -528,7 +559,8 @@ cd "$TWIN_CWD" || { echo "cast-launch: cannot cd to $TWIN_CWD (set TWIN_CWD to a
 if [[ -z "$CR_DIR" ]]; then
 DIRECTOR_TEAM="$DIRECTOR_TEAM" DIRECTOR_WORKSPACE="$DIRECTOR_WORKSPACE" NATS_URL="$NATS_URL" \
   "$SHIM_BIN" --preflight \
-  || { echo "cast-launch: bus pre-flight failed for agent://$DIRECTOR_TEAM/$DIRECTOR_AGENT_ID on $NATS_URL; not starting the harness (finding-166)" >&2; exit 1; }
+  || { bus_hp="${NATS_URL#*://}"; bus_hp="${bus_hp##*@}"; bus_hp="${bus_hp%%/*}"
+       refuse "cast-launch: bus pre-flight failed for agent://$DIRECTOR_TEAM/$DIRECTOR_AGENT_ID on $bus_hp; not starting the harness (finding-166)"; }
 fi
 
 # The Bedrock key (the operator's ruling, relayed by director on 2026-10-08). When
@@ -586,16 +618,16 @@ settings_args=()
 overlay_file="$MARVEL_OVERLAY_ROOT/by-role/$MARVEL_ROLE.json"
 if [[ -z "$CR_DIR" && -f "$overlay_file" ]]; then
   command -v jq >/dev/null 2>&1 \
-    || { echo "cast-launch: jq is required to attach a backend overlay but is not installed; not starting the harness (finding-166)" >&2; exit 1; }
+    || { refuse "cast-launch: jq is required to attach a backend overlay but is not installed; not starting the harness (finding-166)"; }
   jq -e . "$overlay_file" >/dev/null 2>&1 \
-    || { echo "cast-launch: backend overlay $overlay_file is not valid JSON; not starting the harness (finding-166)" >&2; exit 1; }
+    || { refuse "cast-launch: backend overlay $overlay_file is not valid JSON; not starting the harness (finding-166)"; }
   # marvel's projected policy is the last --settings already in "$@" (if any).
   policy_settings=""; prev=""
   for a in "$@"; do [[ "$prev" == "--settings" ]] && policy_settings="$a"; prev="$a"; done
   merged="$(mktemp "${TMPDIR:-/tmp}/cast-overlay.XXXXXX")"
   if [[ -n "$policy_settings" && -f "$policy_settings" ]]; then
     jq -s '.[0] * .[1]' "$policy_settings" "$overlay_file" > "$merged" \
-      || { echo "cast-launch: failed to merge marvel policy $policy_settings with backend overlay $overlay_file; not starting the harness (finding-166)" >&2; exit 1; }
+      || { refuse "cast-launch: failed to merge marvel policy $policy_settings with backend overlay $overlay_file; not starting the harness (finding-166)"; }
   else
     cp "$overlay_file" "$merged"
   fi
@@ -644,7 +676,9 @@ fi
 if [[ -n "$CR_DIR" ]]; then
   echo "cast-launch: $MARVEL_SESSION -> role/$WROLE CLEAN ROOM, no director shim, CLAUDE_CONFIG_DIR $CR_DIR, cwd $TWIN_CWD$bedrock_note" >&2
 else
-echo "cast-launch: $MARVEL_SESSION -> role/$WROLE identity=${IDENTITY:-none} as agent://$DIRECTOR_TEAM/$DIRECTOR_AGENT_ID${GLOBAL_ADDR:+ and $GLOBAL_ADDR} on $NATS_URL, cwd $TWIN_CWD$cue_note$devch_note$bedrock_note" >&2
+# The banner reaches the pane, and so any stored pane tail: name the broker as host:port, never the URL.
+banner_hp="${NATS_URL#*://}"; banner_hp="${banner_hp##*@}"; banner_hp="${banner_hp%%/*}"
+echo "cast-launch: $MARVEL_SESSION -> role/$WROLE identity=${IDENTITY:-none} as agent://$DIRECTOR_TEAM/$DIRECTOR_AGENT_ID${GLOBAL_ADDR:+ and $GLOBAL_ADDR} on $banner_hp, cwd $TWIN_CWD$cue_note$devch_note$bedrock_note" >&2
 fi
 # The role mark (aae-orc-20062): this pid survives the exec, so it is the
 # shim's parent pid; the shim holds a director identity only with it.
