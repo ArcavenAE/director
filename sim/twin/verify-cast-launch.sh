@@ -155,6 +155,43 @@ else
     || bad "cluster class refusal" "$(cat "$root/out/stderr")"
 fi
 
+# --- 10b. a folder the host has not trusted is refused, never launched into (I-1059) -----
+# claude stops a new seat at "Is this a project you created or one you trust?" and waits for a
+# person. The launcher neither answers that dialog nor pre-accepts trust (trusting a folder is
+# the operator's call); where the host's own record says the folder is not trusted it refuses
+# with a plain error. No record at all is unknown, not untrusted, and launches as before.
+trust_cast() { # $1 = JSON text for HOME/.claude.json, or "none"
+  local h="$root/trusthome"; mkdir -p "$h"; rm -f "$h/.claude.json" "$root/out/claude.args"
+  [[ "$1" == none ]] || printf '%s\n' "$1" > "$h/.claude.json"
+  env -i PATH="$root/bin:/usr/bin:/bin" HOME="$h" TMPDIR="$root" \
+    MARVEL_ROLE=builder MARVEL_SESSION=verify-trust-0 \
+    WARDROBE_ROOT="$root/wardrobe/contents" DIRECTOR_SHIM_BIN="$root/bin/director-mcp" TWIN_CWD="$root" \
+    DIRECTOR_TEAM=fleet DIRECTOR_WORKSPACE=verifyws \
+    "$LAUNCH" >"$root/out/stdout" 2>"$root/out/stderr"
+}
+if trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":false}}}"; then
+  bad "trust: a folder recorded as not trusted was launched into" "$(cat "$root/out/stderr")"
+else
+  grep -q "not trusted" "$root/out/stderr" && grep -q "$root" "$root/out/stderr" && [[ ! -e "$root/out/claude.args" ]] \
+    && ok "trust: a folder recorded as not trusted is refused with a plain error and no harness starts" \
+    || bad "trust: refusal message or a harness started" "$(cat "$root/out/stderr")"
+fi
+if trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":true}}}"; then
+  ok "trust: a folder recorded as trusted launches"
+else
+  bad "trust: a trusted folder was refused" "$(cat "$root/out/stderr")"
+fi
+if trust_cast none; then
+  ok "trust: with no host record the launcher does not guess and launches"
+else
+  bad "trust: no record was refused" "$(cat "$root/out/stderr")"
+fi
+if trust_cast "{\"projects\":{\"$(dirname "$root")\":{\"hasTrustDialogAccepted\":true}}}"; then
+  ok "trust: a folder under a trusted parent launches"
+else
+  bad "trust: a folder under a trusted parent was refused" "$(cat "$root/out/stderr")"
+fi
+
 # --- 11. the shim default resolves under ~/.director, no env var needed ------
 mkdir -p "$root/.director/bin"
 cp "$root/bin/director-mcp" "$root/.director/bin/director-mcp"
