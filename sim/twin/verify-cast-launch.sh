@@ -188,6 +188,11 @@ else
     && ok "trust: a folder recorded as not trusted is refused with a plain error and no harness starts" \
     || bad "trust: refusal message or a harness started" "$(cat "$root/out/stderr")"
 fi
+# the error names the folder and the one step that trusts it, so a re-cast is one act
+trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":false}}}" || true
+grep -q "cd $root" "$root/out/stderr" && grep -q "Yes, I trust this folder" "$root/out/stderr" && grep -q "claude" "$root/out/stderr" \
+  && ok "trust: the refusal names the folder and the step that trusts it" \
+  || bad "trust: the refusal does not name the folder and the trusting step" "$(cat "$root/out/stderr")"
 if trust_cast "{\"projects\":{\"$root\":{\"hasTrustDialogAccepted\":true}}}"; then
   ok "trust: a folder recorded as trusted launches"
 else
