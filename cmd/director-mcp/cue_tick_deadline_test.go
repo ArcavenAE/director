@@ -122,3 +122,44 @@ func TestCueRunStaysQuietWhenTicksFinish(t *testing.T) {
 		t.Errorf("stall note for ticks that finish: %q", log.text())
 	}
 }
+
+// allStuckSource blocks every count call until released, ignoring its context.
+type allStuckSource struct {
+	calls   atomic.Int64
+	release chan struct{}
+}
+
+func (s *allStuckSource) count(context.Context) (uint64, error) {
+	s.calls.Add(1)
+	<-s.release
+	return 0, nil
+}
+
+func (s *allStuckSource) oldestMeta(context.Context) (*cueMeta, error) { return nil, nil }
+
+// The bound on ticks left behind: when every call blocks, the watcher starts
+// tickMaxAbandoned ticks and then no more, however many polls pass, and says so.
+func TestCueRunStartsNoMoreThanTheBoundOfBlockedTicks(t *testing.T) {
+	src := &allStuckSource{release: make(chan struct{})}
+	t.Cleanup(func() { close(src.release) })
+	cfg := defaultCueConfig()
+	cfg.Enabled = true
+	cfg.Poll = 20 * time.Millisecond
+	c := newCue(cfg, src, func(map[string]any) {}, func([]string, string) {}, time.Now, func() string { return "nonce" })
+	if _, ch := c.handshake("2025-11-25"); !ch {
+		t.Fatal("handshake did not declare the channel")
+	}
+	log := &syncLog{}
+	c.logf = log.logf
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go c.run(ctx)
+
+	time.Sleep(1500 * time.Millisecond)
+	if n := src.calls.Load(); n != 3 {
+		t.Fatalf("count was called %d time(s) with every call blocked over 1.5 s, want exactly 3 (the bound of abandoned ticks)", n)
+	}
+	if !strings.Contains(log.text(), "cue tick") {
+		t.Errorf("no stall line in the log: %q", log.text())
+	}
+}

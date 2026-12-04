@@ -36,6 +36,11 @@ const (
 	// bound (pendingAgeBound). The row's pending_age_note names the age.
 	// Diagnostic only: nothing waits on it.
 	flagPendingAgeOver = "pending-age-over"
+	// flagNoCue: the row has polled_at, so the seat is an interactive session
+	// that reads its mail, and no cue field, so nothing will wake it. The row's
+	// cue_note says why that can happen. Headless and scheduled runs never
+	// call wait_for_message, carry no polled_at, and are not flagged.
+	flagNoCue = "no-cue"
 )
 
 // inboxDurableName is the name of a local session's durable on AGENT_INBOX.
@@ -91,6 +96,24 @@ func flagRows(ctx context.Context, rows []map[string]any, check func(ctx context
 // flagged pending-age-over, with the age in the row's pending_age_note. A row at
 // the bound is not over it.
 func flagsOfAge(row map[string]any) []string {
+	return append(flagsOfAgeOnly(row), flagsOfCue(row)...)
+}
+
+// flagsOfCue is the no-cue flag: a row that has polled and publishes no cue
+// field. A seat cast with DIRECTOR_CUE=0 publishes none, and neither does a shim
+// older than the cue, so the row alone cannot say which; the note names both.
+func flagsOfCue(row map[string]any) []string {
+	if _, polled := row["polled_at"]; !polled {
+		return nil
+	}
+	if _, has := row["cue"]; has {
+		return nil
+	}
+	row["cue_note"] = "the seat has polled and publishes no cue field: it was cast with DIRECTOR_CUE=0 or runs a shim older than the cue, so a message sent to it will not wake it"
+	return []string{flagNoCue}
+}
+
+func flagsOfAgeOnly(row map[string]any) []string {
 	v, ok := row["oldest_pending_s"]
 	if !ok {
 		return []string{flagPendingAgeUnreported}
