@@ -2102,6 +2102,8 @@ done
 # <state>/cast-<seat>.log beside the spawn log: append-only, one line per refusal, the seat, the
 # time (UTC) and the refusal.
 castlog_of() { printf '%s/.local/state/wardrobe/cast-verify-%s-0.log' "$root" "$1"; }
+# Earlier cases in this script refuse these seats too, so each case starts from an empty file.
+castlog_reset() { mkdir -p "$(dirname "$(castlog_of "$1")")"; : > "$(castlog_of "$1")"; }
 castlog_ok() { # role, text the line must hold
   local f lines
   f="$(castlog_of "$1")"
@@ -2113,15 +2115,17 @@ castlog_ok() { # role, text the line must hold
   grep -qF -- "$2" "$f" || { echo "line lacks '$2': $(cat "$f")"; return 1; }
 }
 # a slice.sh refusal (the writable-install case that crashed a seat), with slice.sh's own words
-envout_reset; : > "$root/out/slice.refuse"
+envout_reset; : > "$root/out/slice.refuse"; castlog_reset maintainer
 if cast maintainer; then bad "a slice.sh refusal: the launch succeeded"
 elif why="$(castlog_ok maintainer 'refusing: stub')"; then ok "a slice.sh refusal leaves one line naming the seat, the time and slice.sh's own refusal"
 else bad "a slice.sh refusal leaves one line in the per-seat file" "$why"; fi
 envout_reset
 # a refusal made by this script before slice.sh runs
+castlog_reset scoped-builder
 if cast scoped-builder; then bad "an unscoped scoped-builder: the launch succeeded"
 elif why="$(castlog_ok scoped-builder CAST_SCOPE)"; then ok "a CAST_SCOPE refusal leaves one line naming CAST_SCOPE"
 else bad "a CAST_SCOPE refusal leaves one line in the per-seat file" "$why"; fi
+castlog_reset sideshow-builder
 if cast sideshow-builder DIRECTOR_AGENT_ID=Bad_Id; then bad "a bad bus id: the launch succeeded"
 elif why="$(castlog_ok sideshow-builder 'refusing id')"; then ok "a bus id refusal leaves one line naming the id"
 else bad "a bus id refusal leaves one line in the per-seat file" "$why"; fi
@@ -2130,7 +2134,7 @@ if cast envoy; then
   [[ ! -e "$(castlog_of envoy)" ]] && ok "a cast that starts leaves no refusal file" || bad "a cast that starts left a refusal file" "$(cat "$(castlog_of envoy)")"
 else bad "control cast of envoy" "$(cat "$root/out/stderr")"; fi
 # append-only: a second refusal adds a line and keeps the first
-: > "$root/out/slice.refuse"
+: > "$root/out/slice.refuse"; castlog_reset marvel-builder
 cast marvel-builder >/dev/null 2>&1 || true
 first="$(cat "$(castlog_of marvel-builder)" 2>/dev/null || true)"
 cast marvel-builder >/dev/null 2>&1 || true
