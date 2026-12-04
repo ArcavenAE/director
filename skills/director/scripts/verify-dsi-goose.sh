@@ -125,8 +125,17 @@ mkdir -p "$root/wrap" "$root/ctl"
 cp "$db" "$root/ctl/sessions.db"
 printf '%s\n' '#!/usr/bin/env bash' 'if [[ -n "${DSI_GOOSE_DB:-}" ]]; then printf x >>"$DSI_GOOSE_DB"; fi' "exec \"$DSI\" \"\$@\"" >"$root/wrap/dsi"
 chmod +x "$root/wrap/dsi"
-ctl_out="$(DSI="$root/wrap/dsi" section_db "$root/ctl/sessions.db" || true)"
-grep -q '^FAIL' <<<"$ctl_out" && ok "control: a dsi that writes the store on the DSI_GOOSE_DB path is caught" || bad "control: a dsi that writes the store on the DSI_GOOSE_DB path is caught"
+# caught <wrapper dsi>: 0 when section_db, run with that dsi on a copy of the store, reports a FAIL.
+caught() {
+  local o
+  o="$(DSI="$1" section_db "$root/ctl/sessions.db" || true)"
+  grep -q '^FAIL' <<<"$o"
+}
+caught "$root/wrap/dsi" && ok "control: a dsi that writes the store on the DSI_GOOSE_DB path is caught" || bad "control: a dsi that writes the store on the DSI_GOOSE_DB path is caught"
+# control of the control: a dsi that fails and writes nothing must not count as a catch
+printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"$root/wrap/dsi-exit1"
+chmod +x "$root/wrap/dsi-exit1"
+caught "$root/wrap/dsi-exit1" && bad "control: a dsi that exits 1 and writes nothing is not a catch of a store write" || ok "control: a dsi that exits 1 and writes nothing is not a catch of a store write"
 
 # no store at all
 if run "GOOSE_PATH_ROOT=$root/none" -- --adapters=goose; then ok "dsi runs with no goose store"; else bad "dsi runs with no goose store" "$(cat "$root/out")"; fi
