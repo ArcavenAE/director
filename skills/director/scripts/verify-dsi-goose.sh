@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Prove dsi reads goose sessions and lists goose beside the other adapters.
+#
+# No goose session was read to write this. The fixtures are built from what
+# marvel's design notes record about goose's session store (marvel
+# docs/design/goose-adapter-v1.md, rows G11, G12, P4, P5, section 5): the store
+# is <data>/sessions/sessions.db; a session id looks like YYYYMMDD_N; a row
+# carries a working_dir, a session_type (User or not) and a parent_session_id; a
+# private GOOSE_PATH_ROOT moves the data directory. The timestamp column names
+# (created_at, updated_at) are an assumption: the notes do not name them, so the
+# reader probes the table for them and the fixture carries both text and epoch
+# values. A real goose store may differ, and this check says nothing about one.
+#
+# Covered:
+#  - goose is a registered adapter: it is in the default run, has a capability
+#    row, and has a row in the roster table;
+#  - a User session with no parent is listed, with its id, name and working_dir;
+#  - a session with a parent and a session whose type is not User are not;
+#  - a session older than the window is not;
+#  - a table with a column the reader does not know still reads;
+#  - a missing store is an empty result, not an error;
+#  - the store file is not touched (same bytes, no -wal or -shm beside it);
+#  - reference/adapters.md names goose in its table and in "Where each adapter reads".
+#
+# The scratch directory lives under TMPDIR and is left in place; this script deletes nothing.
+#
+# Usage: skills/director/scripts/verify-dsi-goose.sh   Exit nonzero on any miss.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DSI="${DSI:-$here/dsi}"
+ADAPTERS_MD="${ADAPTERS_MD:-$here/../reference/adapters.md}"
+command -v python3 >/dev/null 2>&1 || { echo "python3 not on PATH"; exit 2; }
+[[ -x "$DSI" ]] || { echo "dsi not executable at $DSI"; exit 2; }
+
+pass=0; fail=0
+ok()  { echo "PASS $1"; pass=$((pass+1)); }
+bad() { echo "FAIL $1${2:+ -- $2}"; fail=$((fail+1)); }
+
+root="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/dsi-goose-verify.XXXXXX")" && pwd -P)"
+home="$root/home"; state="$root/state"
+mkdir -p "$home" "$state" "$root/goose/data/sessions"
+db="$root/goose/data/sessions/sessions.db"
+
+# The fixture store. Built with the standard library only.
+python3 -I - "$db" <<'PY'
+import sqlite3, sys, time
+db = sys.argv[1]
+now = time.time()
+def text(epoch):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(epoch))
+con = sqlite3.connect(db)
+con.execute("""create table sessions (
+  id text primary key, name text, working_dir text, session_type text,
+  parent_session_id text, created_at text, updated_at text, extra_unknown text)""")
+rows = [
+  # id, name, working_dir, type, parent, created, updated
+  ("20261204_1", "build the thing", "/work/alpha", "User", None, text(now - 7200), text(now - 600)),
+  ("20261204_2", "second, epoch stamps", "/work/beta", "User", "", str(now - 7000), str(now - 300)),
+  ("20261204_3", "a subagent run", "/work/alpha", "SubAgent", "20261204_1", text(now - 3000), text(now - 120)),
+  ("20261204_4", "a child of a user session", "/work/alpha", "User", "20261204_1", text(now - 3000), text(now - 100)),
+  ("20200101_1", "long ago", "/work/old", "User", None, text(now - 86400 * 400), text(now - 86400 * 400)),
+]
+for r in rows:
+    con.execute("insert into sessions values (?,?,?,?,?,?,?,?)", r + ("x",))
+con.commit()
+con.close()
+PY
+before="$(shasum -a 256 "$db" | cut -d' ' -f1)"
+
+run() { # run <extra env...> -- <dsi args...>: HOME is the scratch home, state is scratch
+  local envs=()
+  while [[ $# -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done
+  shift
+  env -i PATH="$PATH" HOME="$home" DIRECTOR_STATE="$state" ${envs[@]+"${envs[@]}"} "$DSI" "$@" >"$root/out" 2>&1
+}
+js() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$state/sessions.json" "$1"; }
+
+# the default run, with the store found through a private root
+if run "GOOSE_PATH_ROOT=$root/goose" --; then ok "dsi runs with a goose store in a private root"; else bad "dsi runs with a goose store in a private root" "$(cat "$root/out")"; fi
+[[ "$(js '"goose" in d["adapters"]')" == True ]] && ok "goose is in the default adapter list" || bad "goose is in the default adapter list" "$(js 'd["adapters"]')"
+[[ "$(js 'd["capabilities"].get("goose", {}).get("identity")')" == yes ]] && ok "goose has a capability row" || bad "goose has a capability row"
+[[ "$(js 'd["adapter_errors"]')" == "{}" ]] && ok "no adapter reports an error" || bad "no adapter reports an error" "$(js 'd["adapter_errors"]')"
+ids="$(js '",".join(sorted(s["session_id"] for s in d["sessions"] if s["adapter"] == "goose"))')"
+[[ "$ids" == "20261204_1,20261204_2" ]] && ok "the two User sessions with no parent are listed, and nothing else" || bad "the two User sessions with no parent are listed, and nothing else" "got: $ids"
+[[ "$(js 'next((s["cwd"] for s in d["sessions"] if s["session_id"] == "20261204_1"), "")')" == /work/alpha ]] && ok "the working_dir is the cwd" || bad "the working_dir is the cwd"
+[[ "$(js 'next((s["summary"] for s in d["sessions"] if s["session_id"] == "20261204_1"), "")')" == "build the thing" ]] && ok "the session name is the summary" || bad "the session name is the summary"
+[[ "$(js 'next((s["address"] for s in d["sessions"] if s["session_id"] == "20261204_1"), "x")')" == "" ]] && ok "goose supplies no address" || bad "goose supplies no address"
+grep -qE '^\| goose \| 2 \|' "$state/roster.md" && ok "the roster table has a goose row with 2 sessions" || bad "the roster table has a goose row with 2 sessions"
+
+# the store is read, never written
+after="$(shasum -a 256 "$db" | cut -d' ' -f1)"
+[[ "$before" == "$after" ]] && ok "the store file has the same bytes after the run" || bad "the store file has the same bytes after the run"
+left="$(find "$root/goose" \( -name '*-wal' -o -name '*-shm' -o -name '*-journal' \) | wc -l | tr -d ' ')"
+[[ "$left" == 0 ]] && ok "no -wal, -shm or -journal file appeared beside the store" || bad "no -wal, -shm or -journal file appeared beside the store" "$left found"
+
+# an explicit store path, with no private root
+if run "DSI_GOOSE_DB=$db" -- --adapters=goose; then ok "dsi runs with DSI_GOOSE_DB"; else bad "dsi runs with DSI_GOOSE_DB" "$(cat "$root/out")"; fi
+[[ "$(js 'len([s for s in d["sessions"] if s["adapter"] == "goose"])')" == 2 ]] && ok "DSI_GOOSE_DB names the store" || bad "DSI_GOOSE_DB names the store"
+
+# no store at all
+if run "GOOSE_PATH_ROOT=$root/none" -- --adapters=goose; then ok "dsi runs with no goose store"; else bad "dsi runs with no goose store" "$(cat "$root/out")"; fi
+[[ "$(js 'len(d["sessions"])')" == 0 && "$(js 'd["adapter_errors"]')" == "{}" ]] && ok "a missing store is an empty result, not an error" || bad "a missing store is an empty result, not an error"
+
+# the reference
+grep -qE '^\| goose \|' "$ADAPTERS_MD" && ok "adapters.md has a goose row in the table" || bad "adapters.md has a goose row in the table"
+grep -qE '^- \*\*goose\*\*' "$ADAPTERS_MD" && ok "adapters.md says where goose is read" || bad "adapters.md says where goose is read"
+
+echo "$pass passed, $fail failed (scratch: $root)"
+[[ "$fail" -eq 0 ]]
