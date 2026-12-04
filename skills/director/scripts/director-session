@@ -45,7 +45,9 @@
 #                       Not combined with --own-config.
 #   --harness NAME      with --marvel-role: claude (the default) or codex. codex
 #                       has no channel flag, so codex with --receiver or --channel
-#                       is refused.
+#                       is refused. opencode, crush and goose, which dsi inventories,
+#                       are refused with "not started by this script: no launcher";
+#                       any other name is refused as one dsi does not inventory.
 #   -h, --help          this text.
 #
 # The channel server name, in the default mode: read from your Claude config
@@ -110,9 +112,12 @@ if [[ $marvel_role -eq 1 && -n "$own_id" ]]; then
   echo "director-session: --marvel-role takes its id from the seat's env, so it is not combined with --own-config" >&2; exit 1
 fi
 harness="${harness:-claude}"
+# verify-director-session.sh reads the refused names below and dsi's ADAPTERS table, and misses on a name in one and not the other.
 case "$harness" in
   claude|codex) ;;
-  *) echo "director-session: --harness is claude or codex, not '$harness'" >&2; exit 1;;
+  opencode|crush|goose)
+    echo "director-session: --harness $harness is not started by this script: it has no launcher here (dsi inventories $harness, but this script starts only claude and codex)" >&2; exit 1;;
+  *) echo "director-session: --harness '$harness': dsi does not inventory it, and this script starts only claude and codex" >&2; exit 1;;
 esac
 command -v "$harness" >/dev/null 2>&1 || { echo "director-session: $harness is not on PATH" >&2; exit 1; }
 
