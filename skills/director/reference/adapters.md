@@ -14,14 +14,15 @@ failure class (a tool that answers confidently without having checked).
 | codex | yes | no | no | no | yes | no |
 | opencode | yes | no | no | no | metadata only | no |
 | crush | yes | no | no | no | metadata only | no |
+| goose | yes | no | no | no | metadata only | no |
 
-**Only Claude Code exposes presence or an address.** The other three can be
+**Only Claude Code exposes presence or an address.** The other four can be
 read and cannot be reached. This is finding-144's liveness requirement
 reappearing as a measurement instead of an argument, and it is the reason
 director cannot be a thin wrapper over any one harness's local features.
 
 No harness supplies a terminal signal distinguishing "finished" from "died".
-All four leave the reader to infer it from file mtimes and process state,
+All five leave the reader to infer it from file mtimes and process state,
 which is exactly the state-from-proxy defect finding-144 named at two layers.
 
 ## Where each adapter reads
@@ -42,6 +43,23 @@ which is exactly the state-from-proxy defect finding-144 named at two layers.
 - **crush** - `~/.local/share/crush/projects.json` registers each project's
   `data_dir`; the sessions live in `<data_dir>/crush.db`, table `sessions`
   (id, title, message_count, cost, created_at, updated_at, todos).
+- **goose** - `<data>/sessions/sessions.db`, table `sessions`, opened
+  read-only. Written from marvel's design notes (goose-adapter-v1.md, G9, G11,
+  G12, P4, P5) and a fixture built from them; no goose session has been read,
+  run or installed to write it. The notes give these columns: `id`
+  (`YYYYMMDD_N`), `working_dir`, `session_type` and `parent_session_id`. The
+  adapter needs `id` and `working_dir`, and uses `name`, `created_at` and
+  `updated_at` when the table has them; those three names are an assumption the
+  notes do not settle. It lists User sessions with no parent, as marvel's own
+  reader picks a launch's row.
+  **Where the store is:** dsi has no source for goose's default data directory,
+  so it does not guess one. It reads `DSI_GOOSE_DB` (the file) or an absolute
+  `GOOSE_PATH_ROOT` (goose ignores a relative one), taking
+  `<root>/data/sessions/sessions.db`, where `data` is inferred from goose
+  putting its config at `<root>/config`. With neither set, dsi reports that
+  goose sessions are not located: `adapter_notes.goose` in sessions.json, a line
+  under the roster table, and a NOTE on its run output. That is not an error and
+  not an empty result; it means dsi did not look.
 
 ## Gotchas found while writing these
 

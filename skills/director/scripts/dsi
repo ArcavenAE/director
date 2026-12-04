@@ -15,7 +15,7 @@ address, and the rest supply history alone.
 Prototype instrument. It reads harness internals that director must not
 depend on later; the capability table is the durable part, not the paths.
 """
-import json, os, re, sqlite3, sys, time, glob, tempfile
+import datetime, json, os, re, sqlite3, sys, time, glob, tempfile
 
 HOME = os.path.expanduser("~")
 STATE = os.environ.get("DIRECTOR_STATE") or f"{HOME}/.director/state"
@@ -35,7 +35,14 @@ CAPS = {
                  "inbox": "no", "transcript": "metadata only", "terminal": "no"},
     "crush": {"identity": "yes", "presence": "no", "liveness": "no",
               "inbox": "no", "transcript": "metadata only", "terminal": "no"},
+    "goose": {"identity": "yes", "presence": "no", "liveness": "no",
+              "inbox": "no", "transcript": "metadata only", "terminal": "no"},
 }
+
+# One line per adapter that has something to say that is not an error: an
+# adapter that could not look, as opposed to one that looked and found nothing.
+# Written into sessions.json as adapter_notes and into the roster.
+NOTES = {}
 
 
 def atomic_write(path, text):
@@ -411,8 +418,94 @@ def adapter_crush():
     return out
 
 
+def _ts_any(v):
+    """Epoch seconds from a number (seconds or milliseconds) or from the text a
+    sqlite TIMESTAMP column holds ("YYYY-MM-DD HH:MM:SS", an ISO form, a trailing
+    Z or an offset). A naive text value is read as UTC. 0.0 when it is neither."""
+    t = _ts(v)
+    if t:
+        return t
+    if not isinstance(v, str) or not v.strip():
+        return 0.0
+    s = v.strip()
+    if s.endswith(("Z", "z")):
+        s = s[:-1] + "+00:00"
+    try:
+        d = datetime.datetime.fromisoformat(s)
+    except ValueError:
+        return 0.0
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=datetime.timezone.utc)
+    return d.timestamp()
+
+
+GOOSE_NOT_LOCATED = ("goose sessions are not located: set an absolute GOOSE_PATH_ROOT "
+                     "or DSI_GOOSE_DB (dsi has no source for goose's default data directory)")
+
+
+def _goose_db():
+    """The goose session store, or "" when nothing names one. DSI_GOOSE_DB is the
+    file itself. GOOSE_PATH_ROOT is goose's private root and counts only when it is
+    absolute, as goose itself ignores a relative one (marvel goose-adapter-v1.md,
+    G9); the store is then <root>/data/sessions/sessions.db, where "data" is
+    inferred from goose putting its config at <root>/config. No default location
+    is guessed: the notes do not give one."""
+    explicit = os.environ.get("DSI_GOOSE_DB")
+    if explicit:
+        return explicit
+    root = os.environ.get("GOOSE_PATH_ROOT") or ""
+    if root and os.path.isabs(root):
+        return f"{root}/data/sessions/sessions.db"
+    return ""
+
+
+def adapter_goose():
+    """goose. One sqlite store, <data>/sessions/sessions.db, read-only. Written
+    from marvel's design notes and a fixture built from them, never from a goose
+    session: the columns it needs are id and working_dir; name, session_type,
+    parent_session_id, created_at and updated_at are used when the table has them.
+    Only User sessions with no parent are listed, as marvel's own reader picks a
+    launch's row. No presence, no address, no transcript."""
+    db = _goose_db()
+    if not db:
+        NOTES["goose"] = GOOSE_NOT_LOCATED
+        return []
+    if not os.path.exists(db):
+        return []
+    cols = {r["name"] for r in _sql(db, "pragma table_info(sessions)")}
+    if not {"id", "working_dir"} <= cols:
+        NOTES["goose"] = f"{db}: no sessions table with id and working_dir columns, so its schema is not read"
+        return []
+    want = [c for c in ("id", "name", "working_dir", "session_type",
+                        "parent_session_id", "created_at", "updated_at") if c in cols]
+    order = " order by updated_at desc" if "updated_at" in cols else ""
+    rows = _sql(db, f"select {', '.join(want)} from sessions{order} limit 5000")
+    try:
+        file_mtime = os.path.getmtime(db)
+    except OSError:
+        file_mtime = 0.0
+    out = []
+    for r in rows:
+        if "session_type" in cols and str(r.get("session_type") or "").lower() != "user":
+            continue
+        if r.get("parent_session_id"):
+            continue
+        created = _ts_any(r.get("created_at"))
+        upd = _ts_any(r.get("updated_at")) or created or file_mtime
+        if upd < CUTOFF:
+            continue
+        cwd = r.get("working_dir") or ""
+        sid = str(r["id"])
+        out.append(rec("goose", sid, mtime=upd, name=f"goose:{sid}", cwd=cwd,
+                       project=os.path.basename(cwd) if cwd else "",
+                       started_at=_iso(created), last_ts=_iso(upd),
+                       summary=clean(r.get("name"), 160), meta={"db": db}))
+    return out
+
+
 ADAPTERS = {"claude": adapter_claude, "codex": adapter_codex,
-            "opencode": adapter_opencode, "crush": adapter_crush}
+            "opencode": adapter_opencode, "crush": adapter_crush,
+            "goose": adapter_goose}
 
 
 # ----------------------------------------------------------------- main
@@ -442,7 +535,8 @@ def main():
     blob = {"generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "window_days": WINDOW_DAYS, "adapters": want,
             "capabilities": {a: CAPS.get(a, {}) for a in want},
-            "adapter_errors": errors, "sessions": sessions}
+            "adapter_errors": errors, "adapter_notes": {k: v for k, v in NOTES.items() if k in want},
+            "sessions": sessions}
     atomic_write(f"{STATE}/sessions.json", json.dumps(blob, indent=1))
 
     L = [f"# Session roster - generated {blob['generated_at']} (window {WINDOW_DAYS}d)\n"]
@@ -457,6 +551,8 @@ def main():
                  f"{c.get('inbox','?')} | {c.get('transcript','?')} |")
     if errors:
         L.append("\n**adapter errors:** " + "; ".join(f"{k}: {v}" for k, v in errors.items()))
+    if blob["adapter_notes"]:
+        L.append("\n**adapter notes:** " + "; ".join(f"{k}: {v}" for k, v in blob["adapter_notes"].items()))
     L.append("\nAsks below are heuristic candidates mined from tails, not confirmed"
              " with the session. Adapters without an inbox can be read but not reached.\n")
 
@@ -484,7 +580,8 @@ def main():
     print(f"{len(sessions)} sessions across {len(want)} adapters -> "
           f"{STATE}/sessions.json, {STATE}/roster.md")
     for a in want:
-        print(f"  {a}: {counts.get(a, 0)}" + (f"  ERROR {errors[a]}" if a in errors else ""))
+        print(f"  {a}: {counts.get(a, 0)}" + (f"  ERROR {errors[a]}" if a in errors else "")
+              + (f"  NOTE {blob['adapter_notes'][a]}" if a in blob["adapter_notes"] else ""))
 
 
 if __name__ == "__main__":
