@@ -33,6 +33,16 @@ bad() { echo "FAIL $1${2:+ -- $2}"; echo F >> "$tally"; }
 
 # the stubs and cast() live in cast-stubs.sh, shared with parity-table.sh
 source "$here/cast-stubs.sh"
+# A cue seat now needs an armable devch helper to keep the cue on (I-1059): a pane, TMUX and
+# tmux. The cue-on cases below give cast() a pane by default; a case that wants no pane
+# passes TMUX_PANE= (empty) itself.
+eval "__cast_stub() $(declare -f cast | tail -n +2)"
+cast() {
+  local r="$1"; shift
+  local d=()
+  [[ " $* " == *" TMUX_PANE="* ]] || d=(TMUX_PANE=%7 "TMUX=$root/fake.sock,1,0")
+  __cast_stub "$r" ${d[@]+"${d[@]}"} "$@"
+}
 tally="$root/tally"; : > "$tally"
 
 # VERIFY_ONLY=devch runs only the development-channels cases (block D-1), so a slow-start
@@ -1213,7 +1223,7 @@ LAUNCH="$LAUNCH_SAVED"
 # so on the spawn line, and writes one countable line to the spawn log so a sweep sees a
 # degraded seat without reading panes.
 devch_spawn_log="$root/out/devch-degraded-spawn.log"; rm -f "$devch_spawn_log"
-if devch_cast DIRECTOR_CUE=1 WARDROBE_SPAWN_LOG="$devch_spawn_log"; then
+if devch_cast DIRECTOR_CUE=1 TMUX_PANE= WARDROBE_SPAWN_LOG="$devch_spawn_log"; then
   sleep "$((1 + AFTER_EXTRA))"
   [[ ! -e "$fake/calls" ]] && grep -q "devch helper not armed" "$root/out/stderr" \
     && ok "devch: with no TMUX_PANE the helper is not armed and the launcher says so" \

@@ -544,6 +544,32 @@ set -- ${passthrough[@]+"${passthrough[@]}"}
 TWIN_CWD="${TWIN_CWD:?cast-launch: set TWIN_CWD to a directory the harness trusts on THIS host; there is no default, so a wrong same-named path cannot launch a session in the wrong place silently}"
 cd "$TWIN_CWD" || { echo "cast-launch: cannot cd to $TWIN_CWD (set TWIN_CWD to a trusted workspace)" >&2; exit 1; }
 
+# A folder the host has not trusted stops the seat at claude's "Is this a project you created
+# or one you trust?" dialog until a person answers (I-1059). This launcher neither answers it
+# nor writes trust: trusting a folder is the operator's call. Where the host's own record
+# (HOME/.claude.json) exists and shows no accepted trust for this folder or a parent, refuse
+# with a plain error. No readable record is unknown, so the launch goes on as before.
+if [[ -z "${CR_DIR:-}" && -r "$HOME/.claude.json" ]]; then
+  if ! python3 -I - "$HOME/.claude.json" "$(pwd -P)" <<'PY'
+import json, os, sys
+try:
+    projects = json.load(open(sys.argv[1])).get("projects", {})
+except Exception:
+    sys.exit(0)   # unreadable record: unknown, not untrusted
+p = sys.argv[2]
+while True:
+    if isinstance(projects.get(p), dict) and projects[p].get("hasTrustDialogAccepted") is True:
+        sys.exit(0)
+    if p == os.path.dirname(p):
+        sys.exit(1)
+    p = os.path.dirname(p)
+PY
+  then
+    echo "cast-launch: $(pwd -P) is not trusted on this host (no accepted trust for it or a parent in the host's claude record); not starting the harness, because the seat would wait at the trust dialog. Trusting a folder is the operator's call." >&2
+    exit 1
+  fi
+fi
+
 # Pre-flight the bus before the harness starts (finding-166, candidate R-93):
 # the shim as an MCP server exits nonzero on an unreachable or unprovisioned
 # broker, but --strict-mcp-config lets claude start without it, and the session
@@ -648,6 +674,7 @@ fi
 # reports into a log beside the spawn log. A seat with no cue starts no helper, and its
 # launch and spawn lines are unchanged.
 devch_note=""
+devch_arm="${devch_arm:-}"; devch_degraded="${devch_degraded:-}"
 if [[ -n "$devch_arm" ]]; then
   devch_log="$(dirname "$spawn_log")/devch-$DIRECTOR_AGENT_ID.log"
   mkdir -p "$(dirname "$devch_log")" 2>/dev/null || true
