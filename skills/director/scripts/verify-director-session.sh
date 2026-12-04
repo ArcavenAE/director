@@ -488,17 +488,24 @@ if grep -n -E 'OVERLAY_ROOT|slice\.sh' "$SESSION" >/dev/null; then miss "the lau
 hb_misses=0
 hmiss() { hb_misses=$((hb_misses+1)); [[ "${HB_QUIET:-0}" == 1 ]] || miss "$@"; }
 harness_block() { # harness_block <dsi file>
-  local dsi_file="$1" dsi_names all_names h
+  local dsi_file="$1" dsi_names refused h
   dsi_names="$(python3 -I -c 'import re,sys
 t=open(sys.argv[1]).read()
 m=re.search(r"^ADAPTERS = \{(.*?)\}", t, re.S | re.M)
 print(" ".join(re.findall(r"\"(\w+)\":\s*adapter_", m.group(1))) if m else "")' "$dsi_file")"
   [[ " $dsi_names " == *" claude "* && " $dsi_names " == *" codex "* ]] || hmiss "dsi's ADAPTERS table was not read: got '$dsi_names'"
-  # goose is listed by hand as well: dsi adds it in ArcavenAE/director#819, and whichever of that PR and this
-  # change merges second must not leave a harness dsi lists with no stated answer here.
-  all_names="$dsi_names"
-  [[ " $dsi_names " == *" goose "* ]] || all_names="$dsi_names goose"
-  for h in $all_names; do
+  # The names the launcher refuses by name, read from its own case line: each must be a harness dsi inventories,
+  # so a name in the launcher's list that dsi lacks cannot pass on the launcher's say-so (the converse of the
+  # loop below, which covers every name dsi lists).
+  refused="$(python3 -I -c 'import re,sys
+t=open(sys.argv[1]).read()
+m=re.search(r"claude\|codex\) ;;\n\s+([a-z|]+)\)", t)
+print(" ".join(m.group(1).split("|")) if m else "")' "$SESSION")"
+  [[ -n "$refused" ]] || hmiss "the launcher's refusal case was not read"
+  for h in $refused; do
+    [[ " $dsi_names " == *" $h "* ]] || hmiss "the launcher refuses '$h' as a harness dsi inventories, but dsi's ADAPTERS table has no '$h'"
+  done
+  for h in $dsi_names; do
     case "$h" in
       claude|codex)
         run "$work/plain" "${unset_seat[@]}" "${seat_a[@]}" -- --marvel-role --harness "$h"

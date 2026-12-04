@@ -112,6 +112,7 @@ if [[ $marvel_role -eq 1 && -n "$own_id" ]]; then
   echo "director-session: --marvel-role takes its id from the seat's env, so it is not combined with --own-config" >&2; exit 1
 fi
 harness="${harness:-claude}"
+# verify-director-session.sh reads the refused names below and dsi's ADAPTERS table, and misses on a name in one and not the other.
 case "$harness" in
   claude|codex) ;;
   opencode|crush|goose)
