@@ -24,11 +24,14 @@ set -euo pipefail
 : "${MARVEL_ROLE:?cast-launch: MARVEL_ROLE is set by marvel baseEnv; run under marvel}"
 : "${MARVEL_SESSION:?cast-launch: MARVEL_SESSION is set by marvel baseEnv; run under marvel}"
 
-# Every refusal this script makes goes through refuse(): the message to stderr as before, and one line
+# Refusals that go through refuse(): the message to stderr as before, and one line
 # to a per-seat file beside the spawn log, <state>/cast-<seat>.log (I-1074). stderr dies with the
 # pane, so a refused spawn left nothing to read afterwards. The file is append-only, one line per
 # refusal: seat=<seat> <UTC time> cast-launch refused: <message>. A failed write is ignored, so the
 # log never changes a refusal; the message never holds a credential, only names and paths.
+# Not through refuse(), so not in the file: the two : "${...:?}" checks above (no seat name yet), the
+# later : "${...:?}" checks for DIRECTOR_CLUSTER and TWIN_CWD, which stop with the shell's own message,
+# and the three Bedrock keychain refusals, whose block must stay byte-identical to claude-bedrock-launch.
 cast_log_seat="$MARVEL_SESSION"
 [[ "$cast_log_seat" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || cast_log_seat=unknown-seat
 cast_log_dir() { dirname "${WARDROBE_SPAWN_LOG:-$HOME/.local/state/wardrobe/spawn.log}"; }

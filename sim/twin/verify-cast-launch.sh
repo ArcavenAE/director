@@ -2146,8 +2146,10 @@ envout_reset
 # the log never changes the refusal: with the state directory blocked by a file, the cast still
 # refuses, and stderr still says so
 : > "$root/blocker"; : > "$root/out/slice.refuse"
-if cast builder WARDROBE_SPAWN_LOG="$root/blocker/x/spawn.log"; then bad "a refusal with an unwritable log directory: the launch succeeded"
-elif grep -qF "slice.sh refused the cast" "$root/out/stderr"; then ok "an unwritable log directory does not change the refusal"
+rc=0; cast builder WARDROBE_SPAWN_LOG="$root/blocker/x/spawn.log" || rc=$?
+if (( rc == 0 )); then bad "a refusal with an unwritable log directory: the launch succeeded"
+elif (( rc != 1 )); then bad "an unwritable log directory changed the exit of a refusal" "exit $rc, want 1, the exit every other refusal gives"
+elif grep -qF "slice.sh refused the cast" "$root/out/stderr"; then ok "an unwritable log directory does not change the refusal or its exit 1"
 else bad "an unwritable log directory changed the refusal" "$(cat "$root/out/stderr")"; fi
 envout_reset
 
