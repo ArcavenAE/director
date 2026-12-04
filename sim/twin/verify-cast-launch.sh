@@ -2163,7 +2163,7 @@ if (( rc == 0 )); then bad "a failing bus pre-flight: the launch succeeded"
 elif [[ ! -s "$cl" ]]; then bad "a bus pre-flight refusal leaves one line in the per-seat file" "no line in $cl"
 elif grep -qF probe-secret "$cl"; then bad "the per-seat file holds the password of NATS_URL" "$(cat "$cl")"
 elif grep -qF probe-secret "$root/out/stderr"; then bad "stderr holds the password of NATS_URL" "$(cat "$root/out/stderr")"
-elif ! grep -qF "127.0.0.1:1" "$cl"; then bad "the bus pre-flight refusal names the host and port" "$(cat "$cl")"
+elif ! grep -qF " on 127.0.0.1:1; not starting" "$cl"; then bad "the bus pre-flight refusal names host:port, not the URL" "$(cat "$cl")"
 else ok "a bus pre-flight refusal names host:port, and the password of NATS_URL is in neither the file nor stderr"; fi
 mode="$(stat -f %Lp "$cl" 2>/dev/null || stat -c %a "$cl" 2>/dev/null || echo unknown)"
 [[ "$mode" == 600 ]] && ok "a new refusal file is mode 0600" || bad "a new refusal file is mode 0600" "mode $mode"
@@ -2178,6 +2178,20 @@ elif grep -qF probe-secret "$cl" || grep -qF probe-secret "$root/out/stderr"; th
 elif ! grep -qF "https://example.invalid/wardrobe" "$cl"; then bad "the URL stays in the line without its userinfo" "$(cat "$cl")"
 else ok "refuse() drops the userinfo of any URL in a message, in the file and on stderr"; fi
 envout_reset
+# a password that holds an "@" or a "/": refuse() strips through the LAST "@" of the URL, so no part of it is left
+for shape in 'p@ss' 'p/w'; do
+  castlog_reset envoy
+  rc=0; cast envoy WARDROBE_ROOT="nats://user:${shape}@host:4222" || rc=$?
+  cl="$(castlog_of envoy)"; leak=""
+  for frag in "$shape" "${shape#*[@/]}@"; do
+    grep -qF -- "$frag" "$cl" && leak+=" file:$frag"; grep -qF -- "$frag" "$root/out/stderr" && leak+=" stderr:$frag"
+  done
+  if (( rc == 0 )); then bad "a wardrobe root that is not a directory: the launch succeeded"
+  elif [[ -n "$leak" ]]; then bad "a password of the shape $shape reaches the file or stderr" "$leak | $(cat "$cl")"
+  elif ! grep -qF "no wardrobe root at nats://host:4222" "$cl"; then bad "the URL stays in the line as nats://host:4222 (password shape $shape)" "$(cat "$cl")"
+  else ok "refuse() leaves no part of a password of the shape $shape"; fi
+  envout_reset
+done
 
 # the success banner names the broker too, and it reaches the pane (and so any stored pane tail): a
 # URL with userinfo must not appear in it (review of #828)
