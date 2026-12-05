@@ -1553,6 +1553,23 @@ else
   bad "beadle-board-refresh cast" "$(cat "$root/out/stderr")"
 fi
 
+# --- vuln-analyst, threat-intel: DevSecOps scheduled readers (I-789) ------------
+# Without a row each falls through to WROLE=$MARVEL_ROLE, there is no wardrobe role
+# named vuln-analyst or threat-intel, and slice.sh exits 1 with "no role". The stub
+# echoes the role it was handed, so the case checks that reader-scheduled reached it.
+for dsrole in vuln-analyst threat-intel; do
+  if cast "$dsrole"; then
+    grep -q "stub slice for reader-scheduled" "$root/out/claude.args" \
+      && ok "$dsrole: slices the reader-scheduled role" \
+      || bad "$dsrole: slices the reader-scheduled role" "$(grep -o 'stub slice for [^ ]*' "$root/out/claude.args" | head -1)"
+    grep -q "recorded by the supervisor" "$root/out/claude.args" \
+      && bad "$dsrole: carries a cast scope it should not" \
+      || ok "$dsrole: no cast scope"
+  else
+    bad "$dsrole cast" "$(cat "$root/out/stderr")"
+  fi
+done
+
 # --- the seat reaches slice.sh, so the spawn line leads with it (ruling 44) ---
 if cast builder; then
   args="$(tr '\n' ' ' < "$root/out/slice.args")"
