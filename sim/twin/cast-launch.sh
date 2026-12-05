@@ -111,6 +111,8 @@ case "$MARVEL_ROLE" in
   daily-sweep)       WROLE=worker; SCOPE="";;
   musthaq-pr-watch)  WROLE=worker; SCOPE="";;
   beadle-board-refresh) WROLE=worker; SCOPE="";;
+  vuln-analyst)      WROLE=reader-scheduled; SCOPE="";;  # I-789 operator 2026-11-24 (DevSecOps team)
+  threat-intel)      WROLE=reader-scheduled; SCOPE="";;  # I-789 operator 2026-11-24 (DevSecOps team)
   *)                 WROLE="$MARVEL_ROLE"; SCOPE="";;
 esac
 [[ -n "${CAST_SCOPE:-}" ]] && SCOPE="$CAST_SCOPE"
