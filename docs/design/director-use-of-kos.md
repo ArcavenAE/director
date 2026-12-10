@@ -7,7 +7,7 @@
 
 director already learns a great deal and keeps very little of it where a later seat can find it, while reading far more than it needs on every sweep. This design gives director a few cheap reads of kos at the moments where they pay, one narrow use of the code graph, and a set of removals, so the change is less process for director rather than more.
 
-The short version: director never writes kos, it routes a finding to a seat only when the operator's goal contract allows it, rulings stay in the text that acts on them, the code graph checks a builder's file-count, call-site or implementer claim and nothing else, and director stops reading 668 KB of board history on every sweep.
+The short version: director never writes kos, it routes a finding to a seat only when the operator's goal contract allows it, rulings stay in the text that acts on them, the code graph checks a builder's file-count or implementer claim and nothing else, and director stops reading 668 KB of board history on every sweep.
 
 ## 1. What was checked
 
@@ -22,7 +22,7 @@ Each line was checked with one command on kinu on 2026-11-30. The full list, wit
 | P5 | kos verbs on kinu | `kos ask` (ranked retrieval over a graph); `kos facts refs`, `impls`, `dependents`; since 2026-11-30 also `callers`, `callees` and `impact` (kos#250, 8c7bc16) and `facts where` with a default store (kos#246, 69026f6); no owner verb |
 | P6 | trial savings | 6.36% (marvel) and 1.54% (ThreeDoors) of a fresh subagent's whole run; 6,208 and 1,434 working tokens absolute; the change-task round (kos#256, 3112ca3, 6 tasks on 3 repos) found the graph arm's mean working tokens 4.9 percent higher than grep's, decision inconclusive (`docs/code-graph-trial/RESULTS.md:65` and `:85`) |
 | P7 | director's own code store | the code graph trial's director Go ingest failed; director's root has no `go.mod` (only `cmd/director-mcp`, `probe/leaf-fabric/fabtool`) |
-| P8 | what `refs` and `impls` print | on 2026-11-30 `refs` printed documents (`src/facts/read.rs:39`, `item: "document"`). Since kos#249 (eee8f3f) `refs` prints one row per occurrence with line, column, role and enclosing symbol, and its trailer carries `commit` (`src/facts/refs.rs:360-368`, `:377`); a store without positions falls back to documents and counts them as `without_positions`. `impls` still prints documents and its trailer has no commit (`src/facts/read.rs:159-165`). Neither says whether the tree moved past the stated commit (aae-orc-hypo3). Checked at kos main cb9a123 |
+| P8 | what `refs` and `impls` print | on 2026-11-30 `refs` printed documents (`src/facts/read.rs:39`, `item: "document"`). Since kos#249 (eee8f3f) `refs` prints one row per occurrence with line, column, role and enclosing symbol, and its trailer carries `commit` (`src/facts/refs.rs:360-368`, `:377`); a store without positions falls back to documents and counts them as `without_positions`. `impls` prints implementers (`item: "implementer"`, `src/facts/read.rs:43-48`) and its trailer has no commit (`src/facts/read.rs:159-165`). Neither says whether the tree moved past the stated commit (aae-orc-hypo3). Checked at kos main cb9a123 |
 | P9 | who owns a repo | prose in `CAST_SCOPE` strings in `ops/teams/*/*.yaml`; no machine-readable field, no CODEOWNERS |
 | P10 | where fleet rulings live | `.claude/rules` cited five director ruling ids on 2026-11-30 (01M5JZMZYQ, 01M5Z8AF8H, 01M6P5RSTW, 01M6RJXJC7, 01M84XGFAW) and cites a sixth today (01M8YCSFE68ATJJFE3KRJ187TX, a director relay). Searched for each of the six in asks.jsonl and board.md on kinu on 2026-12-10: none is in asks.jsonl, and only 01M6RJXJC7 is in board.md (2 lines). The two review-measurement ids the rule also cites (01M84WV692, 01M84XFEN4) are not ruling ids; 01M84WV692 is in board.md once. asks.jsonl has no ruling field |
 | P11 | the operator's contract | board.md lines 1 to 27, item 6: "Before routing any work, ask: is it goal work, and does it produce a landed result? If not, do not route it (no sync PRs, studies, cleanup, tooling side quests)." |
@@ -66,9 +66,9 @@ Ask status, board state, landed lines, ruling text, operator prose that is not a
 
 ### 3.1 The use
 
-- `[P]` director uses the code graph for one thing: checking a builder's claim of "N files reference X", "N call sites" or "N types implement Y" with `kos facts refs` or `impls`, against a store whose answer states its tree is current.
+- `[P]` director uses the code graph for one thing: checking a builder's claim of "N files reference X" or "N types implement Y" with `kos facts refs` or `impls`, against a store whose answer states its tree is current.
 - `[P]` That use starts only once the answer states the commit it was built at and whether the tree moved past it (aae-orc-hypo3, kos#244). That is half met: `refs` states its commit since kos#249, `impls` does not, and neither states tree currency (P8). Until all of it holds, a count is at an unstated tree state, and director does not quote it as a check.
-- A claim of "N call sites" is checkable for `refs` against a store loaded with positions, since kos#249 prints one row per occurrence (P8); a store without positions counts documents and reports `without_positions`, and director reads that field before quoting a count.
+- A claim of "N call sites" is not checked. A `refs` row's role is only `def` or `ref` (kos `src/facts/refs.rs:36-38`), so a count of occurrences includes imports and type uses, and kos says "SCIP marks no calls" (`src/facts/calls.rs:5-6`). `callers` answers "references from functions or methods", which is not a call count either. Not proposed.
 - `[P]` A refs or impls figure quoted in a review carries the store's commit and tree state, or is not quoted.
 
 ### 3.2 Where a call is not worth it
@@ -105,7 +105,7 @@ Four short sections in `skills/director/SKILL.md`: the table in section 2, the t
 | D-4 | `[P]` `kos ask` only for "has this been found before" | 2.3 |
 | D-5 | `[P]` No kos or code-graph call in the standing sweep | 2.3, 3.2 |
 | D-6 | `[P]` A ruling's home is the text that acts on it, verbatim with ruler, date and bus id | 2 |
-| D-7 | `[P]` The code graph checks a builder's file-count, call-site or implementer claim only, once answers state their commit and tree state | 3.1 |
+| D-7 | `[P]` The code graph checks a builder's file-count or implementer claim only, once answers state their commit and tree state | 3.1 |
 | D-8 | `[P]` A quoted refs or impls figure carries the store's commit and tree state | 3.1 |
 | D-9 | `[P]` A misroute from prose ownership is one dated board.md line, and the first reopens the owner field | 3.3 |
 | D-10 | `[P]` A moved artifact leaves a forwarding line | 2.1 |
