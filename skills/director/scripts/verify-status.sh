@@ -124,7 +124,7 @@ same hook-loop status-loop && grep -q '^loop: tick 2h ago (stale, over 90m); due
 # an install in scratch: link mode and copy mode
 run_install() { # run_install <home dir> [--copy]
   local h="$1"; shift
-  env -i HOME="$h" TMPDIR="$root/tmp" PATH="$pydir:/usr/bin:/bin" LANG=C CLAUDE_HOME="$h/claude" DIRECTOR_HOME="$h/director" DIRECTOR_STATE="$h/director/state" \
+  env -i HOME="$h" TMPDIR="$root/tmp" PATH="$pydir:/usr/bin:/bin" LANG=C CLAUDE_HOME="$h/claude" DIRECTOR_PREFLIGHT_MANIFEST="$here/scripts/preflight-fixture.tsv" DIRECTOR_HOME="$h/director" DIRECTOR_STATE="$h/director/state" \
     "$here/install.sh" "$@" >"$h/install.out" 2>&1
 }
 linkh="$root/link"; mkdir -p "$linkh"; run_install "$linkh" || bad "the scratch link install ran" "$(tail -n 3 "$linkh/install.out")"

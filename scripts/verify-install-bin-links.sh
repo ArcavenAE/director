@@ -167,7 +167,7 @@ if [ ! -d "\$lib/$id" ]; then mkdir -p "\$lib/$id"; : > "\$lib/$id/raced"; fi
 exec /usr/bin/mktemp "\$@"
 STUB
 chmod +x "$h4/stub/mktemp"
-if env -i HOME="$h4/home" PATH="$h4/stub:/usr/bin:/bin:/opt/homebrew/bin" TMPDIR="$root/tmp" CLAUDE_HOME="$h4/claude" DIRECTOR_HOME="$h4/director" DIRECTOR_STATE="$h4/director/state" "$here/install.sh" >"$h4/out" 2>&1; then ok "N2: an install that loses the race to create the version directory exits 0"; else bad "N2: an install that loses the race to create the version directory exits 0" "$(tail -3 "$h4/out")"; fi
+if env -i HOME="$h4/home" PATH="$h4/stub:/usr/bin:/bin:/opt/homebrew/bin" TMPDIR="$root/tmp" CLAUDE_HOME="$h4/claude" DIRECTOR_PREFLIGHT_MANIFEST="$here/scripts/preflight-fixture.tsv" DIRECTOR_HOME="$h4/director" DIRECTOR_STATE="$h4/director/state" "$here/install.sh" >"$h4/out" 2>&1; then ok "N2: an install that loses the race to create the version directory exits 0"; else bad "N2: an install that loses the race to create the version directory exits 0" "$(tail -3 "$h4/out")"; fi
 nest="$(find "$h4/director/lib/skill-scripts/$id" -maxdepth 1 -name '.stage.*' 2>/dev/null | grep -c . || true)"
 [[ "$nest" -eq 0 ]] && ok "N2: no stage directory is nested inside the version directory" || bad "N2: no stage directory is nested inside the version directory" "$nest nested"
 left="$(find "$h4/director/lib/skill-scripts" -maxdepth 1 -name '.stage.*' 2>/dev/null | grep -c . || true)"
@@ -197,11 +197,11 @@ if grep -qF 'DIRECTOR_PRIMARY_CHECKOUT' <<<"$got" && grep -qF 'primary-checkout'
 # so the seed still records the checkout that ran the install, and the install says when the two differ. A variable that names
 # this same checkout is silent.
 h5="$root/h5"; mkdir -p "$h5/home"
-env -i HOME="$h5/home" PATH="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" TMPDIR="$root/tmp" CLAUDE_HOME="$h5/claude" DIRECTOR_HOME="$h5/director" DIRECTOR_STATE="$h5/director/state" DIRECTOR_PRIMARY_CHECKOUT="$prim" "$here/install.sh" >"$h5/out" 2>&1 || true
+env -i HOME="$h5/home" PATH="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" TMPDIR="$root/tmp" CLAUDE_HOME="$h5/claude" DIRECTOR_PREFLIGHT_MANIFEST="$here/scripts/preflight-fixture.tsv" DIRECTOR_HOME="$h5/director" DIRECTOR_STATE="$h5/director/state" DIRECTOR_PRIMARY_CHECKOUT="$prim" "$here/install.sh" >"$h5/out" 2>&1 || true
 grep -qF "not the configured primary checkout $prim" "$h5/out" && ok "R2: a first install with the variable set to another checkout says they differ" || bad "R2: a first install with the variable set to another checkout says they differ" "$(grep -i primary "$h5/out" | head -2)"
 [[ "$(head -n 1 "$h5/director/primary-checkout" 2>/dev/null)" == "$tops" ]] && ok "R2 guard: the seed records the checkout that ran the install" || bad "R2 guard: the seed records the checkout that ran the install" "$(cat "$h5/director/primary-checkout" 2>&1)"
 h6="$root/h6"; mkdir -p "$h6/home"
-env -i HOME="$h6/home" PATH="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" TMPDIR="$root/tmp" CLAUDE_HOME="$h6/claude" DIRECTOR_HOME="$h6/director" DIRECTOR_STATE="$h6/director/state" DIRECTOR_PRIMARY_CHECKOUT="$tops" "$here/install.sh" >"$h6/out" 2>&1 || true
+env -i HOME="$h6/home" PATH="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" TMPDIR="$root/tmp" CLAUDE_HOME="$h6/claude" DIRECTOR_PREFLIGHT_MANIFEST="$here/scripts/preflight-fixture.tsv" DIRECTOR_HOME="$h6/director" DIRECTOR_STATE="$h6/director/state" DIRECTOR_PRIMARY_CHECKOUT="$tops" "$here/install.sh" >"$h6/out" 2>&1 || true
 ! grep -qF "not the configured primary checkout" "$h6/out" && ok "R2 guard: a variable that names this checkout prints no note" || bad "R2 guard: a variable that names this checkout prints no note" "$(grep -i primary "$h6/out" | head -2)"
 
 echo "$pass passed, $fail failed; scratch kept at $root"
