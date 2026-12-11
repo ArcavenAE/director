@@ -222,5 +222,9 @@ func (bb *busBeat) ok() {
 }
 
 // sendRefused makes the one final beat of a shim that is leaving on a refused
-// credential, marked refused with a fixed cause. Not built yet.
-func (bb *busBeat) sendRefused(ctx context.Context) {}
+// credential, marked refused with one of two fixed cause codes. Not built yet.
+func (bb *busBeat) sendRefused(ctx context.Context, cause string) {}
+
+// refusedBeat is what the probe calls just before it leaves, with the cause of
+// the exit: one final beat, from the process environment. A test wraps it. Not built yet.
+var refusedBeat = func(cause string) {}

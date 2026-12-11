@@ -30,6 +30,18 @@ func TestRefusedCredentialChild(t *testing.T) {
 	shortReconnect(t)
 	// Say each probe dial on stderr, so the parent can tell a shim that left
 	// because a dial connected from one that left because a timer ran.
+	realBeat := refusedBeat
+	refusedBeat = func(cause string) {
+		fmt.Fprintln(os.Stderr, "final-beat "+cause)
+		realBeat(cause)
+	}
+	if b := os.Getenv("DIRECTOR_TEST_REFUSED_CHILD_BOUND"); b != "" {
+		d, err := time.ParseDuration(b)
+		if err != nil {
+			os.Exit(4)
+		}
+		refusedProbePolicy = retryPolicy{first: 200 * time.Millisecond, max: 200 * time.Millisecond, total: d}
+	}
 	realDial := refusedDial
 	refusedDial = func(servers string) error {
 		err := realDial(servers)
@@ -56,6 +68,12 @@ func (c *childLog) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.b.Write(p)
+}
+
+func (c *childLog) text() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.b.String()
 }
 
 func (c *childLog) count(s string) int {
