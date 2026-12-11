@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -52,6 +53,33 @@ var (
 	}
 )
 
+// probes is the set of running probes. A test stops them (stopRefusedProbes)
+// before it restores the exit, so a probe cannot call the real exit from a
+// later test; production never stops them.
+var probes = struct {
+	mu   sync.Mutex
+	stop chan struct{}
+	wg   sync.WaitGroup
+}{stop: make(chan struct{})}
+
+// beginProbe registers one probe and returns the channel that stops it.
+func beginProbe() <-chan struct{} {
+	probes.mu.Lock()
+	defer probes.mu.Unlock()
+	probes.wg.Add(1)
+	return probes.stop
+}
+
+// stopRefusedProbes stops every running probe and waits until each has
+// returned, so none can call the exit afterwards. It is for tests.
+func stopRefusedProbes() {
+	probes.mu.Lock()
+	close(probes.stop)
+	probes.stop = make(chan struct{})
+	probes.mu.Unlock()
+	probes.wg.Wait()
+}
+
 // refusedCredential reports whether err is the broker refusing the credential.
 func refusedCredential(err error) bool {
 	if err == nil {
@@ -73,22 +101,49 @@ func leaveOnRefusedCredential(c *nats.Conn) {
 	}
 	servers := strings.Join(c.Opts.Servers, ",")
 	why := c.LastError()
+	stop := beginProbe()
 	go func() {
+		defer probes.wg.Done()
 		start := time.Now()
 		delay := refusedProbePolicy.first
 		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
 			if err := refusedDial(servers); err == nil {
+				if stopped(stop) {
+					return
+				}
 				refusedLog("the bus refused this seat's credential (%v) and the password file now connects; leaving so the seat restarts on it", why)
 				refusedExit(1)
 				return
 			}
 			if time.Since(start)+delay > refusedProbePolicy.total {
+				if stopped(stop) {
+					return
+				}
 				refusedLog("the bus refused this seat's credential (%v) and still refuses it after %s; leaving so the seat can be restarted", why, time.Since(start).Round(time.Second))
 				refusedExit(1)
 				return
 			}
-			time.Sleep(delay)
+			select {
+			case <-stop:
+				return
+			case <-time.After(delay):
+			}
 			delay = min(delay*2, refusedProbePolicy.max)
 		}
 	}()
+}
+
+// stopped reports whether stop has been closed.
+func stopped(stop <-chan struct{}) bool {
+	select {
+	case <-stop:
+		return true
+	default:
+		return false
+	}
 }

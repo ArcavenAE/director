@@ -9,9 +9,12 @@ package main
 // is the process ending.
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -25,17 +28,47 @@ func TestRefusedCredentialChild(t *testing.T) {
 		t.Skip("child half of TestAShimWhoseCredentialWasRefusedLeavesOnceTheFileIsFixed")
 	}
 	shortReconnect(t)
+	// Say each probe dial on stderr, so the parent can tell a shim that left
+	// because a dial connected from one that left because a timer ran.
+	realDial := refusedDial
+	refusedDial = func(servers string) error {
+		err := realDial(servers)
+		if err == nil {
+			fmt.Fprintln(os.Stderr, "probe-dial ok")
+		} else {
+			fmt.Fprintln(os.Stderr, "probe-dial refused")
+		}
+		return err
+	}
 	if _, _, err := dialRing(url, Sender{AgentID: "refused-child"}, nil); err != nil {
 		os.Exit(3)
 	}
 	time.Sleep(time.Minute) // the shim's other work; a clean exit is the shim leaving
 }
 
+// childLog is the child's stderr, read while it runs.
+type childLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (c *childLog) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.b.Write(p)
+}
+
+func (c *childLog) count(s string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return strings.Count(c.b.String(), s)
+}
+
 // refusedShim starts the child on a scratch broker that then comes back with a
 // new password while the pass file still holds the old one, so the child's
 // connection is refused and closed. It returns the child's exit channel and the
 // pass file.
-func refusedShim(t *testing.T) (done chan error, pass string) {
+func refusedShim(t *testing.T) (done chan error, pass string, log *childLog) {
 	t.Helper()
 	noBusCredentials(t)
 	srv := newScratchNats(t, "one")
@@ -46,6 +79,8 @@ func refusedShim(t *testing.T) (done chan error, pass string) {
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestRefusedCredentialChild$", "-test.timeout=60s")
 	cmd.Env = append(os.Environ(), refusedChildEnv+"="+srv.url(), "DIRECTOR_NATS_USER=u", "DIRECTOR_NATS_PASS_FILE="+pass)
+	log = &childLog{}
+	cmd.Stderr = log
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -56,11 +91,11 @@ func refusedShim(t *testing.T) (done chan error, pass string) {
 	srv.stop()
 	srv.pass = "two"
 	srv.start(t)
-	return done, pass
+	return done, pass, log
 }
 
 func TestAShimWhoseCredentialWasRefusedLeavesOnceTheFileIsFixed(t *testing.T) {
-	done, pass := refusedShim(t)
+	done, pass, log := refusedShim(t)
 	time.Sleep(2 * time.Second)
 	select {
 	case err := <-done:
@@ -76,6 +111,10 @@ func TestAShimWhoseCredentialWasRefusedLeavesOnceTheFileIsFixed(t *testing.T) {
 		if err == nil {
 			t.Fatal("the child must leave with a nonzero status so its launcher restarts it")
 		}
+		// It left because a dial connected, not because a timer ran.
+		if log.count("probe-dial refused") == 0 || log.count("probe-dial ok") != 1 {
+			t.Fatalf("the child left without probing: %d refused dials and %d accepted dials in its log", log.count("probe-dial refused"), log.count("probe-dial ok"))
+		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("the shim stayed up with a closed bus connection after the password file was fixed")
 	}
@@ -84,10 +123,15 @@ func TestAShimWhoseCredentialWasRefusedLeavesOnceTheFileIsFixed(t *testing.T) {
 // The shim leaves because the file was repaired, not because a timer ran: with
 // the file still wrong it stays up through a wait longer than the first probes.
 func TestAShimWhoseCredentialIsStillRefusedStaysWhileTheFileIsWrong(t *testing.T) {
-	done, _ := refusedShim(t)
+	done, _, log := refusedShim(t)
 	select {
 	case err := <-done:
 		t.Fatalf("the child left with the password file still wrong: %v", err)
 	case <-time.After(10 * time.Second):
+	}
+	// It is still probing: a wait of any length cannot tell a probe from a timer,
+	// so the dials are counted too.
+	if n := log.count("probe-dial refused"); n < 2 {
+		t.Fatalf("the child stayed up but probed %d times in 10s, want at least 2", n)
 	}
 }

@@ -139,7 +139,11 @@ func captureClosedReports(t *testing.T) *closedReports {
 	// an in-process test must not end the test binary.
 	oldExit := refusedExit
 	refusedExit = func(int) {}
-	t.Cleanup(func() { closedReport = old; refusedExit = oldExit })
+	t.Cleanup(func() {
+		stopRefusedProbes() // before the real exit comes back, so no probe outlives the test
+		closedReport = old
+		refusedExit = oldExit
+	})
 	return c
 }
 
