@@ -501,3 +501,16 @@ func TestABeatKeysTheSessionAsWorkspaceSlashName(t *testing.T) {
 		t.Fatalf("session_key = %q, want %q (workspace/name, as the store keys it)", got, "ws/sess-1")
 	}
 }
+
+func TestABeatWithNoWorkspaceKeepsTheBareSessionName(t *testing.T) {
+	f := newFakeMarvel(t)
+	_, logf := newBeatLog()
+	bb := newBusBeat(envOf(beatEnv(f)), logf)
+	bb.send(context.Background())
+	if f.count() != 1 {
+		t.Fatalf("requests = %d, want 1", f.count())
+	}
+	if got := f.reqs[0].Params.SessionKey; got != "sess-1" {
+		t.Fatalf("session_key = %q, want the bare %q when no workspace is set", got, "sess-1")
+	}
+}
