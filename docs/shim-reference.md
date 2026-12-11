@@ -250,7 +250,9 @@ and the job is not scheduled by this command.
    "this shim reached the bus and its presence bucket within the last tick",
    so a seat with a dead bus stops beating while its statusline does not. The
    request is `{"method":"bus.beat","params":{"session_key":...,"session_token":...,"source":"director-shim"}}`
-   (pinned by `cmd/director-mcp/testdata/bus-beat-request.json`). With a key
+   (pinned by `cmd/director-mcp/testdata/bus-beat-request.json`). The `session_key`
+   is sent as `workspace/name` (director#836), and as the bare name when
+   `MARVEL_WORKSPACE` is not set. With a key
    absent the feed is off and one log line names the absent keys, never a
    value. A marvel that answers `unknown method` turns it off for the life of
    the process, with one log line. Any other failure is logged on the
