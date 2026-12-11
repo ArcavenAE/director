@@ -250,12 +250,29 @@ and the job is not scheduled by this command.
    "this shim reached the bus and its presence bucket within the last tick",
    so a seat with a dead bus stops beating while its statusline does not. The
    request is `{"method":"bus.beat","params":{"session_key":...,"session_token":...,"source":"director-shim"}}`
-   (pinned by `cmd/director-mcp/testdata/bus-beat-request.json`). With a key
+   (pinned by `cmd/director-mcp/testdata/bus-beat-request.json`). The `session_key`
+   is sent as `workspace/name` (director#836), and as the bare name when
+   `MARVEL_WORKSPACE` is not set. With a key
    absent the feed is off and one log line names the absent keys, never a
    value. A marvel that answers `unknown method` turns it off for the life of
    the process, with one log line. Any other failure is logged on the
    transition only and retried on the next tick; a daemon still adopting
    (`starting`) is retried silently. The token never reaches a log.
+   When the broker refuses the shim's credential, the connection ends and the
+   shim probes with a bare dial, re-reading the password file each try, for up to
+   5 minutes, then exits with status 1 (director#835, director#837). Just before
+   it exits it sends one final `bus.beat` with `"refused":true` and a `cause`
+   from two fixed codes, never an error's text: `credential-repaired` when a
+   probe dial was accepted, so the repaired file would connect, and
+   `credential-refused` when the 5 minute bound ended with the credential still
+   refused (pinned by `cmd/director-mcp/testdata/bus-beat-refused-request.json`,
+   which carries the second). A plain beat carries neither field. A final beat
+   that cannot be sent is logged in one line, and the shim still exits 1.
+   Only the long-lived shim does this. A one-shot or reader subcommand
+   (`ask-reader`, `asks`, `unread`, `roster`, `dossier`, `global-advance`) and
+   `--preflight` whose connection closes on a refused credential print the
+   error on stderr and exit 1 at once, with no probe and no final beat, so a
+   command-line call can never cause a seat to be shifted.
 5. Log `connected to <url> as agent://<team>/<id> instance <ulid> in
    workspace <ws>`, then serve.
 
