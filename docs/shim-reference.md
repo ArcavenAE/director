@@ -268,6 +268,11 @@ and the job is not scheduled by this command.
    refused (pinned by `cmd/director-mcp/testdata/bus-beat-refused-request.json`,
    which carries the second). A plain beat carries neither field. A final beat
    that cannot be sent is logged in one line, and the shim still exits 1.
+   Only the long-lived shim does this. A one-shot or reader subcommand
+   (`ask-reader`, `asks`, `unread`, `roster`, `dossier`, `global-advance`) and
+   `--preflight` whose connection closes on a refused credential print the
+   error on stderr and exit 1 at once, with no probe and no final beat, so a
+   command-line call can never cause a seat to be shifted.
 5. Log `connected to <url> as agent://<team>/<id> instance <ulid> in
    workspace <ws>`, then serve.
 

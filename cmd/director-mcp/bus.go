@@ -188,9 +188,21 @@ const localConsumerInactive = 8 * 24 * time.Hour
 // coordinated relaunch that flips the broker to require auth with every
 // session presenting a credential at once; the broker is not hot-reloaded with
 // auth under a live fleet.
+//
+// dial is the connection of the one-shot and reader subcommands and of the
+// preflight. When its credential is refused and the connection closes, it says
+// so on stderr and exits nonzero at once: it does not probe and it sends no
+// final beat, because a command-line call must never cause a seat to be shifted
+// (director ruling 01M9HX7C96). The long-lived shim connects with dialRing,
+// which keeps the probe.
 func dial(url string, self Sender) (*nats.Conn, jetstream.JetStream, error) {
-	return dialRing(url, self, nil)
+	return dialConn(url, self, nil, false)
 }
+
+// cliRefusedExit is the exit a subcommand takes when its credential is refused
+// and its connection closes. A variable so a test can see it; production never
+// changes it.
+var cliRefusedExit = os.Exit
 
 // The reconnect timing and the closed-connection report are variables so a test
 // can shorten the wait and capture the report; production never changes them
@@ -210,6 +222,13 @@ var (
 // only on the async error callback; a denied JetStream publish itself returns a
 // bare timeout, so bus.go and global.go read the ring to say why.
 func dialRing(url string, self Sender, ring *violationRing) (*nats.Conn, jetstream.JetStream, error) {
+	return dialConn(url, self, ring, true)
+}
+
+// dialConn is the one connect. shim says the process is the long-lived shim:
+// only then does a refused credential start the probe (leaveOnRefusedCredential);
+// otherwise it ends the process with status 1 after the closed report.
+func dialConn(url string, self Sender, ring *violationRing, shim bool) (*nats.Conn, jetstream.JetStream, error) {
 	opts := []nats.Option{
 		nats.Name("director-mcp/" + self.AgentID),
 		nats.ReconnectWait(dialReconnectWait),
@@ -232,7 +251,14 @@ func dialRing(url string, self Sender, ring *violationRing) (*nats.Conn, jetstre
 		nats.ClosedHandler(func(c *nats.Conn) {
 			if err := c.LastError(); err != nil {
 				closedReport(c.Opts.Name, err)
-				leaveOnRefusedCredential(c)
+				if !refusedCredential(err) {
+					return
+				}
+				if shim {
+					leaveOnRefusedCredential(c)
+					return
+				}
+				cliRefusedExit(1)
 			}
 		}),
 	}
