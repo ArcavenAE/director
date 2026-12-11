@@ -129,13 +129,23 @@ A bare broker accepts a shim's connection and then strands it: the inbox
 stream, the audit stream, and the presence bucket do not exist, and the shim
 exits with `bucket not found`. Under `--strict-mcp-config` the harness
 starts anyway, without its tools, and reports nothing wrong (finding-166).
-So provision before the first shim connects:
+So provision before the first shim connects. A broker started with
+`probe/nats-phase-0/start.sh` (section 1) creates `AGENT_INBOX` itself once it
+answers, so on that path run only the two commands below, for the audit stream and
+the presence bucket, which `start.sh` does not create:
+
+```sh
+nats stream add AGENT_AUDIT --subjects 'agent.audit' --storage file --retention limits --max-age 720h
+nats kv add AGENT_STATE --ttl 90s --storage file
+```
+
+Do not add `AGENT_INBOX` by hand after `start.sh`: it already exists and the command
+fails with an error. Without the script (a broker you start another way),
+create it too:
 
 ```sh
 nats stream add AGENT_INBOX --subjects 'agent.*.*.*.inbox,agent.*.*.role.*.inbox' \
   --storage file --retention limits --max-age 168h --max-msg-size 65536 --dupe-window 2m
-nats stream add AGENT_AUDIT --subjects 'agent.audit' --storage file --retention limits --max-age 720h
-nats kv add AGENT_STATE --ttl 90s --storage file
 ```
 
 The `--max-age` on `AGENT_INBOX` is yours to set; 168h is only the example.

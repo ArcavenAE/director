@@ -17,7 +17,8 @@
 #
 # Every run is env -i with a scratch HOME, TMPDIR, CLAUDE_HOME, DIRECTOR_HOME and
 # DIRECTOR_STATE under one mktemp directory, so no MARVEL_*, DIRECTOR_* (beyond those
-# three) or NATS_* variable reaches install.sh, nothing is written outside it, and
+# three and DIRECTOR_PREFLIGHT_MANIFEST, which names a fixture manifest because /usr/bin:/bin
+# does not hold the tools the real one requires) or NATS_* variable reaches install.sh, nothing is written outside it, and
 # nothing reads a real ~/.director. No network. The scratch directory is the only
 # thing removed, by the trap.
 #
@@ -35,7 +36,7 @@ ok() { echo "ok: $*"; }
 
 run_install() { # <scratch home>: sets rc and out (stdout and stderr together)
   set +e
-  out="$(env -i HOME="$1/home" TMPDIR="$root/tmp" PATH="/usr/bin:/bin" CLAUDE_HOME="$1/claude" \
+  out="$(env -i HOME="$1/home" TMPDIR="$root/tmp" PATH="/usr/bin:/bin" CLAUDE_HOME="$1/claude" DIRECTOR_PREFLIGHT_MANIFEST="$here/scripts/preflight-fixture.tsv" \
     DIRECTOR_HOME="$1/director" DIRECTOR_STATE="$1/director/state" "$here/install.sh" 2>&1 </dev/null)"
   rc=$?
   set -e

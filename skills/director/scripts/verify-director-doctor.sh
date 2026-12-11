@@ -49,7 +49,7 @@ for t in tmux nats nats-server gh; do printf '#!/bin/sh\necho "%s $*" >>"%s"\nex
 newhome() {
   H="$root/$1"; DH="$H/director"; ST="$H/state"; CC="$H/cc"; PROJ="$H/proj"
   rm -rf "$H"; mkdir -p "$H" "$CC" "$PROJ" "$ST"
-  env -i HOME="$H" TMPDIR="$root/tmp" PATH="$pydir:/usr/bin:/bin" LANG=C CLAUDE_HOME="$H/claude" DIRECTOR_HOME="$DH" DIRECTOR_STATE="$ST" \
+  env -i HOME="$H" TMPDIR="$root/tmp" PATH="$pydir:/usr/bin:/bin" LANG=C CLAUDE_HOME="$H/claude" DIRECTOR_PREFLIGHT_MANIFEST="$here/scripts/preflight-fixture.tsv" DIRECTOR_HOME="$DH" DIRECTOR_STATE="$ST" \
     "$here/install.sh" >"$H/install.out" 2>&1 || bad "the scratch install ran ($1)" "$(tail -n 3 "$H/install.out")"
   env -i HOME="$H" TMPDIR="$root/tmp" PATH="$pydir:/usr/bin:/bin" LANG=C DIRECTOR_HOME="$DH" DIRECTOR_STATE="$ST" \
     "$DH/bin/director-init" --yes >"$H/init.out" 2>&1 || bad "director-init wrote the scratch profile ($1)" "$(tail -n 3 "$H/init.out")"

@@ -32,6 +32,15 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# Step 0: name every tool this install needs and does not find, before anything is written.
+# A required tool that is missing or too old (exit 1), or a manifest that cannot be read
+# (exit 2), stops the install here; an optional tool that is absent is only named.
+echo "preflight: scripts/director-preflight"
+if ! "$SRC/scripts/director-preflight"; then
+  echo "install stopped: install the tools marked MISSING, OLD or UNREADABLE above, then run ./install.sh again" >&2
+  exit 1
+fi
+
 mkdir -p "$TARGET/skills" "$TARGET/commands"
 
 # A refusal is recorded and the rest still installs, so one stale plain file
