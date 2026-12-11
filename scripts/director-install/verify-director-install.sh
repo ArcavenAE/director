@@ -340,7 +340,7 @@ fi
 
 # --- 13. install.sh installs director-install itself ---------------------------
 if env CLAUDE_HOME="$root/claude" DIRECTOR_HOME="$root/ihome" DIRECTOR_STATE="$root/istate" \
-       bash "$repo/install.sh" >"$out/stdout" 2>"$out/stderr"; then
+       DIRECTOR_PREFLIGHT_MANIFEST="$repo/scripts/preflight-fixture.tsv" bash "$repo/install.sh" >"$out/stdout" 2>"$out/stderr"; then
   [[ "$(readlink "$root/ihome/bin/director-install")" == "$repo/scripts/director-install/director-install" ]] \
     && ok "install.sh installs director-install into \$DIRECTOR_HOME/bin" \
     || bad "install.sh director-install link" "$(readlink "$root/ihome/bin/director-install" || echo none)"

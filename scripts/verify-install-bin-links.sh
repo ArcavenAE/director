@@ -58,7 +58,7 @@ if out="$(chk "$c/bin-empty" 2>&1)"; then bad "control: a bin home with no link 
 # ---- the install ----
 home="$root/h1"; mkdir -p "$home/home"
 run_install() { env -i HOME="$1/home" PATH="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" TMPDIR="$root/tmp" \
-  CLAUDE_HOME="$1/claude" DIRECTOR_HOME="$1/director" DIRECTOR_STATE="$1/director/state" "${2:-$here}/install.sh" >"$1/out" 2>&1; }
+  CLAUDE_HOME="$1/claude" DIRECTOR_PREFLIGHT_MANIFEST="$here/scripts/preflight-fixture.tsv" DIRECTOR_HOME="$1/director" DIRECTOR_STATE="$1/director/state" "${2:-$here}/install.sh" >"$1/out" 2>&1; }
 if run_install "$home"; then ok "a clean scratch install exits 0"; else bad "a clean scratch install exits 0" "$(tail -5 "$home/out")"; fi
 bin="$home/director/bin"
 if out="$(PRIMARY="$here" chk "$bin" 2>&1)"; then ok "after install, no bin link resolves into a git work tree (apart from the exempt two, which sit in the configured primary)"; else bad "after install, no bin link resolves into a git work tree (apart from the exempt two, which sit in the configured primary)" "$(tail -4 <<<"$out")"; fi

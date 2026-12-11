@@ -17,7 +17,7 @@ trap 'rm -rf "$root"' EXIT
 
 run_install() { # $1 = scratch home
   CLAUDE_HOME="$1/claude" DIRECTOR_HOME="$1/director" DIRECTOR_STATE="$1/director/state" \
-    "$here/install.sh" >"$1/out" 2>&1
+    DIRECTOR_PREFLIGHT_MANIFEST="$here/scripts/preflight-fixture.tsv" "$here/install.sh" >"$1/out" 2>&1
 }
 
 targets() { # every target install.sh places, relative to the scratch home
@@ -119,7 +119,7 @@ grep -qF 'refresh --local' "$fn" && grep -qF 'dws unlinked' "$fn" && grep -qF --
 
 # A copy install runs from the bin home with no checkout beside it.
 cp_home="$root/copy"; mkdir -p "$cp_home"
-CLAUDE_HOME="$cp_home/claude" DIRECTOR_HOME="$cp_home/director" DIRECTOR_STATE="$cp_home/state" "$here/install.sh" --copy >"$cp_home/out" 2>&1 || true
+CLAUDE_HOME="$cp_home/claude" DIRECTOR_HOME="$cp_home/director" DIRECTOR_STATE="$cp_home/state" DIRECTOR_PREFLIGHT_MANIFEST="$here/scripts/preflight-fixture.tsv" "$here/install.sh" --copy >"$cp_home/out" 2>&1 || true
 for n in dsi dsx dws merge-guard relay-log desk-snapshot draft-sweep card-ingest dbi introspect dash-writer shelf-row nav-sync freebusy idle-shadow sweep-firings unattached; do
   [[ -f "$cp_home/director/bin/$n" && ! -L "$cp_home/director/bin/$n" && -x "$cp_home/director/bin/$n" ]] && ok "copy install puts a real executable $n in the bin home" || bad "copy install puts a real executable $n in the bin home"
 done

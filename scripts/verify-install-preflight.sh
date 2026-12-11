@@ -17,7 +17,9 @@ bad() { echo "FAIL $1${2:+ -- $2}"; fail=$((fail+1)); }
 root="$(mktemp -d "${TMPDIR:-/tmp}/vip.XXXXXX")"
 
 run_install() { # $1 = scratch home, $2 = preflight manifest path
-  DIRECTOR_PREFLIGHT_MANIFEST="$2" CLAUDE_HOME="$1/claude" DIRECTOR_HOME="$1/director" \
+  mkdir -p "$1/home" "$root/tmp"
+  env -i HOME="$1/home" TMPDIR="$root/tmp" PATH="$PATH" LANG=C \
+    DIRECTOR_PREFLIGHT_MANIFEST="$2" CLAUDE_HOME="$1/claude" DIRECTOR_HOME="$1/director" \
     DIRECTOR_STATE="$1/director/state" "$here/install.sh" >"$1/out" 2>&1
 }
 
