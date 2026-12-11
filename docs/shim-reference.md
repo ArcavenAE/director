@@ -258,6 +258,16 @@ and the job is not scheduled by this command.
    the process, with one log line. Any other failure is logged on the
    transition only and retried on the next tick; a daemon still adopting
    (`starting`) is retried silently. The token never reaches a log.
+   When the broker refuses the shim's credential, the connection ends and the
+   shim probes with a bare dial, re-reading the password file each try, for up to
+   5 minutes, then exits with status 1 (director#835, director#837). Just before
+   it exits it sends one final `bus.beat` with `"refused":true` and a `cause`
+   from two fixed codes, never an error's text: `credential-repaired` when a
+   probe dial was accepted, so the repaired file would connect, and
+   `credential-refused` when the 5 minute bound ended with the credential still
+   refused (pinned by `cmd/director-mcp/testdata/bus-beat-refused-request.json`,
+   which carries the second). A plain beat carries neither field. A final beat
+   that cannot be sent is logged in one line, and the shim still exits 1.
 5. Log `connected to <url> as agent://<team>/<id> instance <ulid> in
    workspace <ws>`, then serve.
 

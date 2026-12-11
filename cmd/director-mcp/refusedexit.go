@@ -117,6 +117,7 @@ func leaveOnRefusedCredential(c *nats.Conn) {
 					return
 				}
 				refusedLog("the bus refused this seat's credential (%v) and the password file now connects; leaving so the seat restarts on it", why)
+				refusedBeat(busBeatCauseRepaired)
 				refusedExit(1)
 				return
 			}
@@ -125,6 +126,7 @@ func leaveOnRefusedCredential(c *nats.Conn) {
 					return
 				}
 				refusedLog("the bus refused this seat's credential (%v) and still refuses it after %s; leaving so the seat can be restarted", why, time.Since(start).Round(time.Second))
+				refusedBeat(busBeatCauseRefused)
 				refusedExit(1)
 				return
 			}

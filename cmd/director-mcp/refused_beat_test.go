@@ -132,3 +132,26 @@ func TestThePlainBeatStaysByteEqualToItsFixture(t *testing.T) {
 		t.Fatalf("the plain beat is not byte-equal to its fixture: %d requests, got %v, want %s", f.count(), f.raw, want)
 	}
 }
+
+// If the final beat cannot be sent, the shim still leaves with status 1: marvel
+// then sees only a stale beat, which never shifts a seat.
+func TestAShimWhoseFinalBeatFailsStillLeaves(t *testing.T) {
+	done, pass, log := refusedShim(t,
+		marvelSocketEnv+"=/private/tmp/b835/no-such-socket", marvelSessionEnv+"=seat-1", "MARVEL_WORKSPACE=ws",
+		heartbeatTokenEnv+"=tok-SECRET-123")
+	time.Sleep(2 * time.Second)
+	if err := os.WriteFile(pass, []byte("two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the child must leave with a nonzero status")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the child did not leave when its final beat failed")
+	}
+	if log.count("final bus beat not sent") != 1 || strings.Contains(log.text(), "tok-SECRET-123") {
+		t.Fatalf("want one line saying the final beat was not sent and no token in the log:\n%s", log.text())
+	}
+}
