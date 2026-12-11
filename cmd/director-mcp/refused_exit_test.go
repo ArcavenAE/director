@@ -31,11 +31,16 @@ func TestRefusedCredentialChild(t *testing.T) {
 	time.Sleep(time.Minute) // the shim's other work; a clean exit is the shim leaving
 }
 
-func TestAShimWhoseCredentialWasRefusedLeavesOnceTheFileIsFixed(t *testing.T) {
+// refusedShim starts the child on a scratch broker that then comes back with a
+// new password while the pass file still holds the old one, so the child's
+// connection is refused and closed. It returns the child's exit channel and the
+// pass file.
+func refusedShim(t *testing.T) (done chan error, pass string) {
+	t.Helper()
 	noBusCredentials(t)
 	srv := newScratchNats(t, "one")
 	srv.start(t)
-	pass := filepath.Join(t.TempDir(), "pass")
+	pass = filepath.Join(t.TempDir(), "pass")
 	if err := os.WriteFile(pass, []byte("one\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -44,19 +49,18 @@ func TestAShimWhoseCredentialWasRefusedLeavesOnceTheFileIsFixed(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
+	done = make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	t.Cleanup(func() {
-		if cmd.ProcessState == nil {
-			_ = cmd.Process.Kill()
-		}
-	})
-	time.Sleep(1500 * time.Millisecond) // the child has connected
-	// The broker comes back with a new password and the file still holds the old
-	// one, so the child's reconnect is refused and its connection ends.
+	t.Cleanup(func() { _ = cmd.Process.Kill() }) // an error means it had already left
+	time.Sleep(1500 * time.Millisecond)          // the child has connected
 	srv.stop()
 	srv.pass = "two"
 	srv.start(t)
+	return done, pass
+}
+
+func TestAShimWhoseCredentialWasRefusedLeavesOnceTheFileIsFixed(t *testing.T) {
+	done, pass := refusedShim(t)
 	time.Sleep(2 * time.Second)
 	select {
 	case err := <-done:
@@ -74,5 +78,16 @@ func TestAShimWhoseCredentialWasRefusedLeavesOnceTheFileIsFixed(t *testing.T) {
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("the shim stayed up with a closed bus connection after the password file was fixed")
+	}
+}
+
+// The shim leaves because the file was repaired, not because a timer ran: with
+// the file still wrong it stays up through a wait longer than the first probes.
+func TestAShimWhoseCredentialIsStillRefusedStaysWhileTheFileIsWrong(t *testing.T) {
+	done, _ := refusedShim(t)
+	select {
+	case err := <-done:
+		t.Fatalf("the child left with the password file still wrong: %v", err)
+	case <-time.After(10 * time.Second):
 	}
 }

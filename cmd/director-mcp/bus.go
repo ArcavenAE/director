@@ -232,6 +232,7 @@ func dialRing(url string, self Sender, ring *violationRing) (*nats.Conn, jetstre
 		nats.ClosedHandler(func(c *nats.Conn) {
 			if err := c.LastError(); err != nil {
 				closedReport(c.Opts.Name, err)
+				leaveOnRefusedCredential(c)
 			}
 		}),
 	}

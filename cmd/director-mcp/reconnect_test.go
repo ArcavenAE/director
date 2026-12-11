@@ -135,7 +135,11 @@ func captureClosedReports(t *testing.T) *closedReports {
 	c := &closedReports{}
 	old := closedReport
 	closedReport = c.note
-	t.Cleanup(func() { closedReport = old })
+	// A refused credential starts the leave-the-process probe (refusedexit.go);
+	// an in-process test must not end the test binary.
+	oldExit := refusedExit
+	refusedExit = func(int) {}
+	t.Cleanup(func() { closedReport = old; refusedExit = oldExit })
 	return c
 }
 
