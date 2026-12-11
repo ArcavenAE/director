@@ -10,9 +10,13 @@ package main
 // password changes under it, the way refused_exit_test.go does for the shim.
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -120,5 +124,44 @@ func TestASubcommandWhoseCredentialWasRefusedFailsFastAndSendsNoBeat(t *testing.
 				t.Fatalf("a subcommand sent %d bus.beat requests to marvel: %v", f.count(), f.raw)
 			}
 		})
+	}
+}
+
+// Only the long-lived shim connects with dialRing, which keeps the probe and the
+// final beat. Every other caller, the preflight and each subcommand, connects with
+// dial, which exits at once on a refused credential. The test reads the source:
+// the one function that calls dialRing is connectPlanned.
+func TestOnlyTheShimsConnectUsesTheProbingDial(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	callers := map[string]bool{}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil || fn.Name.Name == "dialRing" {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if c, ok := n.(*ast.CallExpr); ok {
+					if id, ok := c.Fun.(*ast.Ident); ok && id.Name == "dialRing" {
+						callers[fn.Name.Name] = true
+					}
+				}
+				return true
+			})
+		}
+	}
+	if len(callers) != 1 || !callers["connectPlanned"] {
+		t.Fatalf("functions that call dialRing = %v, want only connectPlanned (the preflight and the subcommands use dial)", callers)
 	}
 }
