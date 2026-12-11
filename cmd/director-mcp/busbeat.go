@@ -36,6 +36,7 @@ const (
 
 	marvelSocketEnv    = "MARVEL_SOCKET"
 	marvelSessionEnv   = "MARVEL_SESSION"
+	marvelWorkspaceEnv = "MARVEL_WORKSPACE"
 	heartbeatTokenEnv  = "MARVEL_HEARTBEAT_TOKEN"
 	heartbeatTokenFile = "MARVEL_HEARTBEAT_TOKEN_FILE"
 )
@@ -124,6 +125,16 @@ func (bb *busBeat) log(format string, a ...any) {
 	}
 }
 
+// sessionKey is the key marvel's store uses: workspace/name, as ctx-forward
+// sends it. With no MARVEL_WORKSPACE it stays the bare session name.
+func (bb *busBeat) sessionKey() string {
+	name := bb.getenv(marvelSessionEnv)
+	if ws := bb.getenv(marvelWorkspaceEnv); ws != "" {
+		return ws + "/" + name
+	}
+	return name
+}
+
 // send makes one beat: one request on a fresh connection, 2 s at most. It
 // returns nothing; every outcome is a log line or silence.
 func (bb *busBeat) send(ctx context.Context) {
@@ -143,7 +154,7 @@ func (bb *busBeat) send(ctx context.Context) {
 	}
 	reply, err := bb.exchange(ctx, beatRequest{
 		Method: busBeatMethod,
-		Params: beatParams{SessionKey: bb.getenv(marvelSessionEnv), SessionToken: token, Source: busBeatSource},
+		Params: beatParams{SessionKey: bb.sessionKey(), SessionToken: token, Source: busBeatSource},
 	})
 	switch {
 	case err != nil:
