@@ -68,7 +68,7 @@ func (c *childLog) count(s string) int {
 // new password while the pass file still holds the old one, so the child's
 // connection is refused and closed. It returns the child's exit channel and the
 // pass file.
-func refusedShim(t *testing.T) (done chan error, pass string, log *childLog) {
+func refusedShim(t *testing.T, extraEnv ...string) (done chan error, pass string, log *childLog) {
 	t.Helper()
 	noBusCredentials(t)
 	srv := newScratchNats(t, "one")
@@ -79,6 +79,7 @@ func refusedShim(t *testing.T) (done chan error, pass string, log *childLog) {
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestRefusedCredentialChild$", "-test.timeout=60s")
 	cmd.Env = append(os.Environ(), refusedChildEnv+"="+srv.url(), "DIRECTOR_NATS_USER=u", "DIRECTOR_NATS_PASS_FILE="+pass)
+	cmd.Env = append(cmd.Env, extraEnv...)
 	log = &childLog{}
 	cmd.Stderr = log
 	if err := cmd.Start(); err != nil {

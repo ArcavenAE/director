@@ -209,3 +209,7 @@ func (bb *busBeat) ok() {
 		bb.log("bus beat to marvel recovered")
 	}
 }
+
+// sendRefused makes the one final beat of a shim that is leaving on a refused
+// credential, marked refused with a fixed cause. Not built yet.
+func (bb *busBeat) sendRefused(ctx context.Context) {}
