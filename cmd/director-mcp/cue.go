@@ -913,6 +913,9 @@ type cueCounts struct {
 	BySender       map[string]uint64 `json:"by_sender"`
 	ByPerformative map[string]uint64 `json:"by_performative"`
 	ByRole         map[string]uint64 `json:"by_role"`
+	// Doubts is how often the cue's count met each doubt reason in the FOR-filter
+	// subtraction (cue_filter.go). Empty with no global tier.
+	Doubts map[string]uint64 `json:"doubts,omitempty"`
 }
 
 func (c *cue) counts() cueCounts {

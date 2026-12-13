@@ -178,3 +178,19 @@ func TestInboxSummaryCueCountsCarryByRole(t *testing.T) {
 		t.Fatalf("cue_counts must carry by_role with the one cue under its role: %s", raw)
 	}
 }
+
+func TestInboxSummaryShowsTheCueDoubtCounters(t *testing.T) {
+	rig, _ := forPathRig(t)
+	rig.bus.global.cueDoubts.peekFull.Add(2)
+	r := newCueRig(t)
+	s := &Server{cue: r.c, bus: rig.bus, log: func(string, ...any) {}}
+	res := map[string]any{}
+	s.cueBefore("inbox_summary", json.RawMessage(`{}`))(res)
+	cc, ok := res["cue_counts"].(cueCounts)
+	if !ok {
+		t.Fatalf("cue_counts has type %T", res["cue_counts"])
+	}
+	if cc.Doubts["peek_full"] != 2 || cc.Doubts["peek_error"] != 0 || cc.Doubts["roster"] != 0 {
+		t.Fatalf("doubts = %v, want peek_full=2 and the others 0", cc.Doubts)
+	}
+}
