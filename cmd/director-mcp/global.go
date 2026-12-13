@@ -478,7 +478,7 @@ type globalTier struct {
 	// drainDrop is the drain's own stored count (drain.go), apart from the cue's: the
 	// two key on different figures (director#733).
 	drainDrop cueFilterCache
-	// cueDoubts counts, for the cue's count only, each time leaveOutDroppedIn met a
+	// cueDoubts counts, for the cue's poll only (not the presence beat), each time leaveOutDroppedIn met a
 	// doubt and counted mail it could not rule out (cue_filter.go).
 	cueDoubts cueDoubts
 

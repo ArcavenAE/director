@@ -799,7 +799,7 @@ func (s busCueSource) count(ctx context.Context) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return c.local + leaveOutDropped(ctx, c), nil
+	return c.local + leaveOutDroppedCounting(ctx, c), nil
 }
 
 func (s busCueSource) oldestMeta(ctx context.Context) (*cueMeta, error) {
@@ -913,8 +913,10 @@ type cueCounts struct {
 	BySender       map[string]uint64 `json:"by_sender"`
 	ByPerformative map[string]uint64 `json:"by_performative"`
 	ByRole         map[string]uint64 `json:"by_role"`
-	// Doubts is how often the cue's count met each doubt reason in the FOR-filter
-	// subtraction (cue_filter.go). Empty with no global tier.
+	// Doubts is how often the cue's poll (busCueSource.count) met each doubt reason in
+	// the FOR-filter subtraction (cue_filter.go); the presence beat's reads are not
+	// counted, though a poll that hits a count the beat stored counts as cached_doubt.
+	// Empty with no global tier.
 	Doubts map[string]uint64 `json:"doubts,omitempty"`
 }
 

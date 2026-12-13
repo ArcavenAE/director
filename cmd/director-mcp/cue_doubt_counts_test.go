@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 )
 
 // The cue's count meets three doubts in the FOR-filter subtraction, and each one
@@ -11,12 +13,14 @@ import (
 // counters say which branch a cue with no readable sender came through. They are a
 // diagnostic: the counts, the cueing and the cache are as they were.
 
+var allDoubtKeys = []string{"peek_error", "peek_full", "roster_deadline", "roster_unread", "maybe_consumed", "cached_doubt"}
+
 func doubtsOf(r *pipeRig) map[string]uint64 { return r.bus.global.cueDoubts.snapshot() }
 
 func wantDoubts(t *testing.T, r *pipeRig, peekError, peekFull, roster uint64) {
 	t.Helper()
 	got := doubtsOf(r)
-	if got["peek_error"] != peekError || got["peek_full"] != peekFull || got["roster"] != roster {
+	if got["peek_error"] != peekError || got["peek_full"] != peekFull || got["roster_unread"] != roster || got["roster_deadline"] != 0 || got["maybe_consumed"] != 0 {
 		t.Fatalf("doubts = %v, want peek_error=%d peek_full=%d roster=%d", got, peekError, peekFull, roster)
 	}
 }
@@ -53,11 +57,11 @@ func TestCueDoubtCountsAFailedPeek(t *testing.T) {
 	before := doubtsOf(r)
 	dead, cancel := context.WithCancel(r.ctx)
 	cancel()
-	if n := leaveOutDropped(dead, c); n != c.global {
+	if n := leaveOutDroppedCounting(dead, c); n != c.global {
 		t.Fatalf("count = %d, want the durable's %d when the peek fails", n, c.global)
 	}
 	got := doubtsOf(r)
-	if got["peek_error"] != before["peek_error"]+1 || got["peek_full"] != before["peek_full"] || got["roster"] != before["roster"] {
+	if got["peek_error"] != before["peek_error"]+1 || got["peek_full"] != before["peek_full"] || got["roster_unread"] != before["roster_unread"] || got["roster_deadline"] != before["roster_deadline"] || got["maybe_consumed"] != before["maybe_consumed"] {
 		t.Fatalf("doubts %v -> %v, want peek_error up by one and the others unmoved", before, got)
 	}
 }
@@ -70,10 +74,59 @@ func TestCueDoubtCountsAPeekAtItsLimit(t *testing.T) {
 	for i := 0; i < summaryDefault; i++ {
 		pubEnv(t, r.ctx, r.gjs, sub, "m"+string(rune('a'+i)), "INFORM", "FOR alpha-supervisor\nnot for you")
 	}
-	if n := cueCountOf(t, r); n != uint64(summaryDefault) {
+	c, err := r.bus.pendingTiers(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgetCuePeek(r)
+	if n := leaveOutDroppedCounting(r.ctx, c); n != uint64(summaryDefault) {
 		t.Fatalf("cue count = %d, want %d", n, summaryDefault)
 	}
 	wantDoubts(t, r, 0, 1, 0)
+}
+
+// The presence beat reads the cue's slot through pendingTiers (samplePending, and
+// deliverableNow). Its doubts are not the poll's, so it moves nothing, even when
+// it peeks and stores the doubt itself.
+func TestCueDoubtLeavesThePresenceBeatsReadsUncounted(t *testing.T) {
+	setCuePeekLimit(t, summaryDefault)
+	r, _ := forPathRig(t)
+	sub := r.bus.global.cfg.inboxSubject()
+	for i := 0; i < summaryDefault; i++ {
+		pubEnv(t, r.ctx, r.gjs, sub, "m"+string(rune('a'+i)), "INFORM", "FOR alpha-supervisor\nnot for you")
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := r.bus.pendingTiers(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := doubtsOf(r)
+	for _, k := range allDoubtKeys {
+		if got[k] != 0 {
+			t.Fatalf("doubts = %v, want the beat's reads uncounted", got)
+		}
+	}
+}
+
+// A cue poll that meets the doubt the beat stored counts as cached_doubt: it is the
+// poll's own read, answered without a peek.
+func TestCueDoubtCountsAPollThatHitsADoubtTheBeatStored(t *testing.T) {
+	setCuePeekLimit(t, summaryDefault)
+	r, _ := forPathRig(t)
+	sub := r.bus.global.cfg.inboxSubject()
+	for i := 0; i < summaryDefault; i++ {
+		pubEnv(t, r.ctx, r.gjs, sub, "m"+string(rune('a'+i)), "INFORM", "FOR alpha-supervisor\nnot for you")
+	}
+	if _, err := r.bus.pendingTiers(r.ctx); err != nil { // the beat peeks and stores the doubt
+		t.Fatal(err)
+	}
+	if n := cueCountOf(t, r); n != uint64(summaryDefault) { // the poll hits it
+		t.Fatalf("cue count = %d, want %d", n, summaryDefault)
+	}
+	got := doubtsOf(r)
+	if got["cached_doubt"] != 1 || got["peek_full"] != 0 || got["peek_error"] != 0 || got["roster_unread"] != 0 || got["roster_deadline"] != 0 || got["maybe_consumed"] != 0 {
+		t.Fatalf("doubts = %v, want cached_doubt=1 and the rest 0", got)
+	}
 }
 
 // (c) A message delivered only because the roster could not place it counts one roster.
@@ -89,12 +142,12 @@ func TestCueDoubtCountsARosterDoubt(t *testing.T) {
 	}
 	forgetCuePeek(r)
 	before := doubtsOf(r)
-	if n := leaveOutDropped(r.ctx, c); n != 2 {
+	if n := leaveOutDroppedCounting(r.ctx, c); n != 2 {
 		t.Fatalf("cue count = %d, want 2 when the roster cannot be read", n)
 	}
 	got := doubtsOf(r)
-	if got["roster"] != before["roster"]+1 || got["peek_error"] != before["peek_error"] || got["peek_full"] != before["peek_full"] {
-		t.Fatalf("doubts %v -> %v, want roster up by one and the others unmoved", before, got)
+	if got["roster_unread"] != before["roster_unread"]+1 || got["roster_deadline"] != before["roster_deadline"] || got["maybe_consumed"] != before["maybe_consumed"] || got["peek_error"] != before["peek_error"] || got["peek_full"] != before["peek_full"] {
+		t.Fatalf("doubts %v -> %v, want roster_unread up by one and the others unmoved", before, got)
 	}
 }
 
@@ -111,13 +164,13 @@ func TestCueDoubtsLeaveTheDrainsDoubtsUncounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := doubtsOf(r)
-	if n := leaveOutDroppedIn(r.ctx, c, &r.bus.global.drainDrop, nil); n != 2 {
+	if n := leaveOutDroppedIn(r.ctx, c, &r.bus.global.drainDrop, nil, true); n != 2 {
 		t.Fatalf("drain count = %d, want 2", n)
 	}
 	dead, cancel := context.WithCancel(r.ctx)
 	cancel()
-	_ = leaveOutDroppedIn(dead, c, &r.bus.global.drainDrop, nil)
-	if got := doubtsOf(r); got["roster"] != before["roster"] || got["peek_error"] != before["peek_error"] {
+	_ = leaveOutDroppedIn(dead, c, &r.bus.global.drainDrop, nil, true)
+	if got := doubtsOf(r); got["roster_unread"] != before["roster_unread"] || got["roster_deadline"] != before["roster_deadline"] || got["maybe_consumed"] != before["maybe_consumed"] || got["peek_error"] != before["peek_error"] {
 		t.Fatalf("doubts %v -> %v, want the drain's doubts uncounted", before, got)
 	}
 }
@@ -130,13 +183,17 @@ func TestCueDoubtCountsOncePerPeekNotPerPoll(t *testing.T) {
 	for i := 0; i < summaryDefault; i++ {
 		pubEnv(t, r.ctx, r.gjs, sub, "m"+string(rune('a'+i)), "INFORM", "FOR alpha-supervisor\nnot for you")
 	}
-	cueCountOf(t, r)
-	cueCountOf(t, r)
+	c, err := r.bus.pendingTiers(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgetCuePeek(r)
+	for i := 0; i < 3; i++ {
+		leaveOutDroppedCounting(r.ctx, c)
+	}
 	wantDoubts(t, r, 0, 1, 0)
-	// Each cueCountOf reads the slot twice (the pending read and the count): four
-	// reads, one peek, so three are answered from the stored doubt.
-	if v := doubtsOf(r)["cached_doubt"]; v != 3 {
-		t.Fatalf("cached_doubt = %d, want 3", v)
+	if v := doubtsOf(r)["cached_doubt"]; v != 2 {
+		t.Fatalf("cached_doubt = %d, want 2: three polls, one peek", v)
 	}
 }
 
@@ -144,6 +201,10 @@ func TestCueDoubtCountsOncePerPeekNotPerPoll(t *testing.T) {
 // and none of the three peek reasons, since no peek ran (director#843, capture 6).
 // The same key then gives the cue slot and the drain slot different answers: the cue
 // slot still holds the doubt's whole number, while a drain peek rules the mail out.
+//
+// The test forces that disagreement by raising cueFilterPeekMax in the middle of the
+// test, a step production cannot take: it shows that the counter works, and not that
+// this shape occurs live.
 func TestCueDoubtCountsACachedDoubtAndTheSlotsDisagree(t *testing.T) {
 	setCuePeekLimit(t, summaryDefault)
 	r, _ := forPathRig(t)
@@ -156,20 +217,20 @@ func TestCueDoubtCountsACachedDoubtAndTheSlotsDisagree(t *testing.T) {
 		t.Fatal(err)
 	}
 	forgetCuePeek(r)
-	if n := leaveOutDropped(r.ctx, c); n != uint64(summaryDefault) {
+	if n := leaveOutDroppedCounting(r.ctx, c); n != uint64(summaryDefault) {
 		t.Fatalf("first cue count = %d, want %d (the peek met its limit)", n, summaryDefault)
 	}
 	cueFilterPeekMax = 1000 // a later peek sees the whole list; setCuePeekLimit restores the value
 	before := doubtsOf(r)
-	if n := leaveOutDropped(r.ctx, c); n != uint64(summaryDefault) {
+	if n := leaveOutDroppedCounting(r.ctx, c); n != uint64(summaryDefault) {
 		t.Fatalf("second cue count = %d, want the stored doubt's %d", n, summaryDefault)
 	}
 	got := doubtsOf(r)
 	if got["cached_doubt"] != before["cached_doubt"]+1 || got["peek_error"] != before["peek_error"] ||
-		got["peek_full"] != before["peek_full"] || got["roster"] != before["roster"] {
+		got["peek_full"] != before["peek_full"] || got["roster_unread"] != before["roster_unread"] || got["roster_deadline"] != before["roster_deadline"] || got["maybe_consumed"] != before["maybe_consumed"] {
 		t.Fatalf("doubts %v -> %v, want cached_doubt up by one and no peek reason moved", before, got)
 	}
-	if n := leaveOutDroppedIn(r.ctx, c, &r.bus.global.drainDrop, nil); n != 0 {
+	if n := leaveOutDroppedIn(r.ctx, c, &r.bus.global.drainDrop, nil, true); n != 0 {
 		t.Fatalf("drain count = %d, want 0: its own peek rules every message out", n)
 	}
 	if after := doubtsOf(r); after["cached_doubt"] != got["cached_doubt"] {
@@ -186,9 +247,9 @@ func TestCueDoubtDoesNotCountACachedCleanAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	forgetCuePeek(r)
-	leaveOutDropped(r.ctx, c)
-	leaveOutDropped(r.ctx, c)
-	leaveOutDropped(r.ctx, c)
+	leaveOutDroppedCounting(r.ctx, c)
+	leaveOutDroppedCounting(r.ctx, c)
+	leaveOutDroppedCounting(r.ctx, c)
 	wantDoubts(t, r, 0, 0, 0)
 	if v := doubtsOf(r)["cached_doubt"]; v != 0 {
 		t.Fatalf("cached_doubt = %d, want 0 for a clean stored answer", v)
@@ -208,13 +269,135 @@ func TestCueDoubtLeavesTheDrainsCachedDoubtUncounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := doubtsOf(r)
-	leaveOutDroppedIn(r.ctx, c, &r.bus.global.drainDrop, nil)
-	leaveOutDroppedIn(r.ctx, c, &r.bus.global.drainDrop, nil)
-	leaveOutDroppedIn(r.ctx, c, &r.bus.global.drainDrop, nil)
+	leaveOutDroppedIn(r.ctx, c, &r.bus.global.drainDrop, nil, true)
+	leaveOutDroppedIn(r.ctx, c, &r.bus.global.drainDrop, nil, true)
+	leaveOutDroppedIn(r.ctx, c, &r.bus.global.drainDrop, nil, true)
 	after := doubtsOf(r)
-	for _, k := range []string{"peek_error", "peek_full", "roster", "cached_doubt"} {
+	for _, k := range allDoubtKeys {
 		if after[k] != before[k] {
 			t.Fatalf("doubts %v -> %v: the drain's reads moved %s", before, after, k)
 		}
+	}
+}
+
+// A roster doubt taken after the shared read deadline had passed counts as
+// roster_deadline: the slow read and every read behind it, not an unreadable roster.
+func TestCueDoubtCountsARosterDoubtTakenAtTheDeadline(t *testing.T) {
+	prev := streamReadTimeout
+	streamReadTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { streamReadTimeout = prev })
+	r, _ := forPathRig(t)
+	r.bus.global.forFilter.roster = func(context.Context) ([]map[string]any, error) {
+		time.Sleep(450 * time.Millisecond) // past the poll's deadline
+		return nil, errors.New("roster read ran past the deadline")
+	}
+	publishForPair(t, r)
+	c, err := r.bus.pendingTiers(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgetCuePeek(r)
+	before := doubtsOf(r)
+	leaveOutDroppedCounting(r.ctx, c)
+	got := doubtsOf(r)
+	if got["roster_deadline"] != before["roster_deadline"]+1 || got["roster_unread"] != before["roster_unread"] {
+		t.Fatalf("doubts %v -> %v, want roster_deadline up by one and roster_unread unmoved", before, got)
+	}
+}
+
+// A listed drop that the durable no longer counts (acked above the floor) cancels the
+// peek's uncertain drop. That lowering is counted as maybe_consumed, and the count
+// still reads as the kept message alone.
+func TestCueDoubtCountsAMaybeConsumedLowering(t *testing.T) {
+	r, _ := forPathRig(t)
+	sub := r.bus.global.cfg.inboxSubject()
+	pubEnv(t, r.ctx, r.gjs, sub, "plain0", "INFORM", "no FOR line")
+	pubEnv(t, r.ctx, r.gjs, sub, "drop1", "INFORM", "FOR alpha-supervisor\nnot for you")
+	batch, err := r.bus.global.cons().FetchNoWait(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for m := range batch.Messages() {
+		var e Envelope
+		if err := json.Unmarshal(m.Data(), &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.MessageID == "drop1" {
+			if err := m.DoubleAck(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := batch.Error(); err != nil {
+		t.Fatal(err)
+	}
+	c, err := r.bus.pendingTiers(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgetCuePeek(r)
+	before := doubtsOf(r)
+	if n := leaveOutDroppedCounting(r.ctx, c); n != 1 {
+		t.Fatalf("cue count = %d, want 1 (plain0 is unacked; drop1 is acked above the floor)", n)
+	}
+	got := doubtsOf(r)
+	if got["maybe_consumed"] != before["maybe_consumed"]+1 {
+		t.Fatalf("doubts %v -> %v, want maybe_consumed up by one", before, got)
+	}
+	for _, k := range []string{"peek_error", "peek_full", "roster_deadline", "roster_unread", "cached_doubt"} {
+		if got[k] != before[k] {
+			t.Fatalf("doubts %v -> %v: %s moved", before, got, k)
+		}
+	}
+}
+
+// A clean count with no lowering leaves maybe_consumed at zero.
+func TestCueDoubtDoesNotCountALoweringThatDidNotHappen(t *testing.T) {
+	r, _ := forPathRig(t)
+	publishForPair(t, r)
+	c, err := r.bus.pendingTiers(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgetCuePeek(r)
+	leaveOutDroppedCounting(r.ctx, c)
+	if v := doubtsOf(r)["maybe_consumed"]; v != 0 {
+		t.Fatalf("maybe_consumed = %d, want 0", v)
+	}
+}
+
+// A kept message acked above the floor is listed and no longer counted, but nothing
+// of the peek's drops is cancelled by it, so maybe_consumed stays at zero.
+func TestCueDoubtDoesNotCountAnAckedKeptMessageAsALowering(t *testing.T) {
+	r, _ := forPathRig(t)
+	sub := r.bus.global.cfg.inboxSubject()
+	pubEnv(t, r.ctx, r.gjs, sub, "plain0", "INFORM", "no FOR line")
+	pubEnv(t, r.ctx, r.gjs, sub, "plain1", "INFORM", "no FOR line")
+	batch, err := r.bus.global.cons().FetchNoWait(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for m := range batch.Messages() {
+		var e Envelope
+		if err := json.Unmarshal(m.Data(), &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.MessageID == "plain1" {
+			if err := m.DoubleAck(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := batch.Error(); err != nil {
+		t.Fatal(err)
+	}
+	c, err := r.bus.pendingTiers(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgetCuePeek(r)
+	leaveOutDroppedCounting(r.ctx, c)
+	if v := doubtsOf(r)["maybe_consumed"]; v != 0 {
+		t.Fatalf("maybe_consumed = %d, want 0: no drop was cancelled", v)
 	}
 }

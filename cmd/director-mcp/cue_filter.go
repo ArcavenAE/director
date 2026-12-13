@@ -89,8 +89,8 @@ func (c *cueFilterCache) put(k cueFilterKey, now time.Time, drops uint64) {
 	c.ok, c.key, c.at, c.drops, c.doubt = true, k, now, drops, false
 }
 
-// cueDoubts counts the doubts the cue's count met, by reason, since this shim
-// started. It is a diagnostic: nothing reads it to decide a count, a cue or a
+// cueDoubts counts the doubts the cue's poll met, by reason, since this shim
+// started. Reads by the presence beat and by the drain are not counted. It is a diagnostic: nothing reads it to decide a count, a cue or a
 // cache. A reason is counted once per peek the cue made. A read answered from a
 // stored doubt makes no peek, so it counts under cachedDoubt alone.
 type cueDoubts struct {
@@ -100,16 +100,26 @@ type cueDoubts struct {
 	// of an earlier doubt, with no peek: the answer is the doubt's, and none of the
 	// three reasons above fires for it.
 	cachedDoubt atomic.Uint64
-	roster      atomic.Uint64 // the peek ran and a message was delivered because the roster could not place it
+	// roster_*: the peek ran and a message was delivered because the roster could not
+	// place it. One count per peek: roster_deadline when the shared read deadline had
+	// passed when any such doubt was taken (a slow read fails every later one),
+	// roster_unread otherwise (the roster could not be read, or did not place the name).
+	rosterDeadline atomic.Uint64
+	rosterUnread   atomic.Uint64
+	// maybeConsumed counts peeks where the durable's own number of listed-but-no-longer-counted
+	// messages cancelled drops the peek had found (the lowering of uncertain drops).
+	maybeConsumed atomic.Uint64
 }
 
 // snapshot is the counters as inbox_summary shows them.
 func (d *cueDoubts) snapshot() map[string]uint64 {
 	return map[string]uint64{
-		"peek_error":   d.peekError.Load(),
-		"peek_full":    d.peekFull.Load(),
-		"roster":       d.roster.Load(),
-		"cached_doubt": d.cachedDoubt.Load(),
+		"peek_error":      d.peekError.Load(),
+		"peek_full":       d.peekFull.Load(),
+		"roster_deadline": d.rosterDeadline.Load(),
+		"roster_unread":   d.rosterUnread.Load(),
+		"maybe_consumed":  d.maybeConsumed.Load(),
+		"cached_doubt":    d.cachedDoubt.Load(),
 	}
 }
 
@@ -119,7 +129,18 @@ func leaveOutDropped(ctx context.Context, c tierCounts) uint64 {
 	if c.g == nil {
 		return c.global
 	}
-	return leaveOutDroppedIn(ctx, c, &c.g.cueDrop, nil)
+	return leaveOutDroppedIn(ctx, c, &c.g.cueDrop, nil, false)
+}
+
+// leaveOutDroppedCounting is leaveOutDropped for the cue's poll alone
+// (busCueSource.count): it also counts the doubts it meets in cueDoubts. The
+// presence beat reads the same slot through pendingTiers (samplePending, and
+// deliverableNow) and does not count, so a figure in cueDoubts is the poll's.
+func leaveOutDroppedCounting(ctx context.Context, c tierCounts) uint64 {
+	if c.g == nil {
+		return c.global
+	}
+	return leaveOutDroppedIn(ctx, c, &c.g.cueDrop, nil, true)
 }
 
 // leaveOutDroppedIn is leaveOutDropped over a stored-count slot of the caller's
@@ -130,15 +151,17 @@ func leaveOutDropped(ctx context.Context, c tierCounts) uint64 {
 // it is never counted as a drop here: the caller takes it off once, as the hold.
 // A count taken with a hold is neither read from nor stored in the slot, since
 // the held set is not in the key.
-func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, held map[uint64]struct{}) uint64 {
+func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, held map[uint64]struct{}, counted bool) uint64 {
 	g := c.g
 	if g == nil || g.forFilter == nil || c.global == 0 || c.ginfo == nil {
 		return c.global
 	}
 	useSlot := len(held) == 0
-	// The doubt counters are the cue's: the drain calls this function with its own
-	// slot, and its doubts are not counted (they would read as the cue's).
-	isCue := slot == &g.cueDrop
+	// The doubt counters are the cue poll's: counted is set by that caller alone. The
+	// drain (its own slot) and the presence beat (the cue's slot, through
+	// pendingTiers) do not count, so a doubt they meet never reads as the poll's. A
+	// poll that hits an entry either of them stored still counts as cached_doubt.
+	isCue := counted && slot == &g.cueDrop
 	key := cueFilterKey{waiting: c.global, ackFloor: c.ginfo.AckFloor.Stream, delivered: c.ginfo.Delivered.Stream}
 	now := cueFilterNow()
 	var drops uint64
@@ -182,6 +205,7 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 		// waiting is no longer cancelled by an unrelated acked one.
 		var certain, uncertain uint64
 		doubted := false // a message was delivered only because the roster could not place it
+		doubtedAtDeadline := false
 		// One roster read for the whole list: a burst of N messages is one scan of
 		// the presence rows, not N inside the one read deadline (I-685 item 8).
 		roster := rosterOnce(g.forFilter.roster)
@@ -195,6 +219,9 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 			drop, _, doubt := g.foreignDoubtWith(pctx, it.Env, roster)
 			if doubt {
 				doubted = true
+				if pctx.Err() != nil {
+					doubtedAtDeadline = true // the shared read deadline had passed when the doubt was taken
+				}
 			}
 			if drop {
 				if it.Seq > c.ginfo.Delivered.Stream {
@@ -204,6 +231,9 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 				}
 			}
 		}
+		if isCue && uncertain > 0 && maybeConsumed > 0 {
+			g.cueDoubts.maybeConsumed.Add(1) // the lowering below cancels listed drops
+		}
 		if uncertain > uint64(maybeConsumed) {
 			uncertain -= uint64(maybeConsumed)
 		} else {
@@ -211,7 +241,11 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 		}
 		drops = certain + uncertain
 		if doubted && isCue {
-			g.cueDoubts.roster.Add(1)
+			if doubtedAtDeadline {
+				g.cueDoubts.rosterDeadline.Add(1)
+			} else {
+				g.cueDoubts.rosterUnread.Add(1)
+			}
 		}
 		if !doubted && useSlot {
 			// A count that met a doubt is used for this poll only: the roster may
