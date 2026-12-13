@@ -795,11 +795,13 @@ type busCueSource struct{ b *Bus }
 // remaining(). The same read marks the seat's pending tracker, so with the cue
 // on the age is sampled every poll.
 func (s busCueSource) count(ctx context.Context) (uint64, error) {
-	c, err := s.b.pendingTiers(ctx)
+	// The tier read counts: it peeks first and stores the slot, so it is the read that
+	// meets the doubts. The read below then hits the slot it stored and counts nothing.
+	c, err := s.b.pendingTiersFor(ctx, true)
 	if err != nil {
 		return 0, err
 	}
-	return c.local + leaveOutDroppedCounting(ctx, c), nil
+	return c.local + leaveOutDropped(ctx, c), nil
 }
 
 func (s busCueSource) oldestMeta(ctx context.Context) (*cueMeta, error) {

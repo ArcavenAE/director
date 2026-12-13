@@ -132,8 +132,8 @@ func leaveOutDropped(ctx context.Context, c tierCounts) uint64 {
 	return leaveOutDroppedIn(ctx, c, &c.g.cueDrop, nil, false)
 }
 
-// leaveOutDroppedCounting is leaveOutDropped for the cue's poll alone
-// (busCueSource.count): it also counts the doubts it meets in cueDoubts. The
+// leaveOutDroppedCounting is leaveOutDropped for the cue's poll alone (reached from
+// busCueSource.count through its own tier read, pendingTiersFor): it also counts the doubts it meets in cueDoubts. The
 // presence beat reads the same slot through pendingTiers (samplePending, and
 // deliverableNow) and does not count, so a figure in cueDoubts is the poll's.
 func leaveOutDroppedCounting(ctx context.Context, c tierCounts) uint64 {

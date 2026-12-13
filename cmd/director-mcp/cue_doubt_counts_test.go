@@ -401,3 +401,72 @@ func TestCueDoubtDoesNotCountAnAckedKeptMessageAsALowering(t *testing.T) {
 		t.Fatalf("maybe_consumed = %d, want 0: no drop was cancelled", v)
 	}
 }
+
+// The tests below drive the poll as production does (cueCountOf, no forgetCuePeek):
+// the poll's own tier read peeks first and stores the slot, so it is the read that
+// counts, and the read after it hits the stored entry and counts nothing.
+
+func TestCueDoubtCountsPeekFullOnALivePoll(t *testing.T) {
+	setCuePeekLimit(t, summaryDefault)
+	r, _ := forPathRig(t)
+	sub := r.bus.global.cfg.inboxSubject()
+	for i := 0; i < summaryDefault; i++ {
+		pubEnv(t, r.ctx, r.gjs, sub, "m"+string(rune('a'+i)), "INFORM", "FOR alpha-supervisor\nnot for you")
+	}
+	if n := cueCountOf(t, r); n != uint64(summaryDefault) {
+		t.Fatalf("cue count = %d, want %d", n, summaryDefault)
+	}
+	got := doubtsOf(r)
+	if got["peek_full"] != 1 || got["cached_doubt"] != 0 {
+		t.Fatalf("doubts = %v, want peek_full=1 and cached_doubt=0 for the poll that peeked", got)
+	}
+	cueCountOf(t, r)
+	if got := doubtsOf(r); got["peek_full"] != 1 || got["cached_doubt"] != 1 {
+		t.Fatalf("doubts after a second poll = %v, want peek_full=1 and cached_doubt=1", got)
+	}
+}
+
+func TestCueDoubtCountsMaybeConsumedOnALivePoll(t *testing.T) {
+	r, _ := forPathRig(t)
+	sub := r.bus.global.cfg.inboxSubject()
+	pubEnv(t, r.ctx, r.gjs, sub, "plain0", "INFORM", "no FOR line")
+	pubEnv(t, r.ctx, r.gjs, sub, "drop1", "INFORM", "FOR alpha-supervisor\nnot for you")
+	batch, err := r.bus.global.cons().FetchNoWait(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for m := range batch.Messages() {
+		var e Envelope
+		if err := json.Unmarshal(m.Data(), &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.MessageID == "drop1" {
+			if err := m.DoubleAck(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := batch.Error(); err != nil {
+		t.Fatal(err)
+	}
+	if n := cueCountOf(t, r); n != 1 {
+		t.Fatalf("cue count = %d, want 1", n)
+	}
+	if v := doubtsOf(r)["maybe_consumed"]; v != 1 {
+		t.Fatalf("maybe_consumed = %d, want 1 from one live poll", v)
+	}
+}
+
+func TestCueDoubtCountsARosterDoubtOncePerLivePoll(t *testing.T) {
+	r, _ := forPathRig(t)
+	r.bus.global.forFilter.roster = func(context.Context) ([]map[string]any, error) {
+		return nil, errors.New("roster unreadable")
+	}
+	publishForPair(t, r)
+	if n := cueCountOf(t, r); n != 2 {
+		t.Fatalf("cue count = %d, want 2", n)
+	}
+	if got := doubtsOf(r); got["roster_unread"] != 1 || got["roster_deadline"] != 0 {
+		t.Fatalf("doubts = %v, want roster_unread=1 for one poll", got)
+	}
+}
