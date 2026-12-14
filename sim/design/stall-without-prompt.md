@@ -12,8 +12,9 @@ context? we're here to make software OTHER people can use, and this problem
 affects everyone else also, what do we need to do to fix this generally?"
 
 Every director install has the same gap. Work restarts when a person types,
-and at no other time. On 2026-12-14 one plan stalled three times, and the
-operator's questions were the only thing that restarted it each time. A fix
+and at no other time. On 2026-12-14 one plan stalled four times, and the
+operator's questions or director's own pane read were the only things that
+restarted it. A fix
 made of seat memory or role prose cannot help a second user, because their
 seats do not hold this fleet's memory. The fix has to be records the software
 keeps and a clock the software runs.
@@ -24,8 +25,9 @@ change, not a new store.
 
 ## 1. The case
 
-The source is the observation entry dated 2026-12-14 at the end of
-`sim/notes/observations.md`. Three failures, one plan:
+The source is the observation entry dated 2026-12-14, with its 15:15Z
+addendum, in director's local observation log (`sim/notes/` is not tracked in
+this repo, so the case is restated here). Four failures, one plan:
 
 1. **A decision held only in context.** On 2026-12-11 at 16:57Z a team
    supervisor closed the I-1141 plan with four operator decisions in its
@@ -43,8 +45,14 @@ The source is the observation entry dated 2026-12-14 at the end of
    passed review at head and then waited on a human merge. The only record
    of the wait was a seat handoff note, so they never reached the operator's
    list, and director later reported them as unreviewed.
+4. **A seat stuck before its first poll.** The successor supervisor seat,
+   spawned after the 2026-12-13 20:49Z handoff, sat on the development-channels
+   startup prompt until director answered it at 2026-12-14 15:14Z. The team
+   had no working supervisor for about 18 hours, and both I-1153 sends went
+   unread. Nothing reported a seat stuck at startup: `never-polled` lists only
+   seats that connected, and this one never did.
 
-Under all three: nothing works a follow-up unless a human prompts.
+Under all four: nothing works a follow-up unless a human prompts.
 
 ## 2. Premises checked
 
@@ -60,9 +68,12 @@ Director code read at `240729f`.
 | P5 | `dws waiting` would have listed the two PRs | `sed -n 1525,1560p skills/director/scripts/dws`; `gh pr view 4219 4221 --json reviews,reviewDecision` | No. `approved_at` counts only APPROVED reviews at head. Both PRs carry only COMMENTED reviews at head (`REVIEW_REQUIRED`), because that org is COMMENT-only for agent reviewers. A PASS verdict there is invisible to this reader by design. |
 | P6 | The intake ledger has close records | count of `asks.jsonl` | 1154 intakes and 935 close events; 219 are open. 182 of those are older than 7 days, and the oldest is I-1 (2026-10-28). I-1141 has no close event. |
 | P7 | The workstream ledger held the plan | `grep -E 'I-1141\|I-1153\|4219\|4221' workstreams.jsonl` | Two rows, both opened 2026-12-14 at 14:28Z, after the operator's question. No earlier row existed. |
-| P8 | A send FOR a handed-off seat is lost | `forfilter.go` header | Probably not lost. The FOR filter delivers a predecessor's mail to its successor (same id, same replica index, another generation), and a name with no roster row goes to the supervisor of record. Whether the successor read I-1153 is not checked. The defect is that no one noticed the silence, not the delivery. |
+| P8 | A send FOR a handed-off seat is lost | `forfilter.go` header | Not by the filter. It delivers a predecessor's mail to its successor (same id, same replica index, another generation), and a name with no roster row goes to the supervisor of record. In this case the successor never reached the bus (failure 4), so the mail sat unread. The defect is that no one noticed the silence, not the routing. |
 | P9 | The envelope can carry a typed result | `grep -n 'type Content' -A4 cmd/director-mcp/envelope.go` | `Content.Type` admits `result`, but `Data` is a free string. No field carries a decision. |
 | P10 | The stall ring covers this | `docs/stall-ring.md` | It is off (`DIRECTOR_STALL_RING=1` only). It also covers a different stall: unread mail at a seat with no wait open. A request that was read and never answered is outside it. |
+| P11 | A seat that never joined is reported | `skills/director/scripts/never-polled` header | No. It lists rows whose state is catching-up, which needs a presence row. A seat held at a startup prompt publishes none. |
+| P12 | A detector for that seat exists and runs | `skills/director/scripts/roster-gap` header; `tail -3 ~/.director/state/roster-gap/launchd.out.log` | Built: it compares marvel's running claude seats with the roster and names each seat up more than 10 minutes with no row. It ran under launchd, and its log ends 2026-11-23 06:59, when launchd was barred. Its last run listed 42 of 64 seats with no row, so its raw output was mostly standing noise. Its header says `marvel get sessions --all-clusters` is refused inside a seat. |
+| P13 | The startup prompt is answered automatically | `gh issue view 841`; `gh issue view 1728 -R ArcavenAE/marvel` | Two answers exist: the cast-launch helper, which director#841 (open) reports leaving five seats on the prompt on 2026-12-11, and marvel#1728 (merged), a daemon-side answer. Why neither answered this seat is not checked. |
 
 Not checked: the supervisor's route ledger line 641 cited in the observation,
 because that ledger lives on another host. The observation is the source for
@@ -79,10 +90,11 @@ and a wake condition. It does not specify who reads the store, or when.
 | Failure 1: an answer that holds new decisions | An answered ask ages out of the view (CUST-F). That is the wrong outcome here: the answer opened four asks for the operator, and the store marks the work done. | `card-ingest` turns a seat's card file into a Desk card. `Content.Type=result` exists. | A rule that an answer can open asks, and a typed field the shim can read. The same failure was recorded on 2026-11-02 (I-146: 18 of 22 items unrouted for 21.4 h because "the ack that closed the analysis closed the only open ask"). |
 | Failure 2: a REQUEST with no reply | An ask is a record (CUST-A), and section 5 checks after a shift that the successor holds the old seat's asks. | The ask ledger (P1) has a 15-minute unacked alarm and a no-reply_by gap. | Anything that runs it (P2). The post-shift check also runs at shift completion, so it misses an ask opened after the handoff, which is exactly I-1153. A send-time check is missing too. |
 | Failure 3: waits on the outside world | A parked ask's wake condition must be externalized and may be "a machine predicate" (CUST-D, R-63). A merged PR is such a predicate. | `dws waiting write` (P4, P5) and `pr:` links on dws rows. | A record type for the wait: a passed review is not an ask in anyone's model, so nothing opens one. Also an evaluator. Section 4 leaves "who evaluates a machine-evaluable wake condition" open, and the existing reader does not see COMMENT-only verdicts. |
+| Failure 4: a seat that never joined | Presence is the vacancy alarm (section 1.4): "The TTL tells the human (or a later supervisor) that the seat went silent". A successor that never joined has no presence to expire, and its predecessor left cleanly, so nothing goes silent. | `roster-gap` (P12) joins marvel's sessions to the roster. | A runner (P12), and a cut that separates a new seat that failed to join from the standing seats `roster-gap` already lists. |
 | The clock | Not in scope. Section 4 lists the evaluator as an open question. | `director-tick` (P3) and the stall ring (P10). | A runner that does not depend on a human. The tick's scheduler path is barred, and by its design (standing loop, section 2) the tick "never sends or acks anything on the bus". Its output reaches no one until someone types. That is finding a53a's standing dissent, still open. |
 
 **Verdict.** Brief 3 fixes failure 2 for an ask that already exists in custody
-when a shift completes. It fixes none of the three as they actually happened.
+when a shift completes. It fixes none of the four as they actually happened.
 It lacks four things:
 
 - an answer that opens asks;
@@ -143,7 +155,7 @@ scheduler the host's owner allows (ADR-005).
 
 ## 5. The first slice
 
-The smallest change that would have restarted all three stalls without the
+The smallest change that would have restarted all four stalls without the
 operator:
 
 **Slice 1: a scheduled tick that runs the readers already built, and one
@@ -151,7 +163,7 @@ INFORM.**
 
 1. A scheduled role (cast as a headless director-tick role) runs, every 30
    minutes, `director-tick`, `director-mcp ask-reader --once` and
-   `dws waiting write`, plus two new read-only checks:
+   `dws waiting write`, plus three new read-only checks:
    - **intakes:** an operator intake received after this slice ships, open
      more than 24 h, with no card, relay or row in `dws asks`. The 182 older
      open intakes (P6) are listed once, as a separate triage item, so the
@@ -160,8 +172,13 @@ INFORM.**
      in a watched repo, with a non-author review at its current head of any
      state but CHANGES_REQUESTED, and unmerged for more than 24 h. This reads
      GitHub, not dws rows, because P7 shows the rows did not exist.
+   - **unjoined seats:** the tick runs `roster-gap` and keeps only seats
+     created after a new profile key, `[loop] roster_since`, so the standing
+     rows (P12) stay out of the signal. Where a seat cannot read marvel's
+     sessions view, the runner passes the file `roster-gap --sessions` reads.
 2. The tick sends one INFORM to director with the changed overdue set, by
-   class: unacked REQUEST, past reply_by, open intake, reviewed-unmerged.
+   class: unacked REQUEST, past reply_by, open intake, reviewed-unmerged,
+   unjoined seat.
 
 Against the case:
 
@@ -170,6 +187,7 @@ Against the case:
 | I-1153 FOR a departed seat | ask-reader: unacked past 15 minutes | about 04:50Z on 2026-12-14, not 14:30Z |
 | I-1141 decisions | intakes: open more than 24 h with no card | about 17:00Z on 2026-12-12, not 2026-12-14 |
 | the two PRs | reviewed-unmerged | 24 h after the last review at head |
+| the successor stuck at startup | unjoined seats, and indirectly the I-1153 alarm | the first tick past 10 minutes after its spawn, on the evening of 2026-12-13, not 15:14Z the next day |
 
 What slice 1 does not do: it restarts work, and it types nothing. The decisions
 are still prose, a request still goes out with no reply_by, and the PR verdict
@@ -181,7 +199,7 @@ Flat tickets with blocks edges. None is filed; each is filed after review.
 
 | # | slice | red test (fails today because) | blocked by |
 |---|---|---|---|
-| 1 | Scheduled tick: runs the built readers and the two new checks, and sends one INFORM on a changed set | `verify-director-tick.sh sends-one-inform-on-change` (the tick never sends) | ruling R1 |
+| 1 | Scheduled tick: runs the built readers and the three new checks, and sends one INFORM on a changed set | `verify-director-tick.sh sends-one-inform-on-change` (the tick never sends) | ruling R1 |
 | 2 | Default reply_by on REQUEST, and an overdue row sent to its asker | Go test `TestRequestWithoutReplyByGetsDefault` (the shim leaves it empty) | 1, ruling R2 |
 | 3 | Send-time successor note: the send result names the successor of a handed-off seat, and the obligation records it as owner | Go test `TestSendToHandedOffSeatNamesSuccessor` (no such lookup) | 2 |
 | 4 | `decisions` on a result content: each opens an obligation, and an operator decider gets a card file | Go test `TestResultDecisionsOpenObligations`; `verify-card-ingest.sh from-result-decisions` | 2, ruling R3 |
@@ -205,8 +223,8 @@ system-resumed. Report it weekly:
 - median and longest stall duration;
 - stalls still open, by class.
 
-Today's value is about 1.0 by construction: the case has three stalls and the
-operator resumed all three. Slice 1 should move it, and slices 2 to 5 should
+Today's value is about 1.0 by construction: the case has four stalls, and a human
+prompt or director's own hand resumed all four. Slice 1 should move it, and slices 2 to 5 should
 shorten the durations. The tick computes it from the records it already reads.
 It is a diagnostic, and no check fails on it (aae-orc
 `.claude/rules/diagnostic-not-gate.md`).
@@ -232,14 +250,22 @@ Nothing takes effect on silence.
 
 ## 9. Root causes, one issue each
 
-1. **Nothing runs the follow-up readers without a human.** P2, P3, P4.
-   Prior art: finding-director-a53a, `director-standing-loop.md`.
+Filed as #847 to #850, in this order.
+
+1. **Nothing runs the follow-up readers without a human.** P2, P3, P4, P12.
+   Failure 4 is a fourth instance: `roster-gap` was built to catch it and
+   stopped when launchd was barred. Prior art: finding-director-a53a,
+   `director-standing-loop.md`, `roster-gap.md`.
 2. **A seat's result has no field for the decisions it hands back.** Failure
    1, P9. Prior art: the I-146 observation of 2026-11-02, R-126, R-127, R-137.
 3. **A REQUEST carries no obligation the sender is told about.** Failure 2,
    P1, P8. Prior art: R-21, R-60 to R-64, #505, #629, #750.
 4. **A wait on the outside world has no record and no evaluator.** Failure 3,
    P5. Prior art: R-63, `dws waiting`.
+
+Failure 4 has a second cause, the startup prompt itself (P13). That cause is
+director#841 and marvel#1728, already filed. This design adds no issue for it,
+because the stall it covers is the one that goes unreported.
 
 ## 10. Candidate requirements
 
@@ -260,6 +286,9 @@ Provisional tags. Numbers are assigned at harvest.
   OBSERVED (the two PRs). Sharpens R-63.
 - **STALL-E.** The share of stalls a human prompt resumed is measured and
   reported, never gated. Source: JUDGMENT.
+- **STALL-F.** A seat that is running and has not joined the bus within a
+  bound is reported by the system that started it, or by a reader that joins
+  the two lists. Source: OBSERVED (failure 4; P11, P12).
 
 ## 11. Dissent and open questions
 
