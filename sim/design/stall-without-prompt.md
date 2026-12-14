@@ -243,6 +243,7 @@ Against the case:
 | I-1141 decisions | intakes: no close 24 h after the last relay entry | kinu | about 17:00Z on 2026-12-12, not 2026-12-14 |
 | PR 4221 | reviewed-unmerged: a non-author review | kinu | 24 h after the last review at head |
 | PR 4219 | reviewed-unmerged: a review by a listed reviewer identity that also authored it | kinu | 24 h after the last review at head |
+| a non-claude seat (codex, for one) stuck before its first poll | not caught | none | outside slice 1: `roster-gap` keeps only sessions whose runtime Name or Command names claude (`is_claude`, lines 87-94). No case in section 1 had this shape; follow-up F-CODEX in section 11 |
 
 What slice 1 does not do: it restarts work, and it types nothing. It answers no
 prompt. The decisions are still prose, a request still goes out with no
@@ -371,3 +372,18 @@ Provisional tags. Numbers are assigned at harvest.
   own review of a PR it opened. That is the shape of 4219, and it is the
   ordinary shape for any PR that identity authors. It adds no new noise class
   beyond the COMMENT-that-was-a-fail item above.
+- **Slice 1 covers claude seats only.** The Codex lane's review 6335643146
+  noted that `roster-gap` reads only sessions that pass `is_claude`. I state
+  the limit, not widen it, because it is the smaller change and the wider one
+  has nothing to match yet. The startup prompt in failure 4 is claude's
+  development-channels prompt, which marvel#1728 matches. All 29 seats sat on
+  that prompt, so the slice-1 rows hold. No stuck screen for a codex seat has
+  been observed, so a pane class for one would be a guess. A related codex case
+  is a seat that joins but cannot be woken: the product reviewer's own cue
+  stays off on "protocol 2025-06-18 not verified". That seat has presence, so
+  it is a different stall from failure 4.
+  **Follow-up F-CODEX**, filed as its own flat ticket after #846 clears
+  review, blocked by the slice-1 unjoined-seats ticket. Widen `roster-gap`'s
+  runtime predicate to every runtime the roster expects. Add a pane class per
+  runtime once that runtime's stuck screen has been seen. Report a seat whose
+  director cue is off as its own class.
