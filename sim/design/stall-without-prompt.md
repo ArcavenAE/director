@@ -53,13 +53,13 @@ this repo, so the case is restated here). Four failures, one plan:
    unread. Nothing reported a seat stuck at startup: `never-polled` lists only
    seats that connected, and this one never did.
 
-   This seat was one of 29. Director's count on 2026-12-14 (01M9TR7JZ3) found
+   This seat was one of 30. Director's count on 2026-12-14 (01M9TR7JZ3) found
    seats on the same prompt on all three clusters: 22 on corporate (4 new seats
    of one team, 13 of another including its supervisor, 5 of a third including
    its supervisor), 7 on mokuzai including a team supervisor, and 1 on kinu.
    They had waited from 5 hours to 1 day 21 hours. Whole teams had no working
    supervisor, and sends to the predecessors sat unread. Director answered all
-   29 between 15:14Z and 17:06Z, under ruling I-41. Director found them by
+   30 between 15:14Z and 17:06Z, under ruling I-41. Director found them by
    reading each seat's pane, because `marvel get sessions` shows a blank
    context and model for these seats and also for some healthy idle ones, so
    the blanks alone prove nothing. Director's reading: failure 4 is the
@@ -86,7 +86,7 @@ Director code read at `240729f`.
 | P10 | The stall ring covers this | `docs/stall-ring.md` | It is off (`DIRECTOR_STALL_RING=1` only). It also covers a different stall: unread mail at a seat with no wait open. A request that was read and never answered is outside it. |
 | P11 | A seat that never joined is reported | `skills/director/scripts/never-polled` header | No. It lists rows whose state is catching-up, which needs a presence row. A seat held at a startup prompt publishes none. |
 | P12 | A detector for that seat exists and runs | `skills/director/scripts/roster-gap` header; `tail -3 ~/.director/state/roster-gap/launchd.out.log` | Built: it compares marvel's running claude seats with the roster and names each seat up more than 10 minutes with no row. It ran under launchd, and its log ends 2026-11-23 06:59, when launchd was barred. Its last run listed 42 of 64 seats with no row, so its raw output was mostly standing noise. Its header says `marvel get sessions --all-clusters` is refused inside a seat. |
-| P13 | The startup prompt is answered automatically | `gh issue view 841`; `gh pr view 1728 -R ArcavenAE/marvel` | Two answers exist: the cast-launch helper, which director#841 (open) reports leaving five seats on the prompt on 2026-12-11, and marvel#1728 (merged), a daemon-side answer. Why neither answered the 29 seats is not checked. |
+| P13 | The startup prompt is answered automatically | `gh issue view 841`; `gh pr view 1728 -R ArcavenAE/marvel`; `marvel get sessions -o json` on kinu, reading `harness_state`; marvel `internal/panestate/patterns/claude/` at main | Two answers exist: the cast-launch helper, which director#841 (open) reports leaving five seats on the prompt on 2026-12-11, and marvel#1728 (merged), a daemon-side answer. That answer acts only on a parked `dev-channels-consent` verdict from marvel's harness-state watchdog (`harness_state`, marvel `internal/api/types.go:396-400`). The pattern exists only for claude 2.1.310 and 2.1.345. On kinu all 8 claude seats with a `harness_state` read `uncovered` (2.1.333 to 2.1.346), and review 6336244151 found all 16 on mokuzai `uncovered` (2.1.330 to 2.1.346). So the answerer most likely never fired for the 30 seats. This is inferred: their own versions were not read. Why the cast-launch helper missed them is not checked. |
 | P14 | A scheduled tick can read every cluster's sessions | marvel `cmd/marvel/fanout.go:414-416` at `43b20f2f`; `roster-gap` line 149 | No. `fanOutRefusals` refuses a view across clusters whenever `MARVEL_SESSION` is set, and marvel sets it on every session it launches, a scheduled role included. `roster-gap` with no `--sessions` always asks for `--all-clusters`, so inside a role it must be handed a file. A role can read its own cluster with `marvel get sessions -o json`, and `roster-gap` takes that bare list. |
 | P15 | `roster-gap` can tell a seat at the startup prompt | `roster-gap` header and `pane_state`; marvel `internal/devchan/devchan.go` | Not yet. Its pane reader (`$ROSTER_GAP_PANE`) separates only "no director MCP configured" from a missed join, and with no reader every seat is "reason unknown". marvel's answerer matches the screen as the pattern `dev-channels-consent` with the line `Channels: server:director`, so the text to match exists. |
 | P16 | The intakes check as first drafted would list I-1141 | `grep -n 'I-1141' sim/notes/relay-log.md` | No. I-1141 has three relay entries (R-10148 to R-10150, 16:51Z to 16:55Z on 2026-12-11), so a filter of "no card, relay or row" skips it. |
@@ -95,7 +95,7 @@ Director code read at `240729f`.
 
 Not checked: the supervisor's route ledger line 641 cited in the observation,
 because that ledger lives on another host. The observation is the source for
-failure 1's timeline. Director's count of the 29 seats (01M9TR7JZ3) is
+failure 1's timeline. Director's count of the 30 seats (01M9TR7JZ3) is
 director's own pane read, restated here and not repeated.
 
 ## 3. Gap check of brief 3
@@ -180,7 +180,7 @@ operator:
 **Slice 1: seats stuck before they join, found on every cluster; the readers
 already built, run without a person; and one INFORM.**
 
-Failure 4 leads the slice. It held 29 seats and four team supervisors on one
+Failure 4 leads the slice. It held 30 seats and four team supervisors on one
 day (section 1), and it also explains failure 2: mail to a seat that never
 joined is never read.
 
@@ -196,7 +196,10 @@ joined is never read.
      that shows marvel's `dev-channels-consent` screen with the line
      `Channels: server:director` (P15). The pane is the evidence. A blank
      context and model in the sessions view is not, since healthy idle seats
-     show the same blanks;
+     show the same blanks. The class is a text match on the pane. It does not
+     reuse marvel's `harness_state` verdict, because that verdict is gated on
+     pattern coverage, and each new claude release falls outside the coverage
+     until a pattern is added (P13);
    - reports a seat at the startup prompt at any age. It reports a rowless seat
      of another class only when that seat was created after a new profile
      key, `[loop] roster_since`, so the standing rows (P12) stay out of the
@@ -222,8 +225,10 @@ joined is never read.
      entry. A card, relay or row does not excuse it: I-1141 had three relay
      entries (P16). The 182 older open intakes (P6) are listed once, as a
      separate triage item, so the line starts honest and not as noise.
-   - **reviewed-unmerged:** an open PR authored by the operator's identities
-     in a watched repo, with a review at its current head of any state but
+   - **reviewed-unmerged:** an open PR whose author is in a new profile key,
+     `[loop] watch_authors`, in a repo matching `[loop] watch_repos`. The
+     author set holds the operator's own logins and the review lane's bot
+     identity, since that identity opens PRs too (4219, P17). The PR needs a review at its current head of any state but
      CHANGES_REQUESTED, unmerged for more than 24 h. The review counts when its
      author is not the PR's author, or when its author is in a new profile key,
      `[loop] reviewer_identities`, even if that identity also opened the PR
@@ -238,11 +243,11 @@ Against the case:
 
 | failure | caught by | clusters | when |
 |---|---|---|---|
-| the 29 seats at the startup prompt, the successor among them | unjoined seats, by pane | each seat's own cluster: corporate, mokuzai, kinu | the first pass of that cluster's instance after the seat is 10 minutes old, so within about 40 minutes of each spawn, not 5 hours to 1 day 21 hours later |
+| the 30 seats at the startup prompt, the successor among them | unjoined seats, by pane | each seat's own cluster: corporate, mokuzai, kinu | the first pass of that cluster's instance after the seat is 10 minutes old, so within about 40 minutes of each spawn, not 5 hours to 1 day 21 hours later |
 | I-1153 FOR a departed seat | the ask reader: no AGREE or status reply in 15 minutes; and the successor's row above | kinu | the alarm at about 04:20Z, sent by the next pass, about 04:50Z on 2026-12-14, not 14:30Z |
 | I-1141 decisions | intakes: no close 24 h after the last relay entry | kinu | about 17:00Z on 2026-12-12, not 2026-12-14 |
 | PR 4221 | reviewed-unmerged: a non-author review | kinu | 24 h after the last review at head |
-| PR 4219 | reviewed-unmerged: a review by a listed reviewer identity that also authored it | kinu | 24 h after the last review at head |
+| PR 4219 | reviewed-unmerged: its author, the bot identity, is in `watch_authors`, and its review is by the same identity listed in `reviewer_identities` | kinu | 24 h after the last review at head |
 | a non-claude seat (codex, for one) stuck before its first poll | not caught | none | outside slice 1: `roster-gap` keeps only sessions whose runtime Name or Command names claude (`is_claude`, lines 87-94). No case in section 1 had this shape; follow-up F-CODEX in section 11 |
 
 What slice 1 does not do: it restarts work, and it types nothing. It answers no
@@ -345,7 +350,7 @@ Provisional tags. Numbers are assigned at harvest.
 - **STALL-F.** A seat that is running and has not joined the bus within a
   bound is reported by the system that started it, or by a reader that joins
   the two lists, on every cluster where seats run, with the seat's pane as the
-  evidence of why. Source: OBSERVED (failure 4, 29 seats on three clusters;
+  evidence of why. Source: OBSERVED (failure 4, 30 seats on three clusters;
   P11, P12, P14, P15).
 
 ## 11. Dissent and open questions
@@ -364,7 +369,7 @@ Provisional tags. Numbers are assigned at harvest.
   clusters. If marvel can schedule only an agent console (ticket premise), that
   is a model turn per cluster per pass. The alternative is one reader with the
   cross-cluster view, which today only the operator can run (P14). I recommend
-  the per-cluster instances, because the 29 seats spanned all three clusters.
+  the per-cluster instances, because the 30 seats spanned all three clusters.
 - A cluster whose instance is not running is not covered, and slice 1 has no
   check for that. Watching the watchers is left to marvel's own view of its
   scheduled roles.
@@ -376,7 +381,7 @@ Provisional tags. Numbers are assigned at harvest.
   noted that `roster-gap` reads only sessions that pass `is_claude`. I state
   the limit, not widen it, because it is the smaller change and the wider one
   has nothing to match yet. The startup prompt in failure 4 is claude's
-  development-channels prompt, which marvel#1728 matches. All 29 seats sat on
+  development-channels prompt, which marvel#1728 matches. All 30 seats sat on
   that prompt, so the slice-1 rows hold. No stuck screen for a codex seat has
   been observed, so a pane class for one would be a guess. A related codex case
   is a seat that joins but cannot be woken: the product reviewer's own cue
@@ -387,3 +392,16 @@ Provisional tags. Numbers are assigned at harvest.
   runtime predicate to every runtime the roster expects. Add a pane class per
   runtime once that runtime's stuck screen has been seen. Report a seat whose
   director cue is off as its own class.
+- **An `uncovered` harness state is a second signal, left out of slice 1.**
+  marvel's sessions view already carries `harness_state`. A seat whose state
+  reads `uncovered` runs a harness version with no screen patterns, so marvel
+  cannot see that seat parked at any prompt, the startup prompt included
+  (P13). The per-cluster instance could count those seats beside its pane
+  read at no extra cost. I leave it out of slice 1 because on 2026-12-14
+  every claude seat read on kinu and mokuzai was `uncovered`, so the signal
+  would list the whole fleet. It would say "marvel's answerer is blind here",
+  not "this seat is stuck".
+  **Follow-up F-UNCOVERED**, a flat ticket filed after #846 clears review,
+  blocked by the slice-1 unjoined-seats ticket. Report the count of
+  `uncovered` seats per harness version as one line in the status file, and
+  route a new uncovered version to marvel's pattern owners.
