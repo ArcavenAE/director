@@ -717,6 +717,127 @@ def inbox_line():
     return f"{INBOX_PREFIX}oldest unread {seq} is {age_text(worst[0])} old (bound {age_text(bound)})"
 
 
+SHELF_PREFIX = "shelf: "
+
+
+def shelf_line():
+    """Relayed answers with no shelf row: relay-log entries of Kind answer, written in the last 24 h, whose
+    **Intake:** ask id has no line in $DIRECTOR_STATE/shelf-rows.jsonl (`shelf-row applied I-n` writes one).
+    Silent at 0; UNKNOWN when the relay log or the row record cannot be read. Reads two files, no subprocess."""
+    path = relay_log_path()
+    if not path:
+        return f"{SHELF_PREFIX}UNKNOWN (no relay log path: set RELAY_LOG, DIRECTOR_PRIMARY_CHECKOUT or $DIRECTOR_HOME/primary-checkout)"
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except (OSError, UnicodeDecodeError) as err:
+        return f"{SHELF_PREFIX}UNKNOWN (relay log unreadable: {getattr(err, 'strerror', None) or type(err).__name__})"
+    rows = set()
+    try:
+        with open(os.path.join(state_dir(), "shelf-rows.jsonl"), encoding="utf-8") as f:
+            for raw in f:
+                try:
+                    r = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(r, dict) and isinstance(r.get("ask"), str):
+                    rows.add(r["ask"])
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeDecodeError) as err:
+        return f"{SHELF_PREFIX}UNKNOWN (shelf-rows.jsonl unreadable: {getattr(err, 'strerror', None) or type(err).__name__})"
+    t_now = now()
+    entries, cur = [], None
+    for l in lines:
+        m = RELAY_HEAD.match(l)
+        if m:
+            cur = {"stamp": m.group(2), "kind": None, "ask": None}
+            entries.append(cur)
+        elif cur is not None:
+            if l.startswith("**Kind:** "):
+                cur["kind"] = l[len("**Kind:** "):].strip()
+            elif l.startswith("**Intake:** "):
+                cur["ask"] = l[len("**Intake:** "):].strip()
+    n = 0
+    for e in entries:
+        if e["kind"] != "answer" or e["ask"] in rows:
+            continue
+        try:
+            age = (t_now - parse_stamp(e["stamp"])).total_seconds()
+        except (ValueError, TypeError):
+            continue
+        if 0 <= age <= ASKS_WINDOW_HOURS * 3600:
+            n += 1
+    if not n:
+        return None
+    return f"{SHELF_PREFIX}{n} relayed answer{'s' if n != 1 else ''} with no shelf row"
+
+
+DESK_READ_HOURS = 24
+DASH_WRITE_MINUTES = 30
+
+
+def bound_env(name, default):
+    """A positive finite bound from the environment, else the default, as the other bounds here."""
+    try:
+        v = float(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return v if math.isfinite(v) and v > 0 else default
+
+
+def due_lines():
+    """One `due:` line for each overdue artifact-write step: a Desk read (desk-reads.jsonl last written over 24 h
+    ago) and a dash write (dash-writer.json last_run over 30 min ago). The tick's loop-status.json is the
+    gate: missing, unreadable, in the future or older than the tick bound gives one `due: UNKNOWN (<reason>)`
+    line, so a dead tick never reads as nothing due. A step with no stamp at all is overdue ("never")."""
+    path = os.path.join(state_dir(), LOOP_STATUS)
+    try:
+        with open(path, encoding="utf-8") as f:
+            ran = parse_stamp(json.load(f)["ran_at"])
+    except FileNotFoundError:
+        return ["due: UNKNOWN (loop-status.json missing)"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ["due: UNKNOWN (loop-status.json unreadable)"]
+    t_now = now()
+    tick_age = (t_now - ran).total_seconds()
+    if tick_age < 0:
+        return ["due: UNKNOWN (loop-status.json is stamped in the future)"]
+    bound = tick_max_minutes()
+    if tick_age > bound * 60:
+        return [f"due: UNKNOWN (loop-status.json is {age_text(tick_age)} old, over {bound:g}m)"]
+    out = []
+    desk_max = bound_env("DIRECTOR_DESK_READ_MAX_HOURS", DESK_READ_HOURS) * 3600
+    try:
+        desk_age = t_now.timestamp() - os.stat(os.path.join(state_dir(), "desk-reads.jsonl")).st_mtime
+    except OSError:
+        desk_age = None
+    if desk_age is None or desk_age > desk_max:
+        out.append("due: Desk read overdue (" + ("never read" if desk_age is None else f"last {age_text(desk_age)} ago") + f", over {age_text(desk_max)})")
+    dash_max = bound_env("DIRECTOR_DASH_WRITE_MAX_MINUTES", DASH_WRITE_MINUTES) * 60
+    dash_age = None
+    try:
+        with open(os.path.join(state_dir(), "dash-writer.json"), encoding="utf-8") as f:
+            dash_age = (t_now - parse_stamp(json.load(f)["last_run"])).total_seconds()
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    if dash_age is None or dash_age > dash_max:
+        out.append("due: dash write overdue (" + ("never written" if dash_age is None else f"last {age_text(dash_age)} ago") + f", over {age_text(dash_max)})")
+    return out
+
+
+# The guard: the hook speaks only in the director's own session. Two markers open it, and either one alone does:
+# DIRECTOR_HOOK_SESSION=1, which director-session exports for the director's launch (its default mode, or
+# --own-config director) and unsets for every seat launch, and DIRECTOR_PRESENCE_WATCH=1, which the director's own
+# session sets today (director does not launch through director-session). DIRECTOR_ROLE_MARK is not a marker: a
+# seat launcher sets it too.
+SESSION_MARKERS = ("DIRECTOR_HOOK_SESSION", "DIRECTOR_PRESENCE_WATCH")
+
+
+def in_director_session():
+    return any(os.environ.get(m) == "1" for m in SESSION_MARKERS)
+
+
 FLAGS = ("--seen", "--loop-line")
 
 
@@ -727,6 +848,8 @@ def main():
         return
     if len(set(args)) != len(args) or any(a not in FLAGS for a in args):
         sys.exit("usage: standing-hook [beat|scan-beat|--seen|--loop-line]")
+    if not in_director_session():
+        return  # a seat's env: no output and no hook-seen stamp
     if "--seen" in args:
         seen()
     if "--loop-line" in args:
@@ -756,6 +879,11 @@ def main():
         print(line)
     line = inbox_line()
     if line:
+        print(line)
+    line = shelf_line()
+    if line:
+        print(line)
+    for line in due_lines():
         print(line)
     line = waiting_line()
     if line:

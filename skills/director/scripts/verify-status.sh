@@ -22,6 +22,7 @@
 #
 # Usage: skills/director/scripts/verify-status.sh   Exit nonzero on any miss.
 set -euo pipefail
+export DIRECTOR_HOOK_SESSION=1  # the hook speaks only in the director session (standing-hook guard)
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 L="${DIRECTOR_LAUNCHER:-$here/scripts/director}"
@@ -43,7 +44,7 @@ cap() {
   local n="$1" st="$2"; shift 2
   local rc=0 dh=()
   [[ -n "${DH:-}" ]] && dh=(DIRECTOR_HOME="$DH")
-  env -i HOME="$home" TMPDIR="$root/tmp" PATH="$pydir:/usr/bin:/bin" LANG=C ${dh[@]+"${dh[@]}"} ${st:+DIRECTOR_STATE="$st"} "${CLOCK[@]}" "$@" \
+  env -i HOME="$home" TMPDIR="$root/tmp" PATH="$pydir:/usr/bin:/bin" LANG=C DIRECTOR_HOOK_SESSION=1 ${dh[@]+"${dh[@]}"} ${st:+DIRECTOR_STATE="$st"} "${CLOCK[@]}" "$@" \
     >"$root/$n.out" 2>"$root/$n.err" || rc=$?
   printf '%s' "$rc" >"$root/$n.rc"
 }
