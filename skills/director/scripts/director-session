@@ -236,6 +236,10 @@ announce_channel() {
 
 if [[ $marvel_role -eq 0 && ( -z "$own_id" || "$own_id" == director ) ]]; then
   export DIRECTOR_HOOK_SESSION=1
+else
+  # DIRECTOR_PRESENCE_WATCH=1 also opens standing-hook's guard, and the director's own shell sets it. The director's
+  # launch keeps it as it came (this script neither sets nor clears it there); every other launch drops an inherited one.
+  unset DIRECTOR_PRESENCE_WATCH
 fi
 
 if [[ $marvel_role -eq 1 ]]; then
