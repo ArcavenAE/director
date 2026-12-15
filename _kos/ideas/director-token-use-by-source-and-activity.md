@@ -9,7 +9,7 @@
 
 ## The operator's words
 
-The operator said the same thing about beadle first, and then added a second note on how both fit together: "this relates to other prior art and ideas for 'like performance profiling but for ai and token use'". The consumers the operator named are "the operator's AI usage and cost reports" and critic.
+The operator said the same thing about beadle first, and then added a second note on how both fit together: "this relates to other prior art and ideas for 'like performance profiling but for ai and token use'". On beadle's idea the operator named the consumers this way: "including in our ai reports and ai usage and ai cost reports and also by critic". This file calls them "the operator's AI usage and cost reports" and critic.
 
 ## The problem
 
@@ -20,7 +20,7 @@ The director seat's tokens go into one number per session. That number cannot sa
 - **The director seat itself.** Its turns: draining the inbox, reading files and script output, relaying to other seats, and the sweeps it runs. Spend here is the model's output plus the context it carries from turn to turn.
 - **director-mcp.** What a tool result puts into the seat's context: message bodies drained from the bus, a roster or an inbox summary, and the output of the standing hook, which prints a clock line, an age line, a checklist and several status lines on each prompt in the director session. A result is paid for once when it arrives and again, as cache reads, on every later request while it stays in the context. So a large result costs more than its size alone says.
 
-Two measurements already in this graph show how large each source can be, and neither was made to split them. finding-023 measured about 90k characters in one drain call and 552 KB over six batches, mostly traffic for other teams. finding-director-3vlc measured idle seats at about 55 requests an hour on empty waits. finding-023 measured one cluster during one pause, and finding-director-3vlc measured one host from transcript structure, plus another host's counts relayed.
+Two measurements already in this graph show how large each source can be, and neither was made to split them. finding-023 measured about 90k characters in one drain call and 552 KB over six batches, mostly traffic for other teams. finding-director-3vlc measured idle seats at about 55 turns an hour on empty waits. finding-023 measured one cluster during one pause, and finding-director-3vlc measured one host from transcript structure, plus another host's counts relayed.
 
 ## One span label in a profiling picture
 
@@ -42,7 +42,7 @@ They may contradict each other. Each keeps its tradeoff.
    - For: the hook's output arrives on each prompt without the seat asking for it, so its size is a standing cost per prompt.
    - Against: the hook writes nothing in a plain run today, and a write changes that. It covers one result type.
 3. **Transcript attribution.** Read the seat's transcript, and credit each request's usage to the tool call or activity that opened the turn, using the size of each tool result.
-   - For: no change to director, and critic already keeps a transcript ledger (C-04).
+   - For: no change to director, and critic already has a transcript ledger (its component 2), whose C-04 counts each request once on a stated key.
    - Against: it reads after the fact, which C-05 calls a floor when the harness removes older transcripts. Crediting a request to one tool needs a rule, because a result stays in the context for every later request.
 4. **Activity marks written by the seat.** The seat writes a one-line mark when it starts a drain, a relay or a sweep, and spend is joined to marks by time.
    - For: it names the activity, which no other mechanism can see.
