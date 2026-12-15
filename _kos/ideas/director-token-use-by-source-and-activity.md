@@ -48,7 +48,7 @@ They may contradict each other. Each keeps its tradeoff.
 4. **Activity marks written by the seat.** The seat writes a one-line mark when it starts a drain, a relay or a sweep, and spend is joined to marks by time.
    - For: it names the activity, which no other mechanism can see.
    - Against: it is self-reported, it spends a turn's attention, and a missed mark is a hole nobody sees.
-5. **OTEL attributes.** Set `component` (seat, mcp or hook) and `activity` as resource attributes, as beadle's finding-007 recommended for project.
+5. **OTEL attributes.** Set `spender` (`director`), `component` (`director-seat`, `director-mcp` or `standing-hook`) and `activity` as resource attributes, as beadle's finding-007 recommended for project.
    - For: the labels reach every metric the harness emits.
    - Against: per-activity labels change mid-session, and a resource attribute is fixed at session start. Which harnesses carry per-call attributes was not checked.
 6. **A split rule agreed first.** Decide what counts as the seat's spend, what counts as director-mcp's and what counts as the hook's: for instance, the seat gets output tokens and its own prompts, and director-mcp gets the result text weighted by how long it stays in context.
