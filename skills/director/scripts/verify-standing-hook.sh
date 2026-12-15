@@ -579,16 +579,36 @@ hook | grep -q "${UNKLINE}" && ok "beat_broken_reads_unknown_when_the_newest_lin
 mv "$DL" "$DL.off"; mkdir "$DL"
 hook | grep -q "${UNKLINE}" && ok "beat_broken_reads_unknown_when_the_log_is_unreadable" || bad "beat_broken_reads_unknown_when_the_log_is_unreadable" "got: [$(hook | grep '^beat')]"
 
-# --- the guard: only the director's session speaks (marker DIRECTOR_HOOK_SESSION=1) -----------------
-gstate="$root/guard-state"; mkdir -p "$gstate"
-seat_out="$(env -u DIRECTOR_HOOK_SESSION DIRECTOR_STATE="$gstate" "$H" --seen)"
+# --- the guard: only the director's session speaks (marker DIRECTOR_HOOK_SESSION=1 or DIRECTOR_PRESENCE_WATCH=1) ---
+# Each case gets its own state directory, with a fresh loop-status.json so --loop-line has a line to print. The verifier
+# exports DIRECTOR_HOOK_SESSION=1 at the top, so every case names which markers it unsets.
+gnew() { gstate="$root/guard-$1"; rm -rf "$gstate"; mkdir -p "$gstate"
+  printf '{"schema": 1, "ran_at": "%s", "steps": {}, "due": {"drain": false, "desk_read": false, "dashboard": false}, "seats": []}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$gstate/loop-status.json"; }
+nomark() { env -u DIRECTOR_HOOK_SESSION -u DIRECTOR_PRESENCE_WATCH DIRECTOR_STATE="$gstate" "$@"; }
+gnew seat
+seat_out="$(nomark "$H" --seen)"
 [[ -z "$seat_out" ]] && ok "a seat env (no marker) gets no output" || bad "a seat env gets no output" "$seat_out"
 [[ ! -e "$gstate/hook-seen" ]] && ok "a seat env leaves no hook-seen stamp" || bad "a seat env stamped hook-seen"
-seat_out="$(env -u DIRECTOR_HOOK_SESSION DIRECTOR_STATE="$gstate" DIRECTOR_ROLE_MARK=4242 "$H")"
+seat_out="$(nomark "$H")"
+[[ -z "$seat_out" ]] && ok "a seat env: the plain hook prints nothing" || bad "a seat env: the plain hook spoke" "$seat_out"
+seat_out="$(nomark "$H" --loop-line)"
+[[ -z "$seat_out" ]] && ok "a seat env: --loop-line prints nothing even with a loop-status.json" || bad "a seat env: --loop-line spoke" "$seat_out"
+seat_out="$(nomark "$H" --loop-line --seen)"
+[[ -z "$seat_out" && ! -e "$gstate/hook-seen" ]] && ok "a seat env: --loop-line --seen prints nothing and leaves no stamp" || bad "a seat env: --loop-line --seen spoke or stamped" "$seat_out"
+seat_out="$(nomark DIRECTOR_ROLE_MARK=4242 "$H")"
 [[ -z "$seat_out" ]] && ok "DIRECTOR_ROLE_MARK alone is no guard: still no output" || bad "role mark alone spoke" "$seat_out"
-env -u DIRECTOR_HOOK_SESSION DIRECTOR_STATE="$gstate" "$H" --loop-line >/dev/null
-env DIRECTOR_HOOK_SESSION=1 DIRECTOR_STATE="$gstate" "$H" --seen >/dev/null
-[[ -s "$gstate/hook-seen" ]] && ok "the director session prints and stamps hook-seen" || bad "the director session did not stamp"
+for marker in DIRECTOR_HOOK_SESSION DIRECTOR_PRESENCE_WATCH; do
+  gnew "$marker"
+  out="$(nomark env "$marker=1" "$H")"
+  [[ -n "$out" ]] && ok "$marker=1 alone opens the hook: it prints" || bad "$marker=1 alone printed nothing"
+  nomark env "$marker=1" "$H" --seen >/dev/null
+  [[ -s "$gstate/hook-seen" ]] && ok "$marker=1 alone opens the hook: --seen stamps hook-seen" || bad "$marker=1 alone did not stamp"
+  out="$(nomark env "$marker=1" "$H" --loop-line)"
+  [[ "$out" == loop:* ]] && ok "$marker=1 alone opens the hook: --loop-line prints the loop line" || bad "$marker=1 alone: --loop-line" "$out"
+done
+gnew value
+out="$(nomark DIRECTOR_PRESENCE_WATCH=0 DIRECTOR_HOOK_SESSION=0 "$H")"
+[[ -z "$out" ]] && ok "a marker set to anything but 1 is no guard" || bad "a marker of 0 opened the hook" "$out"
 env -u DIRECTOR_HOOK_SESSION DIRECTOR_STATE="$gstate" "$H" beat && [[ -s "$gstate/last-drain" ]] && ok "beat is not guarded: the director sweep still records a drain" || bad "beat was guarded"
 
 # --- shelf: relayed answers with no shelf row ----------------------------------------------------------

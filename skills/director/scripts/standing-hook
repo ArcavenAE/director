@@ -826,14 +826,16 @@ def due_lines():
     return out
 
 
-# The guard: the hook speaks only in the director's own session. director-session exports this marker for the
-# director's launch (its default mode, or --own-config director) and unsets it for every seat launch. The
-# marker is checked here, not DIRECTOR_ROLE_MARK, which a seat launcher sets too.
-SESSION_MARKER = "DIRECTOR_HOOK_SESSION"
+# The guard: the hook speaks only in the director's own session. Two markers open it, and either one alone does:
+# DIRECTOR_HOOK_SESSION=1, which director-session exports for the director's launch (its default mode, or
+# --own-config director) and unsets for every seat launch, and DIRECTOR_PRESENCE_WATCH=1, which the director's own
+# session sets today (director does not launch through director-session). DIRECTOR_ROLE_MARK is not a marker: a
+# seat launcher sets it too.
+SESSION_MARKERS = ("DIRECTOR_HOOK_SESSION", "DIRECTOR_PRESENCE_WATCH")
 
 
 def in_director_session():
-    return os.environ.get(SESSION_MARKER) == "1"
+    return any(os.environ.get(m) == "1" for m in SESSION_MARKERS)
 
 
 FLAGS = ("--seen", "--loop-line")

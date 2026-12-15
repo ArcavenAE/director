@@ -3728,7 +3728,7 @@ def main(argv):
     ik = sub.add_parser("intake", help="record an operator ask and print its ask id (I-<n>)")
     ik.add_argument("--text-file", required=True, help="the ask text, verbatim: a path, or - for stdin")
     ik.add_argument("--source", default="operator", help="where the ask came from (a slug word)")
-    ik.add_argument("--ws", help="link the ask to this open workstream row (intake:I-<n>) instead of opening one named ask-i<n>")
+    ik.add_argument("--ws", help="link the ask to this open workstream row (intake:I-<n>) instead of opening one named ask-i-<n>")
     ik.add_argument("--no-row", action="store_true", help="record the ask only and open no ledger row (for the verifiers and for back-filling old asks)")
     ik.set_defaults(fn=cmd_intake)
 
