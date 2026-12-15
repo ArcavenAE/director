@@ -82,6 +82,11 @@ set -euo pipefail
 # config bakes that identity gets no mark and so no director shim.
 export DIRECTOR_ROLE_MARK=$$
 
+# The hook marker (standing-hook's guard): set only for the director's own launch, which is the default mode or
+# --own-config director, and unset for every seat launch, so a seat never inherits it from a director shell.
+# DIRECTOR_ROLE_MARK cannot be the guard: every launch above sets it.
+unset DIRECTOR_HOOK_SESSION
+
 usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//'; }
 
 own_id=""; receiver=0; channel=0; req_root=0; marvel_role=0; harness=""
@@ -228,6 +233,10 @@ chan_args=()
 announce_channel() {
   echo "director-session: channel flag ON, server:$1. Claude Code will show one prompt at startup to confirm development channels; this launcher does not answer it, you do." >&2
 }
+
+if [[ $marvel_role -eq 0 && ( -z "$own_id" || "$own_id" == director ) ]]; then
+  export DIRECTOR_HOOK_SESSION=1
+fi
 
 if [[ $marvel_role -eq 1 ]]; then
   # Marvel-role mode (director#461): a marvel role's own command, no role library.

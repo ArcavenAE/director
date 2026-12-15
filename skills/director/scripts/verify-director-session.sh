@@ -35,10 +35,11 @@ mkdir -p "$work/bin"
 marker="$work/claude-ran"
 argvf="$work/claude-argv"
 envf="$work/claude-natsurl"
+hookf="$work/claude-hookmark"
 # A stub harness records its argv, one word per line, and where it ran. It is
 # written with printf, not a here-document, which bash 3.2 puts in a file under /tmp.
 mkstub() {
-  printf '%s\n' '#!/usr/bin/env bash' "pwd -P >\"$marker\"" "printf '%s\\n' \"\$@\" >\"$argvf\"" "printf '%s' \"\$NATS_URL\" >\"$envf\"" >"$work/bin/$1"
+  printf '%s\n' '#!/usr/bin/env bash' "pwd -P >\"$marker\"" "printf '%s\\n' \"\$@\" >\"$argvf\"" "printf '%s' \"\$NATS_URL\" >\"$envf\"" "printf '%s' \"\${DIRECTOR_HOOK_SESSION-unset}\" >\"$hookf\"" >"$work/bin/$1"
 }
 mkstub claude
 chmod +x "$work/bin/claude"
@@ -56,7 +57,7 @@ run() {
   local envs=()
   while [[ $# -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done
   shift
-  rm -f "$marker" "$argvf" "$envf"
+  rm -f "$marker" "$argvf" "$envf" "$hookf"
   set +e
   out="$(cd "$dir" && env ${envs[@]+"${envs[@]}"} PATH="$work/bin:$PATH" DIRECTOR_SHIM_BIN="$work/shim" "$SESSION" "$@" 2>&1 </dev/null)"
   rc=$?
@@ -65,6 +66,7 @@ run() {
   if [[ -f "$marker" ]]; then ran="$(<"$marker")"; fi
   if [[ -f "$argvf" ]]; then argv="$(<"$argvf")"; fi
   if [[ -f "$envf" ]]; then seen_url="$(<"$envf")"; fi
+  hookmark=""; if [[ -f "$hookf" ]]; then hookmark="$(<"$hookf")"; fi
 }
 
 # runtty: the same, with a pty as stdin and stdout, so the terminal check sees
@@ -540,6 +542,16 @@ HB_QUIET=1 harness_block "$work/dsi-nogoose"
 rc=0
 out="$(cd "$work/plain" && env -i HOME="$work" PATH="/usr/bin:/bin" "$SESSION" 2>&1 </dev/null)" || rc=$?
 [[ $rc -ne 0 && "$out" == *"claude"* ]] || miss "no claude on PATH: rc=$rc out=$out"
+
+# ---- the standing-hook marker: DIRECTOR_HOOK_SESSION=1 for the director's launch only ----
+mkdir -p "$work/plain"
+run "$work/plain" -- ;                                  [[ "$hookmark" == 1 ]] || miss "hook marker: default mode did not set it (got '$hookmark')"
+run "$work/plain" -- --own-config director;             [[ "$hookmark" == 1 ]] || miss "hook marker: --own-config director did not set it (got '$hookmark')"
+run "$work/plain" -- --own-config planner;              [[ "$hookmark" == unset ]] || miss "hook marker: --own-config planner set it (got '$hookmark')"
+run "$work/plain" DIRECTOR_HOOK_SESSION=1 -- --own-config planner; [[ "$hookmark" == unset ]] || miss "hook marker: a planner seat inherited it from the shell (got '$hookmark')"
+seat_env=(DIRECTOR_AGENT_ID=demo-supervisor-g1-0 DIRECTOR_TEAM=demo DIRECTOR_WORKSPACE=first)
+run "$work/plain" "${seat_env[@]}" -- --marvel-role;     [[ "$hookmark" == unset ]] || miss "hook marker: --marvel-role set it (got '$hookmark')"
+run "$work/plain" "${seat_env[@]}" DIRECTOR_HOOK_SESSION=1 -- --marvel-role; [[ "$hookmark" == unset ]] || miss "hook marker: a marvel role inherited it from the shell (got '$hookmark')"
 
 if [[ $fail -ne 0 ]]; then echo "FAIL"; exit 1; fi
 echo "ok: director-session looks the channel server up from the user's config, keys only, and keeps every ID-A launch check"

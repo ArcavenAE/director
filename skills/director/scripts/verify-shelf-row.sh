@@ -166,5 +166,10 @@ python3 -c "import json;d=json.load(open('$root/out'))['data']['created_at'];ass
 run; [[ $rc -eq 2 ]] && ok "no subcommand is a usage error (exit 2)" || bad "no subcommand is a usage error" "rc=$rc"
 run bogus; [[ $rc -eq 2 ]] && ok "an unknown subcommand is a usage error (exit 2)" || bad "an unknown subcommand is a usage error" "rc=$rc"
 
+# ---- applied: the one record this script writes, for standing-hook's shelf line ----
+run applied I-900001
+[[ $rc -eq 0 && "$(wc -l <"$root/state/shelf-rows.jsonl" | tr -d ' ')" == 1 ]] && grep -q '"ask": "I-900001"' "$root/state/shelf-rows.jsonl" && ok "applied records one row line for the ask" || bad "applied records one line" "rc=$rc"
+run applied bogus; [[ $rc -eq 2 && "$(wc -l <"$root/state/shelf-rows.jsonl" | tr -d ' ')" == 1 ]] && ok "applied refuses a malformed ask id and writes nothing" || bad "applied malformed" "rc=$rc"
+
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

@@ -63,8 +63,8 @@ read -r sp sf <<<"$(printf '%s\n' "$sub" | tail -n 1)"; pass=$((pass+sp)); fail=
 # --- the fixed clock from here on -------------------------------------------------------------
 export DWS_TEST_CLOCK=1
 export DWS_NOW=2026-10-19T08:00:00Z
-id1="$(printf 'build the thing\n' | "$DWS" intake --text-file -)"
-DWS_NOW=2026-10-19T09:00:00Z id2="$(printf 'a second ask\n' | "$DWS" intake --text-file - --source bus)"
+id1="$(printf 'build the thing\n' | "$DWS" intake --text-file - --no-row)"
+DWS_NOW=2026-10-19T09:00:00Z id2="$(printf 'a second ask\n' | "$DWS" intake --text-file - --no-row --source bus)"
 [[ "$id1 $id2" == "I-1 I-2" ]] && ok "ids count up under the lock: I-1, I-2" || bad "ids count up" "$id1 $id2"
 [[ "$(nlines "$ASKS")" == 2 ]] && ok "each ask is one appended line" || bad "each ask is one line"
 
@@ -269,6 +269,25 @@ P
   for kind in superseded folded; do
     grep -q "$kind" "$root/ch" && ok "ask-close help lists $kind" || bad "ask-close help lists $kind"
   done
+}
+export DIRECTOR_STATE="$saved_state"
+
+# --- the ledger row: an ask is never missing from the ledger ---------------------------------------
+{
+  export DIRECTOR_STATE="$root/row-state"; mkdir -p "$DIRECTOR_STATE"
+  rid="$(printf 'ship the thing\nand its docs\n' | "$DWS" intake --text-file - 2>/dev/null)"
+  slug="ask-$(printf '%s' "$rid" | tr 'A-Z' 'a-z')"
+  "$DWS" show --json 2>/dev/null | python3 -c 'import json,sys;rows=json.load(sys.stdin);rows=rows["rows"] if isinstance(rows,dict) else rows;r=[x for x in rows if x["slug"]==sys.argv[1]];assert r and "intake:"+sys.argv[2] in r[0]["links"] and r[0]["title"]=="ship the thing" and r[0]["stage"]=="idea",r' "$slug" "$rid" \
+    && ok "dws intake opens a row ask-i-<n> titled from the first line, linked intake:I-<n>" || bad "intake opens a row"
+  printf 'x\n' | "$DWS" intake --text-file - --no-row >/dev/null 2>&1
+  [[ "$("$DWS" asks 2>/dev/null | grep -c 'none *$')" -ge 1 ]] && ok "--no-row records the ask and opens no row" || bad "--no-row"
+  "$DWS" open target-ws --title t >/dev/null
+  lid="$(printf 'linked ask\n' | "$DWS" intake --text-file - --ws target-ws 2>/dev/null)"
+  "$DWS" asks 2>/dev/null | grep "^$lid " | grep -q 'target-ws' && ok "--ws links the ask to the named open row" || bad "--ws links"
+  n0="$(nlines "$DIRECTOR_STATE/asks.jsonl")"
+  if printf 'y\n' | "$DWS" intake --text-file - --ws no-such-row >/dev/null 2>&1; then bad "--ws on a missing row is refused"; else ok "--ws on a missing row is refused"; fi
+  [[ "$(nlines "$DIRECTOR_STATE/asks.jsonl")" == "$n0" ]] && ok "a refused --ws writes no ask" || bad "refused --ws wrote an ask"
+  if printf 'z\n' | "$DWS" intake --text-file - --ws target-ws --no-row >/dev/null 2>&1; then bad "--ws with --no-row is refused"; else ok "--ws with --no-row is refused"; fi
 }
 export DIRECTOR_STATE="$saved_state"
 

@@ -43,8 +43,11 @@ that is not parked and writes $DIRECTOR_STATE/waiting-prs.json ({written_at, che
 approved_not_merged: [{pr, approved_at}]}) for standing-hook, which reads files only. If a PR cannot
 be read it writes nothing and exits 1.
 
-Intake: `dws intake --text-file <path|-> [--source S]` records an operator ask in
-$DIRECTOR_STATE/asks.jsonl, stamped from the clock under one flock, and prints its id, I-<n>.
+Intake: `dws intake --text-file <path|-> [--source S] [--ws SLUG | --no-row]` records an operator ask in
+$DIRECTOR_STATE/asks.jsonl, stamped from the clock under one flock, and prints its id, I-<n>. It then opens a
+ledger row named ask-i-<n> (stage idea, title the first line of the ask, link intake:I-<n>), or with --ws links the
+ask to that open row; --no-row writes the ask alone. If the row cannot be written, the id stays recorded and the
+command exits 1 saying so.
 `dws ask-close I-<n> --as answered|carded|not-an-ask|superseded|folded [--ref R] [--reason T]` records how it ended (a not-an-ask
 needs a reason; superseded and folded need a --ref naming what replaced or absorbed the ask; there is no relayed kind, so a relayed ask is closed by hand with --as answered --ref); the close
 is a row with an event key in the same file and mints nothing, and `dws asks` shows it in a closed column.
@@ -1416,6 +1419,17 @@ def cmd_intake(a):
         raise Refused("the ask text is empty; nothing written")
     if not SLUG.match(a.source):
         raise Refused(f"--source {a.source!r} must be lower case letters, digits, '.', '_' or '-'")
+    ws = getattr(a, "ws", None)
+    no_row = getattr(a, "no_row", False)
+    if no_row and ws is not None:
+        raise Refused("--no-row and --ws are opposites; nothing written")
+    if ws is not None:
+        # Checked before anything is minted, so a refusal writes no ask and no row.
+        if not SLUG.match(ws):
+            raise Refused(f"--ws {ws!r} must be lower case letters, digits, '.', '_' or '-'")
+        with Locked():
+            rows, _ = fold()
+            need_open(rows, ws)
     os.makedirs(STATE, exist_ok=True)
     fd = os.open(ASKS_LOCK, os.O_CREAT | os.O_RDWR, 0o600)
     try:
@@ -1426,6 +1440,28 @@ def cmd_intake(a):
     finally:
         os.close(fd)
     print(ask_id)
+    # The ask now has a ledger row: its own, or the one --ws names, linked intake:I-<n>. The id is
+    # already printed and recorded, so a failure here is reported and the exit is nonzero, never silent.
+    if no_row:
+        return
+    try:
+        if ws is not None:
+            write(a.actor, {"event": "link", "ws": ws, "add": [f"intake:{ask_id}"]}, lambda rows: need_open(rows, ws))
+            print(f"dws: {ask_id} linked to workstream {ws}", file=sys.stderr)
+        else:
+            slug = f"ask-{ask_id.lower()}"
+            first = next((l.strip() for l in text.splitlines() if l.strip()), ask_id)
+            title = " ".join(first.split())[:100]
+            ev = {"event": "open", "ws": slug, "title": title, "stage": "idea", "links": [f"intake:{ask_id}"]}
+
+            def check(rows):
+                if slug in rows and not rows[slug].get("closed_at"):
+                    raise Refused(f"workstream {slug!r} is already open; use set, stage or link")
+            write(a.actor, ev, check)
+            print(f"dws: opened workstream {slug} for {ask_id}", file=sys.stderr)
+    except Refused as err:
+        print(f"dws: {ask_id} is recorded but its ledger row was not written: {err}", file=sys.stderr)
+        sys.exit(1)
 
 
 def cmd_ask_close(a):
@@ -3692,6 +3728,8 @@ def main(argv):
     ik = sub.add_parser("intake", help="record an operator ask and print its ask id (I-<n>)")
     ik.add_argument("--text-file", required=True, help="the ask text, verbatim: a path, or - for stdin")
     ik.add_argument("--source", default="operator", help="where the ask came from (a slug word)")
+    ik.add_argument("--ws", help="link the ask to this open workstream row (intake:I-<n>) instead of opening one named ask-i<n>")
+    ik.add_argument("--no-row", action="store_true", help="record the ask only and open no ledger row (for the verifiers and for back-filling old asks)")
     ik.set_defaults(fn=cmd_intake)
 
     ac = sub.add_parser("ask-close", help="record how an operator ask ended: answered, carded, not-an-ask (needs --reason), superseded or folded (each needs --ref); one close per ask")
