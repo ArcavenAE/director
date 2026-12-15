@@ -290,6 +290,9 @@ An answer the operator asked for and did not see in the stream goes on the Reply
    A relay that carries an answer is written with `--kind answer --ask I-n`; `relay-log append` then prints a
    `shelf:` line after the entry heading with the `shelf-row new` call to make. It is a cue and writes nothing
    itself, since the row needs the summary and source the answering seat gives.
+   After each row is applied, run `${DIRECTOR_HOME:-$HOME/.director}/bin/shelf-row applied I-n`. It appends the ask to
+   `$DIRECTOR_STATE/shelf-rows.jsonl`, and the standing hook's `shelf:` count reads that file, so a row that was applied
+   and not recorded keeps showing as an answer with no shelf row.
 2. On the sweep, list `replies` and relay each row whose `more` is non-empty on its source ask, then note it was
    relayed in the ask's own thread. The page never reaches the bus.
 
