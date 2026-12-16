@@ -75,7 +75,7 @@ grep -q "global://$FX_CLUSTER/supervisor" "$root/out/stderr" \
 # --- 4. every role without a global address gets all three CLEARED ------------
 # This is the load-bearing case. maintainer, builder, marvel-builder and
 # sideshow-builder all run on a daemon where the domain IS set.
-for role in maintainer builder marvel-builder sideshow-builder envoy; do
+for role in maintainer builder marvel-builder sideshow-builder envoy conflicting-pr-check; do
   if cast "$role" "${GLOBAL_ON[@]}"; then
     leak=""
     has_mcp DIRECTOR_GLOBAL_DOMAIN              && leak+=" mcp:domain"
@@ -1574,15 +1574,12 @@ done
 # Same class as beadle-board-refresh: without a row it falls through to
 # WROLE=$MARVEL_ROLE, there is no role named conflicting-pr-check, and slice.sh
 # exits 1 with "no role 'conflicting-pr-check'". The stub echoes the role it was
-# handed, so the case checks which role id reached it. As a worker it holds no
-# global address.
+# handed, so the case checks which role id reached it. The levers are checked for
+# this role in case 4, whose loop casts it with the tier on.
 if cast conflicting-pr-check "${GLOBAL_ON[@]}"; then
   grep -q "stub slice for worker" "$root/out/claude.args" \
     && ok "conflicting-pr-check: slices the worker role" \
     || bad "conflicting-pr-check: slices the worker role" "$(grep -o 'stub slice for [^ ]*' "$root/out/claude.args" | head -1)"
-  has_env DIRECTOR_GLOBAL_ROLE claude.env \
-    && bad "conflicting-pr-check: leaked a global role" \
-    || ok "conflicting-pr-check: the global levers are cleared like any worker"
 else
   bad "conflicting-pr-check cast" "$(cat "$root/out/stderr")"
 fi
