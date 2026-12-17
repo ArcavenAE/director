@@ -151,3 +151,17 @@ func TestForFilterOffRosterBareGenerationIDGoesToAnyReplicaOfItsBase(t *testing.
 		t.Error("replica 1 kept mail for replica 0")
 	}
 }
+
+// The part of #851 this change closes: a supervisor with the filter on received
+// mail naming another seat whose row was absent ("target rows absent, seat role
+// supervisor: drop=false doubt=true"). A seat id with no row now drops for it.
+// The prose-after-a-seat-id part of #851 ("FOR <seat> director#844: ...") is not
+// touched here.
+func TestForFilterIssue851AbsentRowPartDropsForASupervisor(t *testing.T) {
+	for _, line := range []string{"FOR gamma-supervisor-g6-0", "FOR delta-supervisor-g34-0", "FOR gamma-supervisor-g55-0"} {
+		f := unresolvedSeat("operator-g3-0", "supervisor", unresolvedRows(), nil)
+		if drop, _, _ := f.decide(context.Background(), &Envelope{Content: Content{Data: line + "\nx"}}); !drop {
+			t.Errorf("%q was kept by a supervisor", line)
+		}
+	}
+}
