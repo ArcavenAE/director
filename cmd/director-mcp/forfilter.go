@@ -39,7 +39,7 @@ package main
 // Where the names end. The FOR text is read as a comma-separated list, split on
 // commas before any word splitting. The first element is always names, so
 // "FOR a b" reads two names, as it always has. A later element made only of
-// names and the joiners "and", "or" and "only" is names, and an element that is
+// names and the joiners "and", "or", "only" and a lone "/" is names, and an element that is
 // exactly one token is a name, so a mistyped seat-shaped name still reaches the
 // roster and delivers. The first later element that holds more than one name
 // between joiners ("on repo#1 at abc1234") is prose, and it ends the list along
@@ -174,7 +174,7 @@ func forTokens(text string) []string {
 
 // forList reads the FOR text as a comma-separated list and returns its names
 // and the prose that ended the list. The first element is always names. A later
-// element is names when, with the joiners "and", "or" and "only" removed, each
+// element is names when, with the joiners "and", "or", "only" and a lone "/" removed, each
 // run of words between joiners is one token; otherwise it is prose, and it ends
 // the list along with everything after it. A lone ticket id (forTicket, "I-578"
 // in any case) after a comma ("FOR a-supervisor, I-578:") is prose too, so it is
@@ -193,7 +193,7 @@ func forList(text string) (names, prose []string) {
 			if f == "" {
 				continue
 			}
-			if f == "and" || f == "or" || f == "only" {
+			if f == "and" || f == "or" || f == "only" || f == "/" {
 				run = 0
 				continue
 			}
