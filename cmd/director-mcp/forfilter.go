@@ -679,7 +679,7 @@ func (g *globalTier) dropForeign(ctx context.Context, m jetstream.Msg, e *Envelo
 		// Mail that names a seat id no roster row answers to may reach no one, so
 		// the director is told once before this seat lets go of it. A notice that
 		// cannot be sent leaves the mail with this seat, as every doubt does.
-		if err := g.noticeOffRoster(ctx, e, text); err != nil {
+		if err := g.noticeOnce(ctx, e, text); err != nil {
 			g.forFilter.logf("director-mcp: global %s FOR %s kept: the off-roster notice to the director was not sent: %v", e.MessageID, text, err)
 			return false
 		}
@@ -762,4 +762,23 @@ func (g *globalTier) noticeOffRoster(ctx context.Context, e *Envelope, forText s
 	defer cancel()
 	_, err = g.js.PublishMsg(pctx, msg)
 	return err
+}
+
+// noticeOnce sends the notice for a message unless this shim has already sent it.
+// The cue pass sends it as well as the drop, so the director hears of off-roster
+// mail even when every supervisor's cue reads zero and nobody drains. The cue polls
+// again and again over the same waiting message, and the hub's duplicate check
+// covers only its window, so the shim keeps the ids it has sent. A restart loses
+// them and sends one more notice with the same id and bytes.
+func (g *globalTier) noticeOnce(ctx context.Context, e *Envelope, forText string) error {
+	if _, done := g.noticed.Load(e.MessageID); done {
+		return nil
+	}
+
+	if err := g.noticeOffRoster(ctx, e, forText); err != nil {
+		return err
+	}
+	g.noticeSent.Add(1)
+	g.noticed.Store(e.MessageID, struct{}{})
+	return nil
 }

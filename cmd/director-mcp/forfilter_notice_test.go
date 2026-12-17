@@ -240,3 +240,40 @@ func TestForFilterRosterMissingALiveSeatsRowDropsAndNotices(t *testing.T) {
 		t.Error("the named seat dropped its own mail")
 	}
 }
+
+// An idle supervisor's cue pass alone sends the notice. The cue leaves out mail the
+// filter will drop, so with only off-roster mail waiting and no successor live every
+// supervisor's cue reads zero and nobody drains; the notice has to come from the
+// cue's count. The mail stays waiting (nothing is acked), and a second pass sends
+// no second notice.
+func TestCuePassAloneSendsTheOffRosterNotice(t *testing.T) {
+	r := newNoticeRig(t)
+	b := r.supervisor(t, "operator-g3-0")
+	g := b.global
+	pubEnv(t, r.ctx, r.gjs, clusterSubject, "m1", "REQUEST", "FOR ops-supervisor-g9-0\nSECRET-BODY-TEXT")
+	count := func() uint64 {
+		info, err := g.cons().Info(r.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return leaveOutDropped(r.ctx, tierCounts{global: info.NumPending + uint64(info.NumAckPending), g: g, ginfo: info})
+	}
+	if n := count(); n != 0 {
+		t.Fatalf("the cue counts %d, want 0 for mail the filter drops", n)
+	}
+	notices := r.directorNotices(t)
+	if len(notices) != 1 || !strings.Contains(notices[0].Content.Data, "ops-supervisor-g9-0") || strings.Contains(notices[0].Content.Data, "SECRET-BODY-TEXT") {
+		t.Fatalf("the director's stream holds %d notices after the cue pass: %+v", len(notices), notices)
+	}
+	g.cueDrop = cueFilterCache{} // the next pass reads the waiting mail again
+	if n := count(); n != 0 {
+		t.Fatalf("the second pass counts %d, want 0", n)
+	}
+	if sent := g.noticeSent.Load(); sent != 1 {
+		t.Errorf("this shim published %d notices for one message, want 1", sent)
+	}
+	// Nothing was acked: the successor, starting later, still finds the mail.
+	if info, err := g.cons().Info(r.ctx); err != nil || info.NumPending+uint64(info.NumAckPending) != 1 {
+		t.Errorf("the message is no longer waiting: %+v %v", info, err)
+	}
+}

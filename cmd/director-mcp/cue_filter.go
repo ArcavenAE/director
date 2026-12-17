@@ -138,7 +138,15 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 			if _, isHeld := held[it.Seq]; isHeld {
 				continue // in the caller's reply: taken off once, by the caller's hold
 			}
-			drop, _, doubt := g.foreignDoubtWith(pctx, it.Env, roster)
+			drop, text, doubt, off := g.forFilter.decideOff(pctx, it.Env, roster)
+			if drop && off {
+				// The cue leaves this message out, so no seat may drain it and send the
+				// notice. Send it here (once per message); a notice that cannot be
+				// sent leaves the mail counted, as the drain keeps it.
+				if err := g.noticeOnce(pctx, it.Env, text); err != nil {
+					drop, doubt = false, true
+				}
+			}
 			if doubt {
 				doubted = true
 			}
