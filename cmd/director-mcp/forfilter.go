@@ -27,9 +27,11 @@ package main
 // The exception is a name that is a seat id (it ends in a generation and a replica
 // index, "ops-supervisor-g9-0") with no row: a seat that was replaced, whose
 // successor has not announced itself. That mail goes to the successor (the same id
-// with another generation and the same replica index), whenever it starts, and to
-// a seat whose role is "director", which keeps one copy as the notice that the mail
-// has no reader yet. No other seat keeps it, supervisors included. Two live
+// with another generation and the same replica index; a name with a bare generation
+// matches any replica of its base), whenever it starts. No other seat keeps it,
+// supervisors included. A seat that drops it first sends one notice to
+// global://director naming the message id, the FOR line and the sender, never the
+// body (offRosterNotice), and keeps the mail when the notice cannot be sent. Two live
 // candidates both keep it, since a duplicate is recoverable and a wrong drop is not.
 // A <team>-<role> name whose team no row has, while a live seat holds the role, is a
 // seat moved to another team and stays a doubt (director ruling 01M8ZQ12S5).
@@ -55,6 +57,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"regexp"
@@ -62,6 +66,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -297,10 +302,27 @@ func (f *forFilter) namesSelf(name, cluster string) bool {
 // same id with another generation and the same replica index. Mail for a seat that
 // has shifted reaches its successor even when the old row is gone.
 func (f *forFilter) ownLineage(name string) bool {
-	if !forGenAny.MatchString(name) || !forGenAny.MatchString(f.agentID) {
+	nb, ni, ok1 := forGenSplit(name)
+	sb, si, ok2 := forGenSplit(f.agentID)
+	if !ok1 || !ok2 || nb != sb {
 		return false
 	}
-	return forGenAny.ReplaceAllString(name, "$1") == forGenAny.ReplaceAllString(f.agentID, "$1")
+	// A name with no replica index (a bare generation) names the seat of that base
+	// at any replica; two replica indexes must agree.
+	return ni == "" || si == "" || ni == si
+}
+
+// forGenSplit separates a seat id into its base (the id without the generation
+// and replica suffix) and its replica index ("-0", or "" for a bare generation).
+func forGenSplit(id string) (base, idx string, ok bool) {
+	m := forGenAny.FindStringSubmatchIndex(id)
+	if m == nil {
+		return "", "", false
+	}
+	if m[2] >= 0 {
+		idx = id[m[2]:m[3]]
+	}
+	return id[:m[0]], idx, true
 }
 
 // otherSeat reports whether a token resolves, through fresh presence rows on
@@ -470,9 +492,16 @@ func (f *forFilter) decide(ctx context.Context, e *Envelope) (drop bool, text st
 // decideWith is decide over a roster read the caller supplies, so a caller that
 // decides many messages at once can read the roster once for all of them.
 func (f *forFilter) decideWith(ctx context.Context, e *Envelope, roster func(context.Context) ([]map[string]any, error)) (drop bool, text string, doubt bool) {
+	drop, text, doubt, _ = f.decideOff(ctx, e, roster)
+	return drop, text, doubt
+}
+
+// decideOff is decideWith with a fourth answer: off is true when the message drops
+// because it names a seat id that has no roster row, the case that sends a notice.
+func (f *forFilter) decideOff(ctx context.Context, e *Envelope, roster func(context.Context) ([]map[string]any, error)) (drop bool, text string, doubt, off bool) {
 	texts := forTexts(e.Content.Data)
 	if len(texts) == 0 {
-		return false, "", false
+		return false, "", false, false
 	}
 	var toks, prose []string
 	for _, tx := range texts {
@@ -482,25 +511,25 @@ func (f *forFilter) decideWith(ctx context.Context, e *Envelope, roster func(con
 	}
 	text = strings.Join(texts, ", ")
 	if len(toks) == 0 {
-		return false, "", false
+		return false, "", false, false
 	}
 	for _, t := range toks {
 		if !forSeat.MatchString(t) && !forRole.MatchString(t) {
-			return false, "", false // ambiguous: one bad token spoils the line
+			return false, "", false, false // ambiguous: one bad token spoils the line
 		}
 	}
 	for _, t := range toks {
 		name, cluster := forSplit(t)
 		if f.namesSelf(name, cluster) {
-			return false, "", false
+			return false, "", false, false
 		}
 	}
 	if f.forProseNamesSelf(prose) {
-		return false, "", false // this seat is named in the prose: deliver
+		return false, "", false, false // this seat is named in the prose: deliver
 	}
 	rows, err := roster(ctx)
 	if err != nil {
-		return false, "", true
+		return false, "", true, false
 	}
 	f.first.Do(func() {
 		note := f.note
@@ -514,7 +543,7 @@ func (f *forFilter) decideWith(ctx context.Context, e *Envelope, roster func(con
 		name, cluster := forSplit(t)
 		switch f.seatClass(name, cluster, rows) {
 		case seatSelf:
-			return false, "", false
+			return false, "", false, false
 		case seatUnknown:
 			if cluster == "" && holdsRole(name, rows) {
 				// A bare word that is also a role is a doubt only while every other
@@ -523,10 +552,10 @@ func (f *forFilter) decideWith(ctx context.Context, e *Envelope, roster func(con
 				roleDoubt = true
 				continue
 			}
-			return false, "", true
+			return false, "", true, false
 		case seatNone:
 			if f.ownLineage(name) {
-				return false, "", false // a predecessor of this seat whose row is gone: its successor reads the mail
+				return false, "", false, false // a predecessor of this seat whose row is gone: its successor reads the mail
 			}
 			unresolved = true
 			if forGenAny.MatchString(name) {
@@ -539,12 +568,10 @@ func (f *forFilter) decideWith(ctx context.Context, e *Envelope, roster func(con
 		// row: a seat that was replaced and whose successor is not on the roster
 		// yet. Its successor, matched above by ownLineage, keeps the mail, and no
 		// other seat does, supervisors included: the supervisor of record is the
-		// reader of a line nobody can place, not of a line that names a seat. The
-		// director keeps one copy, so mail no successor ever takes does not vanish.
-		if f.role == roleDirector {
-			return false, "", true
-		}
-		return true, text, false
+		// reader of a line nobody can place, not of a line that names a seat. No
+		// notice goes anywhere when no successor ever starts: the cluster streams
+		// are read by supervisors, and the director reads its own stream.
+		return true, text, false, true
 	}
 	if unresolved {
 		// No live seat answers to at least one name on the line, so nobody on the
@@ -553,12 +580,12 @@ func (f *forFilter) decideWith(ctx context.Context, e *Envelope, roster func(con
 		// (director#707). It is still a doubt for the supervisor, as before: a later
 		// roster read may place the name.
 		if f.role == supervisorOfRecordRole {
-			return false, "", true
+			return false, "", true, false
 		}
 	} else if roleDoubt {
-		return false, "", true
+		return false, "", true, false
 	}
-	return true, text, false
+	return true, text, false, false
 }
 
 // holdsRole reports whether any row has this role.
@@ -641,9 +668,21 @@ func rosterOnce(read func(context.Context) ([]map[string]any, error)) func(conte
 // reports true, so a message proven foreign is never delivered; the broker
 // redelivers it and it is dropped again.
 func (g *globalTier) dropForeign(ctx context.Context, m jetstream.Msg, e *Envelope, seq uint64) bool {
-	drop, text := g.foreign(ctx, e)
+	if g.forFilter == nil {
+		return false
+	}
+	drop, text, _, off := g.forFilter.decideOff(ctx, e, g.forFilter.roster)
 	if !drop {
 		return false
+	}
+	if off {
+		// Mail that names a seat id no roster row answers to may reach no one, so
+		// the director is told once before this seat lets go of it. A notice that
+		// cannot be sent leaves the mail with this seat, as every doubt does.
+		if err := g.noticeOffRoster(ctx, e, text); err != nil {
+			g.forFilter.logf("director-mcp: global %s FOR %s kept: the off-roster notice to the director was not sent: %v", e.MessageID, text, err)
+			return false
+		}
 	}
 	if err := m.DoubleAck(ctx); err != nil {
 		g.forFilter.logf("director-mcp: global ack %s FOR %s not confirmed: %v", e.MessageID, text, err)
@@ -679,4 +718,48 @@ func (b *Bus) forFilterSummary() map[string]any {
 		dropped = g.forDrops.Load()
 	}
 	return map[string]any{"state": state, "dropped": dropped}
+}
+
+// offRosterNoticeID is the notice's message id for one original message. It is the
+// same on every seat, so the hub's duplicate check on the director's stream keeps
+// one notice when several supervisors drop the same message.
+func offRosterNoticeID(id string) string { return "for-filter-offroster-" + id }
+
+// offRosterNotice is the notice for a message dropped because its FOR line names a
+// seat id with no roster row: the message id, the FOR line and the sender, never the
+// body. Every field is a function of the original message, so each seat that drops
+// it builds the same bytes (the director's handled ledger, where it runs, then reads
+// a repeat as a redelivery and not as a reuse of the id).
+func offRosterNotice(e *Envelope, forText string) *Envelope {
+	if len(forText) > 200 {
+		forText = forText[:200]
+	}
+	n := &Envelope{
+		SchemaVersion: 1,
+		MessageID:     offRosterNoticeID(e.MessageID),
+		Sender:        Sender{AgentID: "for-filter"},
+		Recipient:     Recipient{Address: "global://" + roleDirector},
+		Performative:  "INFORM",
+		Content: Content{Type: "text", Data: fmt.Sprintf(
+			"FOR-filter notice: message %s from %s (workspace %s) opens with the FOR line %q, which names a seat id with no roster row. Supervisors drop it unless they are that seat's successor; no seat may have read it.",
+			e.MessageID, e.Sender.AgentID, e.Sender.Workspace, forText)},
+		SentAt: e.SentAt,
+	}
+	return n
+}
+
+// noticeOffRoster publishes the notice to the director's stream. It does not check
+// that a director is live: the stream holds the notice until one reads it.
+func (g *globalTier) noticeOffRoster(ctx context.Context, e *Envelope, forText string) error {
+	n := offRosterNotice(e, forText)
+	body, err := json.Marshal(n)
+	if err != nil {
+		return err
+	}
+	msg := &nats.Msg{Subject: globalSubject("", roleDirector), Data: body, Header: nats.Header{}}
+	msg.Header.Set(jetstream.MsgIDHeader, n.MessageID)
+	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err = g.js.PublishMsg(pctx, msg)
+	return err
 }

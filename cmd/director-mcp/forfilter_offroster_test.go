@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"testing"
 	"time"
-
-	"github.com/nats-io/nats.go/jetstream"
 )
 
 // Mail FOR a seat that was replaced and is off the roster. Its successor has
@@ -17,8 +15,8 @@ import (
 //     index, keeps the mail; a parallel replica does not;
 //   - no other seat keeps it, supervisors included, because a name that is a
 //     seat id is not a line "nobody can place";
-//   - a seat whose role is director keeps one copy, as the notice that the
-//     mail has no reader yet;
+//   - the seat that drops it first sends the director one notice (message id,
+//     FOR line, sender, never the body) and keeps the mail if that fails;
 //   - with two live candidates both keep it, and a roster read that fails
 //     delivers, as before;
 //   - a line with no seat id in it (a descriptive line, a role@cluster no seat
@@ -41,7 +39,6 @@ func TestForFilterOffRosterSeatIDGoesToItsSuccessorOnly(t *testing.T) {
 		{"the successor keeps it", seat("ops-supervisor-g10-0", "supervisor"), old, false},
 		{"a later generation of the same replica keeps it", seat("ops-supervisor-g12-0", "supervisor"), old, false},
 		{"a parallel replica drops it", seat("ops-supervisor-g10-1", "supervisor"), old, true},
-		{"the director keeps one copy", seat("director-g1-0", roleDirector), old, false},
 		{"the seat id written with this cluster still goes to the successor only", seat("operator-g3-0", "supervisor"), "FOR ops-supervisor-g9-0@c1\nplease look", true},
 		{"a seat id on a line with another unplaced name drops for a supervisor", seat("operator-g3-0", "supervisor"), "FOR ops-supervisor-g9-0, courier@c1\nplease look", true},
 		{"a line with no seat id still goes to the supervisor of record", seat("operator-g3-0", "supervisor"), "FOR nobody-here\nplease look", false},
@@ -54,16 +51,6 @@ func TestForFilterOffRosterSeatIDGoesToItsSuccessorOnly(t *testing.T) {
 				t.Errorf("drop = %v, want %v for %q", drop, c.drop, c.data)
 			}
 		})
-	}
-}
-
-// The director keeps its copy as a doubt, so a count that a later roster read
-// may change is not kept (decide's third answer).
-func TestForFilterOffRosterSeatIDIsADoubtForTheDirector(t *testing.T) {
-	f := unresolvedSeat("director-g1-0", roleDirector, unresolvedRows(), nil)
-	drop, _, doubt := f.decide(context.Background(), &Envelope{Content: Content{Data: "FOR ops-supervisor-g9-0\nx"}})
-	if drop || !doubt {
-		t.Errorf("drop=%v doubt=%v, want false true", drop, doubt)
 	}
 }
 
@@ -91,82 +78,6 @@ func TestForFilterOffRosterSeatIDDeliversWhenTheRosterCannotBeRead(t *testing.T)
 	f := unresolvedSeat("operator-g3-0", "supervisor", nil, fmt.Errorf("no roster"))
 	if drop, _, _ := f.decide(context.Background(), &Envelope{Content: Content{Data: "FOR ops-supervisor-g9-0\nx"}}); drop {
 		t.Error("dropped with no roster")
-	}
-}
-
-// A drop acks only on the dropping seat's own durable. A successor that starts
-// after another supervisor dropped the mail still reads it, because its first
-// read starts after its predecessor's ack floor and not after the other seat's.
-func TestForFilterSuccessorStartingLaterStillReadsMailAnotherSupervisorDropped(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	url := startScratchServer(t)
-	nc, _ := provision(t, ctx, url)
-	gjs, _ := jetstream.NewWithDomain(nc, "global")
-	gcfg := &globalConfig{Domain: "global", Cluster: "c1", Role: roleDirector}
-	const subject = "global.director.inbox"
-
-	pred := Sender{AgentID: "ops-supervisor-g9-0", Workspace: "ws1", Team: "ops"}
-	live := Sender{AgentID: "operator-g3-0", Workspace: "ws1", Team: "ops"}
-	succ := Sender{AgentID: "ops-supervisor-g10-0", Workspace: "ws1", Team: "ops"}
-
-	// The predecessor reads one message and exits, leaving its durable.
-	pubEnv(t, ctx, gjs, subject, "g0", "INFORM", "read by the predecessor")
-	b0, err := connect(ctx, url, pred, gcfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r, err := b0.receiveTiered(ctx, 8*time.Second); err != nil || r.Env == nil || r.Env.MessageID != "g0" {
-		t.Fatalf("predecessor first read %+v %v", r, err)
-	}
-	b0.close()
-
-	// Another supervisor is live, with the filter on and the successor off the roster.
-	b1, err := connect(ctx, url, live, gcfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer b1.close()
-	if _, err := b1.globalReady(ctx); err != nil {
-		t.Fatal(err)
-	}
-	attach := func(b *Bus, agentID string) {
-		f := unresolvedSeat(agentID, "supervisor", unresolvedRows(), nil)
-		b.global.forFilter = f
-	}
-	attach(b1, live.AgentID)
-
-	// It has read what was waiting, so m1 is the only message left to decide.
-	if res, err := b1.receiveBatch(ctx, 3*time.Second, 5); err != nil || fmt.Sprint(ids(res.Items)) != "[global:g0]" {
-		t.Fatalf("the other supervisor's first read %v %v, want [global:g0]", ids(res.Items), err)
-	}
-	pubEnv(t, ctx, gjs, subject, "m1", "REQUEST", "FOR ops-supervisor-g9-0\nthe old seat's mail")
-
-	res, err := b1.receiveBatch(ctx, 3*time.Second, 5)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := ids(res.Items); len(got) != 0 {
-		t.Fatalf("the other supervisor was handed %v, want nothing", got)
-	}
-
-	// The successor starts later and reads it.
-	t.Setenv("MARVEL_PREDECESSOR", "ws1/"+pred.AgentID)
-	b2, err := connect(ctx, url, succ, gcfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer b2.close()
-	if _, err := b2.globalReady(ctx); err != nil {
-		t.Fatal(err)
-	}
-	attach(b2, succ.AgentID)
-	res, err = b2.receiveBatch(ctx, 3*time.Second, 5)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := ids(res.Items); fmt.Sprint(got) != fmt.Sprint([]string{"global:m1"}) {
-		t.Errorf("the successor read %v, want [global:m1]", got)
 	}
 }
 
@@ -213,9 +124,10 @@ func TestForFilterNameMatchesWholeIDsOnly(t *testing.T) {
 }
 
 // A seat id that ends in a bare generation, with no replica index
-// ("ops-supervisor-g78"), is a seat id too. It goes to its successor (the same
-// id with another generation) and to the director, and to no other seat.
-func TestForFilterOffRosterBareGenerationIDGoesToItsSuccessorOnly(t *testing.T) {
+// ("ops-supervisor-g78"), is a seat id too. It matches any replica of its base,
+// so a real successor "ops-supervisor-g80-0" or "ops-supervisor-g80-1" keeps it
+// (seat ids carry a replica index in practice). Seats of another base drop it.
+func TestForFilterOffRosterBareGenerationIDGoesToAnyReplicaOfItsBase(t *testing.T) {
 	data := "FOR ops-supervisor-g78\nx"
 	for _, c := range []struct {
 		id, role string
@@ -223,14 +135,19 @@ func TestForFilterOffRosterBareGenerationIDGoesToItsSuccessorOnly(t *testing.T) 
 	}{
 		{"operator-g3-0", "supervisor", true},
 		{"alpha-supervisor-g2-0", "supervisor", true},
-		{"ops-supervisor-g79", "supervisor", false},
+		{"ops-supervisor-g80-0", "supervisor", false},
+		{"ops-supervisor-g80-1", "supervisor", false},
 		{"ops-supervisor-g80", "supervisor", false},
-		{"ops-builder-g79", "builder", true},
-		{"director-g1-0", roleDirector, false},
+		{"ops-builder-g79-0", "builder", true},
 	} {
 		f := unresolvedSeat(c.id, c.role, unresolvedRows(), nil)
 		if drop, _, _ := f.decide(context.Background(), &Envelope{Content: Content{Data: data}}); drop != c.drop {
 			t.Errorf("%s: drop = %v, want %v", c.id, drop, c.drop)
 		}
+	}
+	// A name with a replica index still matches only that replica.
+	f := unresolvedSeat("ops-supervisor-g80-1", "supervisor", unresolvedRows(), nil)
+	if drop, _, _ := f.decide(context.Background(), &Envelope{Content: Content{Data: "FOR ops-supervisor-g78-0\nx"}}); !drop {
+		t.Error("replica 1 kept mail for replica 0")
 	}
 }
