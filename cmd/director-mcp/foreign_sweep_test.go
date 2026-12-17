@@ -291,3 +291,42 @@ func TestForeignSweepPullsOnlyWhatThePeekShowed(t *testing.T) {
 		t.Errorf("the next tick acked %d, want 1 (f1)", n)
 	}
 }
+
+// director#861 review, round 2: the pull is bounded by the peeked set, not by its
+// count. The peek lists every message above the ack floor, including one the durable
+// will not hand out because it is ack-pending (a DoubleAck that did not confirm, for
+// one). The pull then fills that slot with mail behind the peek, so a late foreign
+// message was acked although the peek never showed it. The sweep Naks any pulled
+// message whose stream sequence the peek did not list.
+func TestForeignSweepNaksALateMessageThatFillsTheSlotOfAnAckPendingOne(t *testing.T) {
+	r := newNoticeRig(t)
+	b := r.supervisor(t, "operator-g3-0")
+	pubEnv(t, r.ctx, r.gjs, clusterSubject, "m1", "REQUEST", "FOR alpha-supervisor-g1-0\nnot mine, taken and left ack-pending")
+	pubEnv(t, r.ctx, r.gjs, clusterSubject, "m2", "REQUEST", "FOR beta-supervisor-g1-0\nnot mine")
+	batch, err := b.global.cons().FetchNoWait(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := 0
+	for m := range batch.Messages() {
+		held++
+		_ = m // delivered and never acked: ack-pending
+	}
+	if held != 1 {
+		t.Fatalf("setup: took %d messages, want 1", held)
+	}
+	foreignSweepAfterPeek = func() {
+		pubEnv(t, r.ctx, r.gjs, clusterSubject, "f1", "REQUEST", "FOR beta-supervisor-g1-0\nnot mine either, but late")
+	}
+	t.Cleanup(func() { foreignSweepAfterPeek = nil })
+	if n := b.sweepForeignTick(r.ctx, nil); n != 1 {
+		t.Errorf("the sweep acked %d, want 1 (m2, the only message the peek showed that it could pull)", n)
+	}
+	foreignSweepAfterPeek = nil
+	if got := b.global.forDrops.Load(); got != 1 {
+		t.Errorf("forDrops = %d, want 1: the late message f1 must not be acked on this tick", got)
+	}
+	if w, _ := sweepCounts(t, r, b); w != 2 {
+		t.Errorf("%d waiting, want 2 (m1 ack-pending, f1 left for the next tick)", w)
+	}
+}
