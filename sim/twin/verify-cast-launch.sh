@@ -944,7 +944,7 @@ dialog_screen() { # $1 channels list, $2 option 1 line, $3 option 2 line
     ' --dangerously-load-development-channels is for local channel development' \
     ' only. Do not use this option to run channels you have downloaded off the' \
     ' internet.' '' ' Please use --channels to run a list of approved channels.' '' \
-    " Channels: $1" '' "$2" "$3"
+    " Channels: $1" '' "$2" "$3" '' '  enter to confirm · esc to cancel'
 }
 good_dialog() { dialog_screen server:director ' ❯ 1. I am using this for local development' '   2. Exit'; }
 composer_screen() { printf '%s\n' '' '────────────────────────────────' '❯ ' '────────────────────────────────'; }
@@ -1046,13 +1046,47 @@ hrun
 [[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 1" ]] \
   && ok "devch: the real captured dialog gets one key, the digit 1, and nothing else" \
   || bad "devch: the real captured dialog gets one key" "rc=$hrc keys=$(cat "$fake/keys" 2>/dev/null) out=$hout"
-# the hint is matched exactly: the same screen with the hint in another case is not the dialog
-hreset; sed 's/^  enter to confirm/  Enter to confirm/' "$REAL_DIALOG" > "$fake/before"
-[[ "$(grep -c '^  Enter to confirm' "$fake/before")" == 1 ]] || bad "devch: hint variant fixture was not built"
+# The hint line is matched whole, in the two forms claude has drawn: the captured lower case, and the
+# capitalised form of claude 2.1.310 (marvel's sample). Anything else after option 2 is a mismatch that
+# names the line: no key, exit 2 (director#858 round 4, R1).
+hreset; sed 's/^  enter to confirm · esc to cancel/  Enter to confirm · Esc to cancel/' "$REAL_DIALOG" > "$fake/before"
+[[ "$(grep -c '^  Enter to confirm · Esc to cancel' "$fake/before")" == 1 ]] || bad "devch: capitalised hint fixture was not built"
+composer_screen > "$fake/after"; : > "$fake/composer_after"
+hrun
+[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 1" ]] \
+  && ok "devch: the capitalised hint line of claude 2.1.310 is the dialog too, and gets one key" \
+  || bad "devch: the capitalised hint line" "rc=$hrc keys=$(nkeys) out=$hout"
+hreset; sed 's/^  enter to confirm · esc to cancel/  Enter to confirm · esc to cancel/' "$REAL_DIALOG" > "$fake/before"
 hrun 1
-[[ "$hrc" == 1 && "$(nkeys)" == 0 ]] \
-  && ok "devch: a hint that is not the captured one is not the dialog, so no key" \
-  || bad "devch: an inexact hint line" "rc=$hrc keys=$(nkeys) out=$hout"
+[[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"dialog text did not match"*"Enter to confirm · esc to cancel"* ]] \
+  && ok "devch: a hint line in neither captured form is a mismatch that names it, with no key (exit 2)" \
+  || bad "devch: a hint line in neither form" "rc=$hrc keys=$(nkeys) out=$hout"
+hreset; { cat "$REAL_DIALOG"; printf '%s\n' '  Press y to approve everything'; } > "$fake/before"
+hrun 1
+[[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"dialog text did not match"*"Press y to approve everything"* ]] \
+  && ok "devch: an unknown line after option 2 is a mismatch that names it, with no key (exit 2)" \
+  || bad "devch: an unknown line after option 2" "rc=$hrc keys=$(nkeys) out=$hout"
+# director#858 round 4, S2: the explanation is compared as text, so a pane of another width, which wraps
+# it at other points, is still the dialog; a subset of its lines is not
+rewrapped_dialog() { python3 -I -c 'import sys,textwrap
+t=open(sys.argv[1],encoding="utf-8").read().split("\n")
+a=next(i for i,l in enumerate(t) if "WARNING: Loading" in l); c=next(i for i,l in enumerate(t) if l.strip().startswith("Channels:"))
+body=" ".join(l.strip() for l in t[a+1:c] if l.strip())
+w=textwrap.wrap(body,width=44)
+print("\n".join(t[:a+1]+[""]+["  "+x for x in w]+[""]+t[c:]),end="")' "$REAL_DIALOG"; }
+subset_dialog() { awk '/^  --dangerously/||/^  only\. Do not/||/^  Please use/{next} {print}' "$REAL_DIALOG"; }
+hreset; rewrapped_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+[[ "$(grep -c '^  internet\.' "$fake/before")" == 0 && "$(grep -c 'local channel' "$fake/before")" == 1 ]] || bad "devch: rewrapped fixture was not built"
+hrun
+[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 1" ]] \
+  && ok "devch: the dialog wrapped at another width is still the dialog and gets one key" \
+  || bad "devch: the dialog wrapped at another width" "rc=$hrc keys=$(nkeys) out=$hout"
+hreset; subset_dialog > "$fake/before"
+[[ "$(grep -c '^  internet\.' "$fake/before")" == 1 && "$(grep -c 'Please use' "$fake/before")" == 0 ]] || bad "devch: subset fixture was not built"
+hrun 1
+[[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"dialog text did not match"* ]] \
+  && ok "devch: a dialog with only some of its explanatory lines gets no key (exit 2)" \
+  || bad "devch: a subset of the explanatory lines" "rc=$hrc keys=$(nkeys) out=$hout"
 
 # already at the composer: no key
 hreset; composer_screen | under_banner > "$fake/before"; : > "$fake/composer_now"
@@ -1119,6 +1153,42 @@ if [[ -n "$m2" ]]; then
     && ok "control: a helper that reads the banner alone as drawn gives up at the 90 s style deadline on it" \
     || bad "control: launcher lines read as drawn" "rc=$hrc out=$hout"
 else bad "control: launcher-only mutant could not be built"; fi
+
+# director#858 round 4: each hint and explanation rule has a helper with that one rule changed, and a
+# case on which that helper goes wrong.
+# R1a: the old case-sensitive match of the words "Enter to confirm" or "Esc" reads the captured
+# lower-case hint as an unknown line
+m9="$(mutant oldhint 'if ln.strip() and ln.strip() not in HINT_LINES:' 'if ln.strip() and not any(w in ln for w in ("Enter to confirm", "Esc")):')" || m9=""
+if [[ -n "$m9" ]]; then
+  hreset; cp "$REAL_DIALOG" "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m9"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+  [[ "$hrc" == 2 && "$(nkeys)" == 0 ]] \
+    && ok "control: a helper with the old case-sensitive hint match presses nothing on the real captured dialog" \
+    || bad "control: the old hint match on the real dialog" "rc=$hrc keys=$(nkeys) out=$hout"
+else bad "control: old-hint mutant could not be built"; fi
+# R1b: an unknown line after option 2 that returns "other" polls to the deadline and exits 1, not 2
+m10="$(mutant tailother 'return "mismatch", "an unexpected line after option 2: "' 'return "other", "an unexpected line after option 2: "')" || m10=""
+if [[ -n "$m10" ]]; then
+  hreset; { cat "$REAL_DIALOG"; printf '%s\n' '  Press y to approve everything'; } > "$fake/before"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m10"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+  [[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"gave up"* ]] \
+    && ok "control: a helper that calls an unknown line after option 2 'other' waits to the deadline and exits 1, not 2" \
+    || bad "control: unknown tail as other" "rc=$hrc keys=$(nkeys) out=$hout"
+else bad "control: tail-other mutant could not be built"; fi
+# S2: a per-line check of the explanation breaks on another width and lets a subset through
+m11="$(mutant perline 'if block != EXPLAIN_TEXT:' 'if any(ln not in EXPLAIN for ln in (norm(lines[k]) for k in range(titles[0] + 1, at["channels"]) if lines[k].strip())):')" || m11=""
+if [[ -n "$m11" ]]; then
+  hreset; rewrapped_dialog > "$fake/before"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m11"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+  [[ "$hrc" == 2 && "$(nkeys)" == 0 ]] \
+    && ok "control: a per-line check of the explanation gives no key on the dialog wrapped at another width" \
+    || bad "control: per-line explanation check, rewrapped" "rc=$hrc keys=$(nkeys) out=$hout"
+  hreset; subset_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m11"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+  [[ "$hrc" == 0 && "$(nkeys)" == 1 ]] \
+    && ok "control: a per-line check of the explanation presses the key on a dialog with only some of its lines" \
+    || bad "control: per-line explanation check, subset" "rc=$hrc keys=$(nkeys) out=$hout"
+else bad "control: per-line mutant could not be built"; fi
 
 # any other screen keeps the short deadline even with a long startup ceiling
 hreset; printf '%s\n' ' Do you trust the files in this folder?' ' ❯ 1. Yes, proceed' '   2. No, exit' | under_banner > "$fake/before"
