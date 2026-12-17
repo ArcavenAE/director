@@ -441,10 +441,10 @@ type selfReportedSeat struct {
 	OldestPendingS *int64 `json:"oldest_pending_s,omitempty"`
 	OverBound      bool   `json:"over_bound,omitempty"`
 	PresenceTS     string `json:"presence_ts,omitempty"`
-	// ForeignBacklog is the seat's raw count less its deliverable count, when
-	// the row carries both. AgeState is stale or age-unreadable.
-	ForeignBacklog uint64 `json:"foreign_backlog,omitempty"`
-	AgeState       string `json:"age_state,omitempty"`
+	// AgeState is stale or age-unreadable. A self-reported seat has no foreign
+	// count: no shim writes a raw count to its presence row, so the reader has
+	// nothing to subtract the deliverable count from.
+	AgeState string `json:"age_state,omitempty"`
 }
 
 // The live states (M2).
@@ -1238,6 +1238,12 @@ func printRow(w io.Writer, d unreadDurable) {
 	}
 	if d.OverBound {
 		defer func() {
+			// A row judged on the seat's own age says so and prints that age: the raw
+			// durable age beside it may be mail held for other seats.
+			if d.judgedOnSeatAge && d.SelfAgeSeconds != nil {
+				_, _ = fmt.Fprintf(w, "    over the %d s pending-age bound: %s, the seat's own age is %d s\n", int64(pendingAgeBound.Seconds()), d.Durable, int64(*d.SelfAgeSeconds))
+				return
+			}
 			_, _ = fmt.Fprintf(w, "    over the %d s pending-age bound: %s\n", int64(pendingAgeBound.Seconds()), d.Durable)
 		}()
 	}

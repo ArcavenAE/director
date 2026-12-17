@@ -179,17 +179,13 @@ func selfReportedReports(reads []keyRead, now time.Time) []unreadReport {
 		}
 		d, haveD := self.deliverableAll()
 		switch {
-		case !presenceFresh(seat.PresenceTS, now):
-			seat.AgeState = ageStateStale // its counts are not trusted either
+		case haveD && !presenceFresh(seat.PresenceTS, now):
+			// a row that carries a count: the count is not trusted once the row stopped being written.
+			// A row with no count (an older shim) keeps the raw judgement below, stale or not.
+			seat.AgeState = ageStateStale
 		case self.age == nil:
 			seat.AgeState = ageStateAgeUnreadable
-			if haveD && self.raw != nil && *self.raw > d {
-				seat.ForeignBacklog = *self.raw - d
-			}
 		default:
-			if haveD && self.raw != nil && *self.raw > d {
-				seat.ForeignBacklog = *self.raw - d
-			}
 			seat.OverBound = *self.age > pendingAgeBound.Seconds() && (!haveD || d > 0)
 		}
 		byCluster[cluster] = append(byCluster[cluster], seat)

@@ -31,7 +31,9 @@
 #                  with --global, because one call returns only one tier. A row with over_bound true is
 #                  a live seat whose oldest unread message is older than the reader's bound (600 s by
 #                  default, DIRECTOR_PENDING_AGE_BOUND to override), whatever --older-than says. Each is
-#                  printed before the summary line as "- OVER-BOUND <tier> <seat> <age>s"; the bound is
+#                  printed before the summary line as "- OVER-BOUND <tier> <seat> <age>s", where <age> is the age the
+#                  reader judged the row on: the seat's own age (self_age_seconds) for a row judged on
+#                  what the seat will be handed, the durable's raw age for a row judged raw; the bound is
 #                  read only through that flag and never worked out here. A failed --global call is a
 #                  GAP line and the local lines stay. When the global read fell back to the
 #                  presence ages other clusters' seats wrote for themselves, those seats print as
@@ -809,7 +811,7 @@ overbound="$tmp/overbound"
 : >"$overbound"
 if [[ "$mail_ok" == 1 ]]; then
   jq -r '.durables[] | select(.over_bound == true and (.agent_id | type) == "string")
-    | "- OVER-BOUND local \(.agent_id) \((.oldest_unread_age_seconds // 0) | floor)s"' "$tmp/unread.out" >>"$overbound"
+    | "- OVER-BOUND local \(.agent_id) \((.self_age_seconds // .oldest_unread_age_seconds // 0) | floor)s"' "$tmp/unread.out" >>"$overbound"
   jq -r ".durables[]? | ${AGEINFO//TIER/local}" "$tmp/unread.out" >>"$overbound"
 fi
 if [[ -x "$mcp" ]]; then
@@ -827,7 +829,7 @@ if [[ -x "$mcp" ]]; then
   else
     global_ok=1
     jq -r '.reports[].durables[]? | select(.over_bound == true and (.agent_id | type) == "string")
-      | "- OVER-BOUND global \(.agent_id) \((.oldest_unread_age_seconds // 0) | floor)s"' "$tmp/unread-global.out" >>"$overbound"
+      | "- OVER-BOUND global \(.agent_id) \((.self_age_seconds // .oldest_unread_age_seconds // 0) | floor)s"' "$tmp/unread-global.out" >>"$overbound"
     jq -r ".reports[].durables[]? | ${AGEINFO//TIER/global}" "$tmp/unread-global.out" >>"$overbound"
     # the seats a read could not reach, as they reported themselves in their own presence rows (self-reported, not a stream read)
     jq -r '.reports[] | select(.self_reported == true) | .self_reported_seats[]? | select(.over_bound == true and (.agent_id | type) == "string")

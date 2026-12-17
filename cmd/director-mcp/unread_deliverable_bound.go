@@ -19,7 +19,13 @@ import (
 //	deliverable > 0, stale     not over_bound; age_state "stale"
 //	deliverable > 0, no age    not over_bound; age_state "age-unreadable", never 0
 //
-// A row with no unread_deliverable_* (an older shim) keeps the raw judgement.
+// A row with no unread_deliverable_* (an older shim) keeps the raw judgement,
+// on both paths and whether or not its presence row is fresh: the freshness
+// rule is for the rows that carry a count a stopped seat could have left at 0.
+//
+// A self-reported seat (the global path that reads presence rows only) has no
+// foreign count. The seat writes oldest_pending_s and unread_deliverable_*,
+// and no shim writes a raw count to presence, so there is nothing to subtract.
 
 // Values of the age_state field.
 const (
@@ -31,8 +37,8 @@ const (
 // selfReport is the part of a presence row that says what the seat will be
 // handed. Each field is nil when the row does not carry a usable value.
 type selfReport struct {
-	delivLocal, delivGlobal, delivTotal, raw *uint64
-	age                                      *float64
+	delivLocal, delivGlobal, delivTotal *uint64
+	age                                 *float64
 }
 
 func countField(v any) *uint64 {
@@ -49,7 +55,6 @@ func (s *selfReport) readSelfReport(rec map[string]any) {
 	s.delivLocal = countField(rec["unread_deliverable_local"])
 	s.delivGlobal = countField(rec["unread_deliverable_global"])
 	s.delivTotal = countField(rec["unread_deliverable"])
-	s.raw = countField(rec["unread_raw"])
 	if v, ok := rec["oldest_pending_s"]; ok {
 		if f, ok := ageSeconds(v); ok && !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 {
 			s.age = &f
