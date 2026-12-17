@@ -731,6 +731,14 @@ case_over_bound() {
   grep -qF -- '- AGE-UNREADABLE global-self-reported ops-supervisor-3' <<<"$out" && ok "B4 a row with no usable age prints as age-unreadable" || bad "B4 unreadable" "$out"
   ! grep -q -- '- OVER-BOUND' <<<"$out" && ok "B4 and none of them is over-bound" || bad "B4 over-bound" "$out"
   ! grep -E -- '(STALE|AGE-UNREADABLE) .* [0-9]+s' <<<"$out" >/dev/null && ok "B4 a stale or unreadable row carries no age, so none reads as 0" || bad "B4 age 0" "$out"
+
+  # an over-bound row judged on the seat's own age prints that age; a row judged raw prints the raw age
+  jq -n -c '{durables: [{agent_id: "crew-builder-1", live: true, over_bound: true, self_age_seconds: 700.4, age_state: "", oldest_unread_age_seconds: 3600.2}, {agent_id: "crew-builder-2", live: true, over_bound: true, oldest_unread_age_seconds: 640.9}]}' >"$FIX/unread.json"
+  echo '{"reports":[{"stream":"GLOBAL_TO_kinu","durables":[{"agent_id":"ops-supervisor-1","over_bound":true,"self_age_seconds":700.4,"oldest_unread_age_seconds":59212.9}]}]}' >"$FIX/global.json"
+  out="$(run "${base[@]}")"
+  grep -qF -- '- OVER-BOUND local crew-builder-1 700s' <<<"$out" && ok "B5 a local row judged on the seat's age prints that age, not the raw durable age" || bad "B5 local self age" "$out"
+  grep -qF -- '- OVER-BOUND local crew-builder-2 640s' <<<"$out" && ok "B5 a local row judged raw still prints the raw age" || bad "B5 local raw age" "$out"
+  grep -qF -- '- OVER-BOUND global ops-supervisor-1 700s' <<<"$out" && ok "B5 a global row judged on the seat's age prints that age, not the raw durable age" || bad "B5 global self age" "$out"
 }
 
 # I-467: the tap formula path may come from a one-line instance file, and the global

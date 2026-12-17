@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -79,12 +81,12 @@ func TestUnreadJudgesOverBoundOnTheDeliverableCount(t *testing.T) {
 	set := func(n string, fields map[string]any) {
 		setLocalPresence(t, ctx, seats[n], "presence.t."+n+"."+seats[n].instance, fields)
 	}
-	set("foreign", map[string]any{"ts": fresh, "unread_raw": 1, "unread_deliverable_local": 0, "oldest_pending_s": 0})
-	set("over", map[string]any{"ts": fresh, "unread_raw": 1, "unread_deliverable_local": 1, "oldest_pending_s": 700})
-	set("stale", map[string]any{"ts": old, "unread_raw": 1, "unread_deliverable_local": 1, "oldest_pending_s": 700})
-	set("noage", map[string]any{"ts": fresh, "unread_raw": 1, "unread_deliverable_local": 1, "oldest_pending_s": nil})
+	set("foreign", map[string]any{"ts": fresh, "unread_deliverable_local": 0, "oldest_pending_s": 0})
+	set("over", map[string]any{"ts": fresh, "unread_deliverable_local": 1, "oldest_pending_s": 700})
+	set("stale", map[string]any{"ts": old, "unread_deliverable_local": 1, "oldest_pending_s": 700})
+	set("noage", map[string]any{"ts": fresh, "unread_deliverable_local": 1, "oldest_pending_s": nil})
 	// the shim died after writing a 0; mail for the seat arrived since
-	set("deadzero", map[string]any{"ts": old, "unread_raw": 1, "unread_deliverable_local": 0, "oldest_pending_s": 0})
+	set("deadzero", map[string]any{"ts": old, "unread_deliverable_local": 0, "oldest_pending_s": 0})
 
 	r := mustRead(t, ctx, js, later)
 	applyBound(&r, pendingAgeBound)
@@ -108,6 +110,17 @@ func TestUnreadJudgesOverBoundOnTheDeliverableCount(t *testing.T) {
 		}
 		if _, set := d["age_state"]; set {
 			t.Errorf("a judged row carries age_state %v, want none", d["age_state"])
+		}
+		if d["self_age_seconds"] != float64(700) {
+			t.Errorf("self_age_seconds = %v, want 700 (the age the row was judged on)", d["self_age_seconds"])
+		}
+	})
+	t.Run("the text form names the age the row was judged on, not the raw durable age", func(t *testing.T) {
+		var out bytes.Buffer
+		printUnread(&out, r, unreadOpts{})
+		want := "the seat's own age is 700 s"
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the over-bound line does not say %q:\n%s", want, out.String())
 		}
 	})
 	t.Run("a stale row reads stale", func(t *testing.T) {
@@ -153,10 +166,14 @@ func TestSelfReportedSeatsAreJudgedOnTheDeliverableCountAndAFreshAge(t *testing.
 	t.Setenv("DIRECTOR_CLUSTER", "mokuzai")
 	old := time.Now().Add(-10 * time.Minute).UTC().Format(time.RFC3339)
 	putHubPresence(t, ctx, adminURL, "other", "s-over", "i1", map[string]any{"unread_deliverable_global": 2, "oldest_pending_s": 900})
-	putHubPresence(t, ctx, adminURL, "other", "s-foreign", "i2", map[string]any{"unread_raw": 6, "unread_deliverable_global": 0, "oldest_pending_s": 900})
+	putHubPresence(t, ctx, adminURL, "other", "s-foreign", "i2", map[string]any{"unread_deliverable_global": 0, "oldest_pending_s": 900})
+	// no shim writes a raw count to presence; a row that carries one anyway does not make the reader claim a foreign count
+	putHubPresence(t, ctx, adminURL, "other", "s-rawfield", "i6", map[string]any{"unread_raw": 6, "unread_deliverable_global": 0, "oldest_pending_s": 900})
+	// an older shim: no unread_deliverable_*, a row that stopped being written. It keeps the raw judgement.
+	putHubPresence(t, ctx, adminURL, "other", "s-legacystale", "i7", map[string]any{"ts": old, "oldest_pending_s": 900})
 	putHubPresence(t, ctx, adminURL, "other", "s-stale", "i3", map[string]any{"ts": old, "unread_deliverable_global": 1, "oldest_pending_s": 900})
 	putHubPresence(t, ctx, adminURL, "other", "s-noage", "i4", map[string]any{"unread_deliverable_global": 1})
-	putHubPresence(t, ctx, adminURL, "other", "s-deadzero", "i5", map[string]any{"ts": old, "unread_raw": 6, "unread_deliverable_global": 0, "oldest_pending_s": 0})
+	putHubPresence(t, ctx, adminURL, "other", "s-deadzero", "i5", map[string]any{"ts": old, "unread_deliverable_global": 0, "oldest_pending_s": 0})
 
 	reports, err := readUnreadGlobal(ctx, dialLeaf(t, leafURL), "global", time.Now())
 	if err != nil {
@@ -172,13 +189,26 @@ func TestSelfReportedSeatsAreJudgedOnTheDeliverableCountAndAFreshAge(t *testing.
 			t.Errorf("deliverable 2, fresh age 900 s: %v, want over_bound", s)
 		}
 	})
-	t.Run("nothing deliverable is not over-bound, and the foreign backlog has its own count", func(t *testing.T) {
+	t.Run("nothing deliverable is not over-bound", func(t *testing.T) {
 		s := by["s-foreign"]
 		if s["over_bound"] == true {
 			t.Errorf("deliverable 0 read as over_bound: %v", s)
 		}
-		if s["foreign_backlog"] != float64(6) {
-			t.Errorf("foreign_backlog = %v, want 6 (raw 6 less deliverable 0)", s["foreign_backlog"])
+	})
+	t.Run("the self-reported path claims no foreign count, because no shim publishes a raw count", func(t *testing.T) {
+		for _, n := range []string{"s-foreign", "s-rawfield"} {
+			if v, set := by[n]["foreign_backlog"]; set {
+				t.Errorf("%s: foreign_backlog = %v, want it absent on a self-reported seat", n, v)
+			}
+		}
+	})
+	t.Run("an older shim's row that is stale keeps the raw judgement", func(t *testing.T) {
+		s := by["s-legacystale"]
+		if s["over_bound"] != true {
+			t.Errorf("a row with no unread_deliverable_* and age 900 s under a 600 s bound is not over_bound: %v", s)
+		}
+		if v, set := s["age_state"]; set {
+			t.Errorf("age_state = %v on a legacy row, want none (the stale rule is for rows that carry unread_deliverable_*)", v)
 		}
 	})
 	t.Run("a stale row reads stale", func(t *testing.T) {
