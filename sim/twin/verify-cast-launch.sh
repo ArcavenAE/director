@@ -1132,6 +1132,26 @@ dialog_screen server:other ' ❯ 1. I am using this for local development' '   2
 dialog_screen server:director ' ❯ 1. I am using this for local development' '   2. Quit' | near "option 2 reworded"
 dialog_screen server:director '   1. I am using this for local development' ' ❯ 2. Exit' | near "option 1 not highlighted"
 
+# the four anchor lines with a foreign line between them are not the dialog: no key (codex review of #858)
+dialog_screen server:director ' ❯ 1. I am using this for local development' $'   Run this unrelated prompt instead?\n   2. Exit' | near "a foreign line between option 1 and option 2"
+dialog_screen server:director ' ❯ 1. I am using this for local development' '   2. Exit' | sed 's/^ Please use --channels.*$/ Press y to approve everything/' | near "a foreign line in place of the explanation"
+dialog_screen server:director ' ❯ 1. I am using this for local development' '   2. Exit' | awk '/^ Channels: /{print " Notice: something else"} {print}' | near "a foreign line before the channels line"
+# control: a helper without the contiguity checks presses the key on those screens
+mut_gap() { # name, FROM, TO, the screen builder's name: the mutant must press once on the screen
+  local m; m="$(mutant "$1" "$2" "$3")" || { bad "control: $1 mutant could not be built"; return; }
+  hreset; "$4" > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m"; hrun 5; HELPER_RUN="$HELPER_SAVE"
+  [[ "$(nkeys)" == 1 ]] \
+    && ok "control: $5" \
+    || bad "control: $1" "rc=$hrc keys=$(nkeys) out=$hout"
+}
+gap_options_screen() { dialog_screen server:director ' ❯ 1. I am using this for local development' $'   Run this unrelated prompt instead?\n   2. Exit'; }
+gap_explain_screen() { dialog_screen server:director ' ❯ 1. I am using this for local development' '   2. Exit' | sed 's/^ Please use --channels.*$/ Press y to approve everything/'; }
+mut_gap nogapoptions 'if at["option2"] != at["option1"] + 1:' 'if False:' gap_options_screen \
+  "a helper that does not require option 2 to follow option 1 presses the key on a foreign line between them"
+mut_gap nogapexplain 'if lines[k].strip() and norm(lines[k]) not in EXPLAIN:' 'if False:' gap_explain_screen \
+  "a helper that allows any line between the title and the channels line presses the key on one"
+
 # the key is sent and the dialog stays: exactly one key in the whole run, exit 3
 hreset; good_dialog > "$fake/before"; : > "$fake/never_gone"
 hrun 5
@@ -1277,6 +1297,21 @@ if [[ -n "$m10" ]]; then
     && ok "control: a helper that does not count failed captures gives up without saying so" \
     || bad "control: failed captures uncounted" "rc=$hrc out=$hout"
 else bad "control: no-failure-count mutant could not be built"; fi
+
+# N12: the startup give-up says how many captures failed, as the deadline give-up does
+hreset; banner_line > "$fake/before"; : > "$fake/fail_first2"
+HSTARTUP=$((3 + DL_EXTRA)); hrun 1; HSTARTUP=""
+[[ "$hrc" == 1 && "$hout" == *"claude had drawn nothing past the launcher output"* && "$hout" =~ \;\ ([0-9]+)\ of\ ([0-9]+)\ captures\ failed && "${BASH_REMATCH[1]}" -ge 1 && "${BASH_REMATCH[1]}" -lt "${BASH_REMATCH[2]}" ]] \
+  && ok "devch: a startup give-up during failing captures says how many captures failed" \
+  || bad "devch: startup give-up during failing captures" "rc=$hrc out=$hout"
+m11="$(mutant nostartupfailcount '(startup, last_line(last), failures(failed, captures))' '(startup, last_line(last), "")')" || m11=""
+if [[ -n "$m11" ]]; then
+  hreset; banner_line > "$fake/before"; : > "$fake/fail_first2"
+  HSTARTUP=$((3 + DL_EXTRA)); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m11"; hrun 1; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""
+  [[ "$hrc" == 1 && "$hout" == *"claude had drawn nothing"* && "$hout" != *"captures failed"* ]] \
+    && ok "control: a helper that leaves the failure count off the startup give-up gives up without saying so" \
+    || bad "control: startup give-up failure count dropped" "rc=$hrc out=$hout"
+else bad "control: no-startup-failure-count mutant could not be built"; fi
 
 # the banner was seen and is gone: claude has redrawn the screen, so the short deadline runs
 hreset; banner_line > "$fake/before"
@@ -2582,7 +2617,7 @@ if [[ ! -f "$tally" || -L "$tally" || ! -r "$tally" ]]; then
   echo "verify-cast-launch: the tally $tally is not a readable regular file, so the counts cannot be trusted" >&2
   exit 1
 fi
-tally_count() { # P or F: the number of lines, or a failure when grep errs or prints no number
+tally_count() { # P, F or S: the number of lines, or a failure when grep errs or prints no number
   local n rc=0
   n="$(grep -c "^$1\$" "$tally")" || rc=$?
   (( rc <= 1 )) && [[ "$n" =~ ^[0-9]+$ ]] || return 1

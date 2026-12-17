@@ -172,11 +172,13 @@ else
 fi
 
 # --- D. a skipped case fails the run unless VERIFY_ALLOW_SKIP=1 (director#858 review M1) ------
-# VERIFY_NO_TMUX=1 makes the real-tmux cases skip, as on a host with no tmux. Block D-1 only.
+# VERIFY_NO_TMUX=1 makes the real-tmux cases skip, as on a host with no tmux. D-1 and D-2 run the
+# devch-only exit (VERIFY_ONLY=devch); D-3 runs the full suite, which CI runs and which leaves
+# through the summary at the end of verify-cast-launch.sh (review M4).
 logD="$scratch/skip.log"; vrc=0
 VERIFY_ONLY=devch VERIFY_NO_TMUX=1 bash "$verifier" > "$logD" 2>&1 || vrc=$?
 if grep -q '^SKIP devch: real tmux cases' "$logD" && (( vrc != 0 )) && grep -q 'VERIFY_ALLOW_SKIP=1' "$logD"; then
-  ok "skip: a skipped case fails the run and says how to opt in (exit $vrc)"
+  ok "skip: a skipped case fails the devch-only run and says how to opt in (exit $vrc)"
 else
   bad "skip: a skipped case fails the run" "exit $vrc; skip line: $(grep -c '^SKIP' "$logD" || true); last line: $(tail -1 "$logD")"
 fi
@@ -186,6 +188,13 @@ if grep -q '^SKIP devch: real tmux cases' "$logD2" && (( vrc == 0 )); then
   ok "skip: with VERIFY_ALLOW_SKIP=1 the same skip is allowed (exit 0)"
 else
   bad "skip: VERIFY_ALLOW_SKIP=1 allows a skip" "exit $vrc; last line: $(tail -1 "$logD2")"
+fi
+logD3="$scratch/skip-full.log"; vrc=0
+VERIFY_NO_TMUX=1 bash "$verifier" > "$logD3" 2>&1 || vrc=$?
+if grep -q '^SKIP devch: real tmux cases' "$logD3" && grep -qE '^[0-9]+ case\(s\) skipped' "$logD3" && (( vrc != 0 )) && grep -q 'VERIFY_ALLOW_SKIP=1' "$logD3"; then
+  ok "skip: a skipped case fails the full run and says how to opt in (exit $vrc)"
+else
+  bad "skip: a skipped case fails the full run" "exit $vrc; skip lines: $(grep -c '^SKIP' "$logD3" || true); last line: $(tail -1 "$logD3")"
 fi
 
 if (( fail > 0 )); then

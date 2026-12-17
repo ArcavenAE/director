@@ -136,6 +136,8 @@ jobs:
         run: bash scripts/verify-recipes.sh
 
   cast-launch:
+    # The name says stubs, but the job also runs the real-tmux cases (tmux is installed below). It is
+    # left as it is: if this name is a required status check, renaming it moves branch protection.
     name: Cast launcher cases (stubs)
     runs-on: ubuntu-26.04
     timeout-minutes: 10
