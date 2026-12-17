@@ -185,3 +185,109 @@ func TestHeartbeatRunsTheForeignSweep(t *testing.T) {
 	}
 	t.Errorf("the heartbeat left foreign mail unacked for 10 s")
 }
+
+// director#861 review, finding 1: the sweep runs ahead of the seat's own presence
+// write, so a tick must not read the roster once per message and must not run
+// without a bound. The roster is read once for the whole sweep, the pull stops at
+// a message cap and at a deadline, and what it does not reach waits for the next
+// tick.
+
+func countRosterReads(b *Bus) *int {
+	n := new(int)
+	orig := b.global.forFilter.roster
+	b.global.forFilter.roster = func(ctx context.Context) ([]map[string]any, error) {
+		*n++
+		return orig(ctx)
+	}
+	return n
+}
+
+func TestForeignSweepReadsTheRosterOnceForTheWholeSweep(t *testing.T) {
+	r := newNoticeRig(t)
+	b := r.supervisor(t, "operator-g3-0")
+	for i := 1; i <= 20; i++ {
+		pubEnv(t, r.ctx, r.gjs, clusterSubject, fmt.Sprintf("m%d", i), "REQUEST", "FOR alpha-supervisor-g1-0\nnot mine")
+	}
+	reads := countRosterReads(b)
+	if n := b.sweepForeignTick(r.ctx, nil); n != 20 {
+		t.Errorf("the sweep acked %d, want 20", n)
+	}
+	if *reads != 1 {
+		t.Errorf("the roster was read %d times for a 20-message sweep, want once: the peek and every pulled message decide over the same read", *reads)
+	}
+}
+
+func TestForeignSweepStopsAtItsMessageCapAndTheNextTickTakesTheRest(t *testing.T) {
+	old := foreignSweepMax
+	foreignSweepMax = 8
+	t.Cleanup(func() { foreignSweepMax = old })
+	r := newNoticeRig(t)
+	b := r.supervisor(t, "operator-g3-0")
+	for i := 1; i <= 12; i++ {
+		pubEnv(t, r.ctx, r.gjs, clusterSubject, fmt.Sprintf("m%d", i), "REQUEST", "FOR alpha-supervisor-g1-0\nnot mine")
+	}
+	if n := b.sweepForeignTick(r.ctx, nil); n != 8 {
+		t.Errorf("the first tick acked %d, want the cap of 8", n)
+	}
+	if w, _ := sweepCounts(t, r, b); w != 4 {
+		t.Errorf("%d waiting after the first tick, want the 4 it did not reach", w)
+	}
+	if n := b.sweepForeignTick(r.ctx, nil); n != 4 {
+		t.Errorf("the second tick acked %d, want the remaining 4", n)
+	}
+	if w, _ := sweepCounts(t, r, b); w != 0 {
+		t.Errorf("%d waiting after the second tick, want 0", w)
+	}
+}
+
+func TestForeignSweepStopsAtItsDeadlineAndLosesNothing(t *testing.T) {
+	old := foreignSweepBudget
+	foreignSweepBudget = time.Nanosecond // spent before the first message is decided
+	t.Cleanup(func() { foreignSweepBudget = old })
+	r := newNoticeRig(t)
+	b := r.supervisor(t, "operator-g3-0")
+	for i := 1; i <= 5; i++ {
+		pubEnv(t, r.ctx, r.gjs, clusterSubject, fmt.Sprintf("m%d", i), "REQUEST", "FOR alpha-supervisor-g1-0\nnot mine")
+	}
+	if n := b.sweepForeignTick(r.ctx, nil); n != 0 {
+		t.Errorf("a sweep whose deadline had passed acked %d, want 0", n)
+	}
+	foreignSweepBudget = old
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if w, _ := sweepCounts(t, r, b); w == 5 {
+			break
+		}
+		if time.Now().After(deadline) {
+			w, _ := sweepCounts(t, r, b)
+			t.Fatalf("%d waiting after a sweep that ran out of time, want all 5 still there", w)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if n := b.sweepForeignTick(r.ctx, nil); n != 5 {
+		t.Errorf("the next tick acked %d, want 5: what the first did not reach is left for it", n)
+	}
+}
+
+// director#861 review, finding 2: the pull asks for what the peek showed, no more.
+// Mail that arrives after the peek is not pulled, decided or acked on this tick,
+// even when it is foreign; it waits for the next tick or the seat's drain.
+func TestForeignSweepPullsOnlyWhatThePeekShowed(t *testing.T) {
+	r := newNoticeRig(t)
+	b := r.supervisor(t, "operator-g3-0")
+	pubEnv(t, r.ctx, r.gjs, clusterSubject, "m1", "REQUEST", "FOR alpha-supervisor-g1-0\nnot mine")
+	foreignSweepAfterPeek = func() {
+		pubEnv(t, r.ctx, r.gjs, clusterSubject, "f1", "REQUEST", "FOR beta-supervisor-g1-0\nalso not mine, but late")
+	}
+	t.Cleanup(func() { foreignSweepAfterPeek = nil })
+	if n := b.sweepForeignTick(r.ctx, nil); n != 1 {
+		t.Errorf("the sweep acked %d, want 1 (only what the peek showed)", n)
+	}
+	foreignSweepAfterPeek = nil
+	if w, _ := sweepCounts(t, r, b); w != 1 {
+		t.Errorf("%d waiting, want the late message f1 untouched", w)
+	}
+	if n := b.sweepForeignTick(r.ctx, nil); n != 1 {
+		t.Errorf("the next tick acked %d, want 1 (f1)", n)
+	}
+}

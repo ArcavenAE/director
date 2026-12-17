@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -34,6 +35,15 @@ import (
 // so mail that arrived after the peek is met and decided by dropForeign (acked if
 // proven foreign, Nak'd if not) and not left unseen behind the peeked set.
 const foreignSweepSlack = 16
+
+// The sweep runs on the heartbeat ahead of the seat's own presence write, so one
+// tick must not run long (director#861 review). It pulls at most foreignSweepMax
+// messages and stops pulling foreignSweepBudget after the peek; what it does not
+// reach is left for the next tick. Declared here and applied in the fix commit.
+var (
+	foreignSweepMax    = 100
+	foreignSweepBudget = 5 * time.Second
+)
 
 // foreignSweepAfterPeek is a test seam: it runs between the sweep's peek and its
 // pull, where mail can arrive that the peek did not see.
