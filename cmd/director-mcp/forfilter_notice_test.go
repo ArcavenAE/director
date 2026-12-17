@@ -219,3 +219,24 @@ func TestOffRosterNoticeCapsTheForLineByCharacters(t *testing.T) {
 		t.Errorf("the notice holds %d characters of the line, want 200", got)
 	}
 }
+
+// A roster read that lacks the named live seat's row (a partial read) makes the
+// seat id look off-roster: a supervisor drops the mail and the director gets a
+// notice, which is spurious when the seat is alive. The named seat's own shim keeps
+// the mail, because namesSelf runs before the roster is read.
+func TestForFilterRosterMissingALiveSeatsRowDropsAndNotices(t *testing.T) {
+	r := newNoticeRig(t)
+	b := r.supervisor(t, "operator-g3-0")
+	pubEnv(t, r.ctx, r.gjs, clusterSubject, "m1", "REQUEST", "FOR alpha-reviewer-g5-0\nan ordinary body")
+	if got := drainCount(t, r, b); len(got) != 0 {
+		t.Fatalf("the supervisor was handed %v, want nothing", got)
+	}
+	if n := len(r.directorNotices(t)); n != 1 {
+		t.Errorf("the director's stream holds %d notices, want 1", n)
+	}
+	// The named seat reads it before any roster read, so an empty roster cannot hide it.
+	f := unresolvedSeat("alpha-reviewer-g5-0", "reviewer", nil, fmt.Errorf("no roster"))
+	if drop, _, _ := f.decide(context.Background(), &Envelope{Content: Content{Data: "FOR alpha-reviewer-g5-0\nx"}}); drop {
+		t.Error("the named seat dropped its own mail")
+	}
+}
