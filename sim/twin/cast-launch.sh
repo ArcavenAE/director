@@ -655,10 +655,12 @@ fi
 # someone answers it. This script ends in exec, so it cannot press a key afterwards: it
 # starts dismiss-devch, a separate file so this launcher names no keystroke tool, in the
 # background first. The helper presses option 1 only on the exact prompt, once, and
-# reports into a log beside the spawn log, and a helper that ends without the prompt answered
-# also appends one line to devch-failed.log there, so a seat left on the prompt can be found in
-# one file (director#856). A seat with no cue starts no helper, and its
-# launch and spawn lines are unchanged.
+# reports into a log beside the spawn log. A helper that gives up or ends with a non-zero code
+# also appends one line to devch-failed.log there (director#856): a log of helper give-ups whose
+# panes need a look. It is not a list of every seat left on the prompt: a helper that was killed,
+# a bad DIRECTOR_DEVCH_* value, a helper never armed, a failed write and a line nobody cleared
+# are not in it, and exit 1 also covers a trust or login screen. A seat with no cue starts no
+# helper, and its launch and spawn lines are unchanged.
 devch_note=""
 if [[ -n "$cue_how" ]]; then
   # An installed launcher is a symlink into lib/cast-launch/<sha>/, where the helper sits beside it.
@@ -680,6 +682,9 @@ if [[ -n "$cue_how" ]]; then
   fi
 fi
 
+# These two banners are the last line this script prints before the exec, and dismiss-devch
+# reads them as the end of the launcher's output (its BANNER pattern: "cast-launch: <session> ->
+# role/"). Keep that start of the line, and print nothing after it.
 if [[ -n "$CR_DIR" ]]; then
   echo "cast-launch: $MARVEL_SESSION -> role/$WROLE CLEAN ROOM, no director shim, CLAUDE_CONFIG_DIR $CR_DIR, cwd $TWIN_CWD$bedrock_note" >&2
 else

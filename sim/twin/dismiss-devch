@@ -12,16 +12,25 @@ and waits for a key. The operator ruled on 2026-11-09 that the launcher may pres
 option 1 itself (aae-orc-d3rel, route R4). This is a separate file so the launchers
 keep naming no keystroke tool (verify-director-session.sh checks that).
 
-  dismiss-devch --pane <tmux-target> [--tmux-arg ARG ...]
+  dismiss-devch --pane <tmux-target> [--tmux-arg ARG ...] [--failed-file PATH] [--seat NAME]
 
-It captures the pane every DIRECTOR_DEVCH_POLL seconds (default 0.5) and classes each
-capture. Its clock starts when claude has drawn something: while the pane shows only the
-launcher's own output (blank, or lines that begin "cast-launch:" or "director-mcp
-preflight:"), claude has not started, there is nothing to answer, and the helper keeps
-polling and presses nothing, for at most DIRECTOR_DEVCH_STARTUP seconds (default 600). From the
-first capture that shows anything else, it gives up after DIRECTOR_DEVCH_DEADLINE seconds
-(default 90). On a host where claude took longer than 90 s to draw its first screen, the
-old single deadline ran out on the preflight line, before the prompt existed (director#841).
+It captures the pane (joined lines, tmux capture-pane -J, so a long launcher line that
+wraps is one line) every DIRECTOR_DEVCH_POLL seconds (default 0.5) and classes each capture.
+Its clock starts when claude has drawn something. The last line the launcher prints before
+it execs claude is always its banner, "cast-launch: <session> -> role/...". Claude has drawn
+when there is non-blank text below the last banner on the screen, or when the banner was seen
+and is no longer on it (the screen was redrawn or scrolled). Until then claude has not
+started, there is nothing to answer, and the helper keeps polling and presses nothing, for at
+most DIRECTOR_DEVCH_STARTUP seconds (default 600). Whatever else the launcher printed above
+the banner, or a banner cut off at the top of the pane, does not count. From the first capture
+that shows claude has drawn, it gives up after DIRECTOR_DEVCH_DEADLINE seconds (default 90). On a
+host where claude took longer than 90 s to draw its first screen, the old single deadline ran
+out on the preflight line, before the prompt existed (director#841). It checks for an empty
+composer only after claude has drawn.
+
+A capture that fails is not a blank screen: it is counted, and after UNREADABLE_LIMIT in a row
+the helper gives up and says the pane could not be read, instead of polling a dead pane to
+the ceiling.
 
   DIALOG    the lines below, whole, in order, with option 1 carrying the cursor mark,
             and nothing after option 2 but blank lines and key hints: press once.
@@ -38,7 +47,8 @@ dialog to go and composer-check to read an empty composer. It never sends a seco
 If the key did nothing it says so (exit 3), so a wrong key is reported, not retried.
 
 Every capture and composer-check call is bounded by CALL_TIMEOUT (10 s) and by the
-time the current wait has left, so a hung tmux cannot outlive the deadline. A capture
+time the current wait has left (the startup ceiling until claude has drawn, the deadline
+after), so a hung tmux cannot outlive either. A capture
 or composer-check that times out reads as "not this screen". The one send-keys runs
 under CALL_TIMEOUT alone, so a dialog seen near the deadline still gets its key; one
 that times out is exit 4, reported with the limit it ran under, and the key is never
@@ -47,10 +57,13 @@ sent a second time.
 Exit codes: 0 done, 1 gave up, 2 text did not match, 3 pressed but not confirmed,
 4 the key could not be sent.
 
-Any exit but 0 is also written as one line to the file named by --failed-file (the launcher
-passes devch-failed.log beside the spawn log), so a seat left on the prompt shows up in one
-file a reader can look at, not only in the seat's own log. The line is
-"<UTC time> seat=<name> exit=<n> <the same message>". Nothing is written for exit 0.
+Any exit this helper makes but 0 is also written as one line to the file named by --failed-file
+(the launcher passes devch-failed.log beside the spawn log). That file is a log of helper
+give-ups whose panes need a look, not a complete list of seats left on the prompt: a helper
+that was killed, a bad DIRECTOR_DEVCH_* value, a helper that was never armed, a write that
+failed, and a line nobody cleared are not in it, and exit 1 also covers a trust or login
+screen. The line is "<UTC time> seat=<name> exit=<n> <the same message>", on one line.
+Nothing is written for exit 0.
 
 The key is NOT yet measured against a real prompt: the digit below is what
 composer-check's menu takes, and the first real cue-seat cast will show whether this
@@ -58,6 +71,7 @@ dialog takes it. PRESS_KEY is the one place to change if it does not.
 """
 import argparse
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -78,13 +92,11 @@ OPTION1 = "1. I am using this for local development"
 OPTION2 = "2. Exit"
 CURSOR_MARKS = "❯>›►▶"  # the highlighted option starts with one of these
 HINT_WORDS = ("Enter to confirm", "Esc")
-# The launcher's own output above claude's first screen. A pane that holds only these lines
-# (or nothing) is a seat whose claude has not drawn yet.
-LAUNCHER_PREFIXES = ("cast-launch:", "director-mcp preflight:")
-
-
-def say(msg):
-    print(msg, flush=True)
+# The last line the launcher prints before it execs claude (cast-launch.sh): its banner. What
+# the launcher printed above it varies (notices, slice.sh's stderr, tool errors it survives).
+BANNER = re.compile(r"^cast-launch: \S+ -> role/")
+# Captures that fail this many times in a row end the wait: the pane is gone or tmux is dead.
+UNREADABLE_LIMIT = 5
 
 
 def norm(line):
@@ -158,7 +170,7 @@ class Pane:
     def capture(self):
         # None when the capture timed out or failed: the screen is then unknown,
         # which is not the same as a screen with no dialog on it.
-        rc, out, _ = run_bounded(["tmux", *self.tmux_args, "capture-pane", "-p", "-t", self.pane],
+        rc, out, _ = run_bounded(["tmux", *self.tmux_args, "capture-pane", "-p", "-J", "-t", self.pane],
                                  self.limit())
         return out if rc == 0 else None
 
@@ -178,16 +190,24 @@ class Pane:
         return rc == 0
 
 
-def first_line(text):
-    for ln in text.splitlines():
+def banner_split(text):
+    """Return (seen, below): whether a banner line is on the screen, and the lines under the last one.
+
+    With no banner, below is every line of the screen.
+    """
+    lines = text.splitlines()
+    at = [i for i, ln in enumerate(lines) if BANNER.match(ln.strip())]
+    if not at:
+        return False, lines
+    return True, lines[at[-1] + 1:]
+
+
+def first_below(text):
+    """The first non-blank line under the last banner, or on the screen when there is no banner."""
+    for ln in banner_split(text)[1]:
         if ln.strip():
             return ln.strip()
     return "(blank)"
-
-
-def launcher_only(text):
-    """True when the screen is blank or every non-blank line is the launcher's own output."""
-    return all(ln.strip().startswith(LAUNCHER_PREFIXES) for ln in text.splitlines() if ln.strip())
 
 
 def note_failure(path, seat, rc, msg):
@@ -195,9 +215,10 @@ def note_failure(path, seat, rc, msg):
     if not path or rc == 0:
         return
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    one_line = " ".join(msg.split())
     try:
         with open(path, "a") as f:
-            f.write("%s seat=%s exit=%d %s\n" % (stamp, seat or "unknown", rc, msg))
+            f.write("%s seat=%s exit=%d %s\n" % (stamp, seat or "unknown", rc, one_line))
     except OSError:
         pass
 
@@ -248,33 +269,46 @@ def run(a, say):
     start = None  # when claude first drew something; the deadline runs from here
     pane.until = begin + startup
     last = ""
+    banner_seen = False
+    unreadable = 0
     while True:
-        text = pane.capture() or ""
-        last = text or last
-        if start is None and text and not launcher_only(text):
-            start = time.monotonic()
-            pane.until = start + deadline
-        kind, detail = classify(text)
-        if kind == "mismatch":
-            say("devch: dialog text did not match, pressing nothing: " + detail, 2)
-            return 2
-        if kind == "dialog":
-            break
-        if pane.composer_empty(checker):
-            say("devch: composer reached, no dialog seen")
-            return 0
+        text = pane.capture()
+        if text is None:
+            # A failed capture is not a blank screen. Count it, and stop when the pane stays unreadable.
+            unreadable += 1
+            if unreadable >= UNREADABLE_LIMIT:
+                say("devch: gave up, the pane could not be read (%d captures in a row failed)" % unreadable, 1)
+                return 1
+        else:
+            unreadable = 0
+            last = text
+            seen, below = banner_split(text)
+            banner_seen = banner_seen or seen
+            drawn = (seen and any(ln.strip() for ln in below)) or (banner_seen and not seen)
+            if start is None and drawn:
+                start = time.monotonic()
+                pane.until = start + deadline
+            kind, detail = classify(text)
+            if kind == "mismatch":
+                say("devch: dialog text did not match, pressing nothing: " + detail, 2)
+                return 2
+            if kind == "dialog":
+                break
+            if start is not None and pane.composer_empty(checker):
+                say("devch: composer reached, no dialog seen")
+                return 0
         if start is None and time.monotonic() - begin >= startup:
             say("devch: gave up after %g s, claude had drawn nothing past the launcher output (last line: %s)"
                 % (startup, last_line(last)), 1)
             return 1
         if start is not None and time.monotonic() - start >= deadline:
-            say("devch: gave up after %g s, last screen was %s" % (deadline, first_line(last)), 1)
+            say("devch: gave up after %g s, last screen was %s" % (deadline, first_below(last)), 1)
             return 1
         time.sleep(poll)
 
     ok, err = pane.press(PRESS_KEY)
     if not ok:
-        say("devch: sending the key failed: " + err, 4)
+        say("devch: sending the key failed: " + " ".join(err.split()), 4)
         return 4
     say("devch: pressed " + PRESS_KEY + " on option 1")
 
