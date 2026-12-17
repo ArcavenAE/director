@@ -1074,6 +1074,12 @@ func applyBound(r *unreadReport, bound time.Duration) {
 			continue
 		}
 		row.judgedOnSeatAge = true
+		if nowErr != nil || !presenceFresh(row.Presence.TS, now) {
+			// A stale row's count is not trusted either: its seat may have
+			// stopped writing with a 0, and mail for it may have arrived since.
+			row.AgeState = ageStateStale
+			continue
+		}
 		if row.Pending > d {
 			row.ForeignBacklog = row.Pending - d
 		}
@@ -1084,14 +1090,11 @@ func applyBound(r *unreadReport, bound time.Duration) {
 			continue
 		}
 		row.SelfAgeSeconds = self.age
-		switch {
-		case nowErr != nil || !presenceFresh(row.Presence.TS, now):
-			row.AgeState = ageStateStale
-		case self.age == nil:
+		if self.age == nil {
 			row.AgeState = ageStateAgeUnreadable
-		default:
-			row.OverBound = *self.age > bound.Seconds()
+			continue
 		}
+		row.OverBound = *self.age > bound.Seconds()
 	}
 }
 
