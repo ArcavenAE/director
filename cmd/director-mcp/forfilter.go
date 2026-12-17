@@ -779,7 +779,7 @@ func offRosterNotice(e *Envelope, forText string) *Envelope {
 		Recipient:     Recipient{Address: "global://" + roleDirector},
 		Performative:  "INFORM",
 		Content: Content{Type: "text", Data: fmt.Sprintf(
-			"FOR-filter notice: message %s from %s (workspace %s) opens with the FOR line %q, which names a seat id with no roster row. Supervisors drop it unless they are that seat's successor; no seat may have read it.",
+			"FOR-filter notice: message %s from %s (workspace %s) opens with the FOR line %q, which names a seat id with no roster row. Supervisors drop it unless they are that seat's successor; it is possible that no seat has read it.",
 			e.MessageID, e.Sender.AgentID, e.Sender.Workspace, forText)},
 		SentAt: e.SentAt,
 	}
