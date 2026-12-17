@@ -1221,7 +1221,7 @@ else bad "control: blank-pane mutant could not be built"; fi
 
 # the banner was seen and is gone: claude has redrawn the screen, so the short deadline runs
 hreset; banner_line > "$fake/before"
-( sleep 1; trust_screen > "$fake/before.new"; mv -f "$fake/before.new" "$fake/before" ) & swap_pid=$!
+( n=0; until grep -q 'capture-pane' "$fake/calls" 2>/dev/null || (( ++n > 600 )); do sleep 0.1; done; sleep 1; trust_screen > "$fake/before.new"; mv -f "$fake/before.new" "$fake/before" ) & swap_pid=$!
 t0=$SECONDS; HSTARTUP=$((30 + MARGIN_EXTRA * 2)); hrun 2; HSTARTUP=""; wait "$swap_pid"
 [[ "$hrc" == 1 && "$hout" == *"devch: gave up after $((2 + DL_EXTRA)) s, last screen was Do you trust the files"* && $((SECONDS - t0)) -lt $((8 + MARGIN_EXTRA)) ]] \
   && ok "devch: a banner that was seen and has gone means claude has drawn, so the short deadline runs" \
@@ -1230,7 +1230,7 @@ t0=$SECONDS; HSTARTUP=$((30 + MARGIN_EXTRA * 2)); hrun 2; HSTARTUP=""; wait "$sw
 m7="$(mutant forgetbanner 'drawn = (seen and any(ln.strip() for ln in below)) or (banner_seen and not seen)' 'drawn = seen and any(ln.strip() for ln in below)')" || m7=""
 if [[ -n "$m7" ]]; then
   hreset; banner_line > "$fake/before"
-  ( sleep 1; trust_screen > "$fake/before.new"; mv -f "$fake/before.new" "$fake/before" ) & swap_pid=$!
+  ( n=0; until grep -q 'capture-pane' "$fake/calls" 2>/dev/null || (( ++n > 600 )); do sleep 0.1; done; sleep 1; trust_screen > "$fake/before.new"; mv -f "$fake/before.new" "$fake/before" ) & swap_pid=$!
   t0=$SECONDS; HSTARTUP=$((3 + DL_EXTRA)); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m7"; hrun 2; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""; wait "$swap_pid"
   [[ "$hrc" == 1 && "$hout" == *"claude had drawn nothing past the launcher output"* ]] \
     && ok "control: a helper that forgets it saw the banner waits for the startup ceiling on the screen claude drew" \
