@@ -22,12 +22,13 @@ when there is non-blank text below the last banner on the screen, or when the ba
 and is no longer on it and the screen has some text on it (a redraw or scroll that left a blank
 screen does not count). Until then claude has not
 started, there is nothing to answer, and the helper keeps polling and presses nothing, for at
-most DIRECTOR_DEVCH_STARTUP seconds (default 600). Whatever else the launcher printed above
+most DIRECTOR_DEVCH_STARTUP seconds (default 600), plus the one composer check at the ceiling, which may
+run up to CALL_TIMEOUT (10 s) past it. Whatever else the launcher printed above
 the banner, or a banner cut off at the top of the pane, does not count. From the first capture
 that shows claude has drawn, it gives up after DIRECTOR_DEVCH_DEADLINE seconds (default 90). On a
 host where claude took longer than 90 s to draw its first screen, the old single deadline ran
 out on the preflight line, before the prompt existed (director#841). It checks for an empty
-composer only after claude has drawn.
+composer after claude has drawn, and once more at the startup ceiling.
 
 A capture that fails is not a blank screen: it is counted, and after UNREADABLE_LIMIT in a row
 the helper gives up and says the pane could not be read, instead of polling a dead pane to
@@ -49,7 +50,8 @@ If the key did nothing it says so (exit 3), so a wrong key is reported, not retr
 
 Every capture and composer-check call is bounded by CALL_TIMEOUT (10 s) and by the
 time the current wait has left (the startup ceiling until claude has drawn, the deadline
-after), so a hung tmux cannot outlive either. A capture
+after), so a hung tmux cannot outlive either. The one exception is the composer check at the
+startup ceiling: it gets a fresh CALL_TIMEOUT, so it may end up to 10 s past the ceiling. A capture
 or composer-check that times out reads as "not this screen". The one send-keys runs
 under CALL_TIMEOUT alone, so a dialog seen near the deadline still gets its key; one
 that times out is exit 4, reported with the limit it ran under, and the key is never
@@ -94,6 +96,14 @@ OPTION1 = "1. I am using this for local development"
 OPTION2 = "2. Exit"
 CURSOR_MARKS = "❯>›►▶"  # the highlighted option starts with one of these
 HINT_WORDS = ("Enter to confirm", "Esc")
+# The explanatory lines the dialog shows between its title and its channels line. Nothing else may
+# sit there but blank lines.
+EXPLAIN = (
+    "--dangerously-load-development-channels is for local channel development",
+    "only. Do not use this option to run channels you have downloaded off the",
+    "internet.",
+    "Please use --channels to run a list of approved channels.",
+)
 # The last line the launcher prints before it execs claude (cast-launch.sh): its banner. What
 # the launcher printed above it varies (notices, slice.sh's stderr, tool errors it survives).
 BANNER = re.compile(r"^cast-launch: \S+ -> role/")
@@ -106,7 +116,12 @@ def norm(line):
 
 
 def classify(text):
-    """Return ("dialog" | "mismatch" | "other", detail)."""
+    """Return ("dialog" | "mismatch" | "other", detail).
+
+    The dialog is one block: the title, then only blank lines and the EXPLAIN lines, then the
+    channels line, then only blank lines, then option 1 with option 2 on the very next line.
+    A line of anything else between those anchors is a mismatch, so a screen that merely holds
+    the four anchor lines apart gets no key. What may follow option 2 is checked below."""
     lines = text.splitlines()
     titles = [i for i, ln in enumerate(lines) if norm(ln) == TITLE]
     if not titles:
@@ -122,6 +137,14 @@ def classify(text):
         i = j
     if not (at["channels"] < at["option1"] < at["option2"]):
         return "mismatch", "the lines are out of order"
+    for k in range(titles[0] + 1, at["channels"]):
+        if lines[k].strip() and norm(lines[k]) not in EXPLAIN:
+            return "mismatch", "an unexpected line between the title and the channels line: " + repr(lines[k].strip())
+    for k in range(at["channels"] + 1, at["option1"]):
+        if lines[k].strip():
+            return "mismatch", "an unexpected line between the channels line and option 1: " + repr(lines[k].strip())
+    if at["option2"] != at["option1"] + 1:
+        return "mismatch", "a line between option 1 and option 2: " + repr(lines[at["option1"] + 1].strip())
     tail = [ln for ln in lines[at["option2"] + 1:] if ln.strip()]
     if any(not any(w in ln for w in HINT_WORDS) for ln in tail):
         return "other", "text after option 2"
