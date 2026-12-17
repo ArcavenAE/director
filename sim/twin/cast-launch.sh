@@ -655,11 +655,12 @@ fi
 # someone answers it. This script ends in exec, so it cannot press a key afterwards: it
 # starts dismiss-devch, a separate file so this launcher names no keystroke tool, in the
 # background first. The helper presses option 1 only on the exact prompt, once, and
-# reports into a log beside the spawn log. A helper that gives up or ends with a non-zero code
+# reports into a log beside the spawn log. Every give-up the helper reports (exit 1 to 4)
 # also appends one line to devch-failed.log there (director#856): a log of helper give-ups whose
 # panes need a look. It is not a list of every seat left on the prompt: a helper that was killed,
-# a bad DIRECTOR_DEVCH_* value, a helper never armed, a failed write and a line nobody cleared
-# are not in it, and exit 1 also covers a trust or login screen. A seat with no cue starts no
+# a helper never armed, a failed write and a line nobody cleared are not in it. A bad
+# DIRECTOR_DEVCH_* value (traceback, exit 1) and a bad argument (usage error, exit 2) reuse
+# codes the helper documents and are not written. Exit 1 also covers a trust or login screen. A seat with no cue starts no
 # helper, and its launch and spawn lines are unchanged.
 devch_note=""
 if [[ -n "$cue_how" ]]; then

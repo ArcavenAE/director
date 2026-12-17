@@ -19,7 +19,8 @@ wraps is one line) every DIRECTOR_DEVCH_POLL seconds (default 0.5) and classes e
 Its clock starts when claude has drawn something. The last line the launcher prints before
 it execs claude is always its banner, "cast-launch: <session> -> role/...". Claude has drawn
 when there is non-blank text below the last banner on the screen, or when the banner was seen
-and is no longer on it (the screen was redrawn or scrolled). Until then claude has not
+and is no longer on it and the screen has some text on it (a redraw or scroll that left a blank
+screen does not count). Until then claude has not
 started, there is nothing to answer, and the helper keeps polling and presses nothing, for at
 most DIRECTOR_DEVCH_STARTUP seconds (default 600). Whatever else the launcher printed above
 the banner, or a banner cut off at the top of the pane, does not count. From the first capture
@@ -57,12 +58,13 @@ sent a second time.
 Exit codes: 0 done, 1 gave up, 2 text did not match, 3 pressed but not confirmed,
 4 the key could not be sent.
 
-Any exit this helper makes but 0 is also written as one line to the file named by --failed-file
-(the launcher passes devch-failed.log beside the spawn log). That file is a log of helper
-give-ups whose panes need a look, not a complete list of seats left on the prompt: a helper
-that was killed, a bad DIRECTOR_DEVCH_* value, a helper that was never armed, a write that
-failed, and a line nobody cleared are not in it, and exit 1 also covers a trust or login
-screen. The line is "<UTC time> seat=<name> exit=<n> <the same message>", on one line.
+Every give-up the helper reports (exit 1 to 4) is also written as one line to the file named by
+--failed-file (the launcher passes devch-failed.log beside the spawn log). That file is a log of
+helper give-ups whose panes need a look, not a complete list of seats left on the prompt: a helper
+that was killed, a helper that was never armed, a write that failed, and a line nobody cleared are
+not in it. Two exits reuse the codes above and are not written: a bad DIRECTOR_DEVCH_* value ends
+in a traceback with exit 1, and a bad argument ends in argparse's usage error with exit 2. Exit 1
+also covers a trust or login screen. The line is "<UTC time> seat=<name> exit=<n> <the same message>", on one line.
 Nothing is written for exit 0.
 
 The key is NOT yet measured against a real prompt: the digit below is what
@@ -228,6 +230,11 @@ def last_line(text):
     return lines[-1] if lines else "(blank)"
 
 
+def failures(failed, captures):
+    """A suffix for a give-up line when some captures failed, so a hung tmux is not read as a blank pane."""
+    return "; %d of %d captures failed" % (failed, captures) if failed else ""
+
+
 def find_checker():
     env = os.environ.get("DIRECTOR_DEVCH_COMPOSER_CHECK")
     if env:
@@ -271,11 +278,15 @@ def run(a, say):
     last = ""
     banner_seen = False
     unreadable = 0
+    captures = 0
+    failed = 0
     while True:
         text = pane.capture()
+        captures += 1
         if text is None:
             # A failed capture is not a blank screen. Count it, and stop when the pane stays unreadable.
             unreadable += 1
+            failed += 1
             if unreadable >= UNREADABLE_LIMIT:
                 say("devch: gave up, the pane could not be read (%d captures in a row failed)" % unreadable, 1)
                 return 1
@@ -284,7 +295,8 @@ def run(a, say):
             last = text
             seen, below = banner_split(text)
             banner_seen = banner_seen or seen
-            drawn = (seen and any(ln.strip() for ln in below)) or (banner_seen and not seen)
+            drawn = (seen and any(ln.strip() for ln in below)) or \
+                (banner_seen and not seen and any(ln.strip() for ln in text.splitlines()))
             if start is None and drawn:
                 start = time.monotonic()
                 pane.until = start + deadline
@@ -298,11 +310,18 @@ def run(a, say):
                 say("devch: composer reached, no dialog seen")
                 return 0
         if start is None and time.monotonic() - begin >= startup:
-            say("devch: gave up after %g s, claude had drawn nothing past the launcher output (last line: %s)"
-                % (startup, last_line(last)), 1)
+            # The banner may have gone unseen (a slow helper start, failed captures in that window), so
+            # a seat that reached its composer is not logged as a give-up: one check before it writes.
+            pane.until = time.monotonic() + CALL_TIMEOUT
+            if pane.composer_empty(checker):
+                say("devch: composer reached, no dialog seen")
+                return 0
+            say("devch: gave up after %g s, claude had drawn nothing past the launcher output (last line: %s)%s"
+                % (startup, last_line(last), failures(failed, captures)), 1)
             return 1
         if start is not None and time.monotonic() - start >= deadline:
-            say("devch: gave up after %g s, last screen was %s" % (deadline, first_below(last)), 1)
+            say("devch: gave up after %g s, last screen was %s%s"
+                % (deadline, first_below(last), failures(failed, captures)), 1)
             return 1
         time.sleep(poll)
 
