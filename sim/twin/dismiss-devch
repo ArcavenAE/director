@@ -69,9 +69,11 @@ in a traceback with exit 1, and a bad argument ends in argparse's usage error wi
 also covers a trust or login screen. The line is "<UTC time> seat=<name> exit=<n> <the same message>", on one line.
 Nothing is written for exit 0.
 
-The key is NOT yet measured against a real prompt: the digit below is what
-composer-check's menu takes, and the first real cue-seat cast will show whether this
-dialog takes it. PRESS_KEY is the one place to change if it does not.
+The key is Enter. Director measured it on a corporate seat on 2026-12-17: with the cursor on
+option 1, a typed 1 left the dialog unchanged three seconds later, and Enter passed it. Enter
+confirms whatever is highlighted, so the helper sends it only when option 1 carries the cursor
+and option 2 does not; with the cursor on option 2, on neither or on both, the text is a
+mismatch (exit 2, no key). PRESS_KEY is the one place the key is named.
 """
 import argparse
 import os
@@ -81,9 +83,10 @@ import subprocess
 import sys
 import time
 
-# The one key pressed on option 1. A digit, never Enter: a digit does nothing on a
-# screen that is not the dialog, while Enter would submit whatever is in a composer.
-PRESS_KEY = "1"
+# The one key pressed to take option 1. Enter, because a typed 1 does not pass the real dialog. Enter
+# would submit a composer's text if the dialog were gone by the time it lands, so it is sent only on a
+# screen that classify() has just read as the whole dialog with the cursor on option 1.
+PRESS_KEY = "Enter"
 
 # The longest any one tmux or composer-check call may run, in seconds. A call is
 # also cut short by the time its wait has left, except the one key press, which runs
@@ -160,6 +163,8 @@ def classify(text):
             return "mismatch", "an unexpected line after option 2: " + repr(ln.strip())
     if lines[at["option1"]].strip()[:1] not in CURSOR_MARKS:
         return "mismatch", "option 1 is not highlighted"
+    if lines[at["option2"]].strip()[:1] in CURSOR_MARKS:
+        return "mismatch", "option 2 is highlighted too: Enter would choose between them"
     return "dialog", ""
 
 
