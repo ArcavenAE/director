@@ -23,7 +23,8 @@ import (
 // The tests read the reports through their JSON form, so "age_state",
 // "foreign_backlog" and "self_age_seconds" are part of the contract.
 
-// setLocalPresence merges fields into one seat's local presence row.
+// setLocalPresence merges fields into one seat's local presence row; a nil
+// value removes the field (the shim writes oldest_pending_s: 0 by default).
 func setLocalPresence(t *testing.T, ctx context.Context, b *Bus, key string, fields map[string]any) {
 	t.Helper()
 	e, err := b.kv.Get(ctx, key)
@@ -35,6 +36,10 @@ func setLocalPresence(t *testing.T, ctx context.Context, b *Bus, key string, fie
 		t.Fatal(err)
 	}
 	for k, v := range fields {
+		if v == nil {
+			delete(rec, k) // a nil value removes the field
+			continue
+		}
 		rec[k] = v
 	}
 	out, _ := json.Marshal(rec)
@@ -77,7 +82,7 @@ func TestUnreadJudgesOverBoundOnTheDeliverableCount(t *testing.T) {
 	set("foreign", map[string]any{"ts": fresh, "unread_raw": 1, "unread_deliverable_local": 0, "oldest_pending_s": 0})
 	set("over", map[string]any{"ts": fresh, "unread_raw": 1, "unread_deliverable_local": 1, "oldest_pending_s": 700})
 	set("stale", map[string]any{"ts": old, "unread_raw": 1, "unread_deliverable_local": 1, "oldest_pending_s": 700})
-	set("noage", map[string]any{"ts": fresh, "unread_raw": 1, "unread_deliverable_local": 1})
+	set("noage", map[string]any{"ts": fresh, "unread_raw": 1, "unread_deliverable_local": 1, "oldest_pending_s": nil})
 
 	r := mustRead(t, ctx, js, later)
 	applyBound(&r, pendingAgeBound)
