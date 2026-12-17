@@ -1231,14 +1231,24 @@ else bad "control: no-option-2-cursor mutant could not be built"; fi
 # a helper that does not check option 1 for a cursor sends Enter with no cursor or with the cursor on Exit
 m14="$(mutant nocursor1 'if lines[at["option1"]].strip()[:1] not in CURSOR_MARKS:' 'if False:')" || m14=""
 if [[ -n "$m14" ]]; then
-  for variant in none option2; do
-    hreset; cursor_variant "$variant" > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
-    HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m14"; hrun 1; HELPER_RUN="$HELPER_SAVE"
-    [[ "$hrc" == 0 && "$(nkeys)" == 1 ]] \
-      && ok "control: a helper that does not check option 1 for a cursor presses Enter with the cursor $variant" \
-      || bad "control: no option 1 check, cursor $variant" "rc=$hrc keys=$(nkeys) out=$hout"
-  done
+  hreset; cursor_variant none > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m14"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+  [[ "$hrc" == 0 && "$(nkeys)" == 1 ]] \
+    && ok "control: a helper that does not check option 1 for a cursor presses Enter with no cursor at all" \
+    || bad "control: no option 1 check, no cursor" "rc=$hrc keys=$(nkeys) out=$hout"
 else bad "control: no-option-1-cursor mutant could not be built"; fi
+# a helper with neither cursor check presses Enter with the cursor on Exit
+m15="$(mutant nocursors 'if lines[at["option1"]].strip()[:1] not in CURSOR_MARKS:' 'if False:')" || m15=""
+if [[ -n "$m15" ]]; then
+  python3 -I -c 'import sys
+s=open(sys.argv[1]).read(); a="if lines[at[\"option2\"]].strip()[:1] in CURSOR_MARKS:"
+assert s.count(a)==1; open(sys.argv[1],"w").write(s.replace(a,"if False:"))' "$m15"
+  hreset; cursor_variant option2 > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m15"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+  [[ "$hrc" == 0 && "$(nkeys)" == 1 ]] \
+    && ok "control: a helper with neither cursor check presses Enter with the cursor on Exit" \
+    || bad "control: no cursor checks, cursor on option 2" "rc=$hrc keys=$(nkeys) out=$hout"
+else bad "control: no-cursor-checks mutant could not be built"; fi
 # S2: a per-line check of the explanation breaks on another width and lets a subset through
 m11="$(mutant perline 'if block != EXPLAIN_TEXT:' 'if any(ln not in EXPLAIN for ln in (norm(lines[k]) for k in range(titles[0] + 1, at["channels"]) if lines[k].strip())):')" || m11=""
 if [[ -n "$m11" ]]; then
@@ -1552,12 +1562,12 @@ else
   # always said so would end the run on the blank moment between the clear and the dialog
   rt_reset
   printf '%s\nsleep 0.5\n' "$rt_head" > "$rt_dir/b.sh"
-  { echo "printf '\\033[2J\\033[H'"; echo "cat <<'EOF'"; good_dialog; echo "EOF"; echo "read -r -n1 k; printf '%s' \"\$k\" > '$rt_dir/key'"; echo ": > '$fake/composer_now'"; echo "printf '\\033[2J\\033[H'"; echo "cat <<'EOF'"; composer_screen; echo "EOF"; echo "sleep 40"; } >> "$rt_dir/b.sh"
+  { echo "printf '\\033[2J\\033[H'"; echo "cat <<'EOF'"; good_dialog; echo "EOF"; echo "IFS= read -r k; printf 'got:%s' \"\$k\" > '$rt_dir/key'"; echo ": > '$fake/composer_now'"; echo "printf '\\033[2J\\033[H'"; echo "cat <<'EOF'"; composer_screen; echo "EOF"; echo "sleep 40"; } >> "$rt_dir/b.sh"
   : > "$rt_dir/key"
   pid="$(rt_pane "$rt_dir/b.sh")" && rt_run "$pid" $((20 + MARGIN_EXTRA)) $((20 + MARGIN_EXTRA))
   rt kill-server >/dev/null 2>&1 || true
-  [[ "$hrc" == 0 && "$(cat "$rt_dir/key")" == 1 && "$hout" == *"devch: dismissed, composer reached"* ]] \
-    && ok "devch: real tmux, width 80: the dialog drawn below the launcher's stderr gets its one key, and the pane receives it" \
+  [[ "$hrc" == 0 && "$(cat "$rt_dir/key")" == "got:" && "$hout" == *"devch: dismissed, composer reached"* ]] \
+    && ok "devch: real tmux, width 80: the dialog drawn below the launcher's stderr gets its one key, Enter, and the pane receives it as a line end with no text" \
     || bad "devch: real tmux, dialog below launcher stderr" "rc=$hrc key=$(cat "$rt_dir/key") out=$hout"
   # (c) the launcher's lines above another claude screen: no key, the deadline runs, the line names that screen
   rt_reset
