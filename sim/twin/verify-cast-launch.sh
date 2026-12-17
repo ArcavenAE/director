@@ -1036,21 +1036,24 @@ open(sys.argv[2],"w").write(s.replace(sys.argv[3],sys.argv[4]))' "$HELPER" "$out
   chmod +x "$out"; echo "$out"
 }
 launcher_screen() { printf '%s\n' 'cast-launch: seat -> role/supervisor on host, cwd /w' 'director-mcp preflight: ok (rev abc)'; }
-late_due="$((4 + DL_EXTRA))"
+# The dialog is due after the deadline of a helper whose clock starts at its first capture, plus five
+# reference round trips for that helper's own process starts (its first capture and the loop around
+# it), so a slow host does not move the swap in front of the deadline it is meant to follow.
+late_due="$(awk -v d="$((4 + DL_EXTRA))" -v u="${unit:-0}" 'BEGIN { printf "%.2f", d + 5 * u }')"
 # swap_later N: after N seconds the fake pane stops showing the launcher lines and shows the dialog.
 # The swap job runs under its own sleep, so it ends by itself, and is waited for before the next case.
 swap_later() { ( sleep "$1"; good_dialog > "$fake/before.new"; mv -f "$fake/before.new" "$fake/before" ) & swap_pid=$!; }
 # a dialog that appears after the deadline has passed, on a pane that showed only the launcher's lines
 # until then, still gets its one key
 hreset; launcher_screen > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
-swap_later "$late_due"; HSTARTUP=$((60 + DL_EXTRA)); hrun 2; HSTARTUP=""; wait "$swap_pid"
+swap_later "$late_due"; HSTARTUP=$((60 + DL_EXTRA + ${late_due%.*})); hrun 2; HSTARTUP=""; wait "$swap_pid"
 [[ "$hrc" == 0 && "$(nkeys)" == 1 && "$hout" == *"devch: dismissed, composer reached"* ]] \
   && ok "devch: a dialog that appears after the deadline, on a pane that showed only the launcher's lines, still gets its one key" \
   || bad "devch: dialog after the deadline" "rc=$hrc keys=$(nkeys) out=$hout"
 m1="$(mutant clockfromfirst 'if start is None and text and not launcher_only(text):' 'if start is None:')" || m1=""
 if [[ -n "$m1" ]]; then
   hreset; launcher_screen > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
-  swap_later "$late_due"; HSTARTUP=$((60 + DL_EXTRA)); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m1"; hrun 2; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""; wait "$swap_pid"
+  swap_later "$late_due"; HSTARTUP=$((60 + DL_EXTRA + ${late_due%.*})); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m1"; hrun 2; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""; wait "$swap_pid"
   [[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"devch: gave up after $((2 + DL_EXTRA)) s"* ]] \
     && ok "control: with the clock started at the first capture the same case gives up before the dialog and presses nothing" \
     || bad "control: clock from the first capture" "rc=$hrc keys=$(nkeys) out=$hout"
