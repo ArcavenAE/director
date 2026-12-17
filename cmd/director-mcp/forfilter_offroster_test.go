@@ -15,7 +15,7 @@ import (
 //     index, keeps the mail; a parallel replica does not;
 //   - no other seat keeps it, supervisors included, because a name that is a
 //     seat id is not a line "nobody can place";
-//   - the seat that drops it first sends the director one notice (message id,
+//   - each seat that drops it sends the director the same notice (message id,
 //     FOR line, sender, never the body) and keeps the mail if that fails;
 //   - with two live candidates both keep it, and a roster read that fails
 //     delivers, as before;

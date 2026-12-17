@@ -277,3 +277,107 @@ func TestCuePassAloneSendsTheOffRosterNotice(t *testing.T) {
 		t.Errorf("the message is no longer waiting: %+v %v", info, err)
 	}
 }
+
+// One notice per message that has no live reader. A live reader is a fresh row whose
+// seat keeps the message by the lineage rule; a stale row, or no row, is no reader.
+func TestForFilterNoticeOnlyForMailWithNoLiveReader(t *testing.T) {
+	base := unresolvedRows()
+	cases := []struct {
+		name   string
+		extra  []map[string]any
+		line   string
+		notice bool
+	}{
+		{"successor live: no notice", []map[string]any{forRow("ops-supervisor-g10-0", "ops", "supervisor", "c1", time.Second)}, "FOR ops-supervisor-g9-0", false},
+		{"bare generation with replica 0 live: no notice", []map[string]any{forRow("ops-supervisor-g78-0", "ops", "supervisor", "c1", time.Second)}, "FOR ops-supervisor-g78", false},
+		{"lineage row stale: notice", []map[string]any{forRow("ops-supervisor-g10-0", "ops", "supervisor", "c1", 10*time.Minute)}, "FOR ops-supervisor-g9-0", true},
+		{"no lineage row: notice", nil, "FOR ops-supervisor-g9-0", true},
+		{"a parallel replica live is no reader: notice", []map[string]any{forRow("ops-supervisor-g10-1", "ops", "supervisor", "c1", time.Second)}, "FOR ops-supervisor-g9-0", true},
+		{"one name read and one not: notice", []map[string]any{forRow("ops-supervisor-g10-0", "ops", "supervisor", "c1", time.Second)}, "FOR ops-supervisor-g9-0 and gamma-planner-g4-0", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := unresolvedSeat("operator-g3-0", "supervisor", append(append([]map[string]any{}, base...), c.extra...), nil)
+			roster := func(context.Context) ([]map[string]any, error) { return f.roster(context.Background()) }
+			drop, _, _, off := f.decideOff(context.Background(), &Envelope{Content: Content{Data: c.line + "\nx"}}, roster)
+			if !drop {
+				t.Fatalf("the mail was kept by an unrelated supervisor")
+			}
+			if off != c.notice {
+				t.Errorf("notice = %v, want %v", off, c.notice)
+			}
+		})
+	}
+}
+
+// A seat that stands in for a team keeps a seat id of that team's seats in its own
+// role, with no roster row at all (the stand-in rule of standsin.go, which the
+// off-roster drop must not undo).
+func TestForFilterStandInKeepsAnOffRosterSeatIDOfTheStoodInTeam(t *testing.T) {
+	f := standInFilter("cue", nil)
+	for _, line := range []string{"FOR cue-supervisor-g9-0", "FOR cue-supervisor-g9"} {
+		if forDrop(t, f, line) {
+			t.Errorf("%q was dropped by the stand-in", line)
+		}
+	}
+	for _, line := range []string{"FOR cue-builder-g9-0", "FOR other-supervisor-g9-0"} {
+		if !forDrop(t, f, line) {
+			t.Errorf("%q was kept by the stand-in", line)
+		}
+	}
+}
+
+// The ids a shim has sent a notice for are bounded: past the limit the oldest goes,
+// which costs one repeat notice with the same id and bytes, never a missed one.
+func TestNoticeMemoIsBounded(t *testing.T) {
+	m := noticeMemo{max: 3}
+	for _, id := range []string{"a", "b", "c", "d"} {
+		m.add(id)
+	}
+	if m.has("a") || !m.has("b") || !m.has("d") || len(m.seen) != 3 || len(m.order) != 3 {
+		t.Errorf("memo holds %v (order %v), want b c d", m.seen, m.order)
+	}
+	m.add("d")
+	if len(m.order) != 3 {
+		t.Errorf("a repeated id grew the memo: %v", m.order)
+	}
+}
+
+// The cue's poll reads under 500 ms. A notice that cannot be sent inside the cue's
+// budget fails fast and the message counts as waiting, so the poll is not held.
+func TestCueNoticeDoesNotHoldThePoll(t *testing.T) {
+	r := newNoticeRig(t)
+	b := r.supervisor(t, "operator-g3-0")
+	g := b.global
+	pubEnv(t, r.ctx, r.gjs, clusterSubject, "m1", "REQUEST", "FOR ops-supervisor-g9-0\nx")
+	info, err := g.cons().Info(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead, cancel := context.WithTimeout(r.ctx, time.Nanosecond) // the poll's own deadline has passed
+	defer cancel()
+	start := time.Now()
+	n := leaveOutDropped(dead, tierCounts{global: 1, g: g, ginfo: info})
+	if time.Since(start) > noticeCueBudget+time.Second {
+		t.Errorf("the poll took %v", time.Since(start))
+	}
+	if n != 1 {
+		t.Errorf("the cue counts %d, want 1: a notice not sent leaves the message counted", n)
+	}
+}
+
+// A list that hides off-roster mail (inbox_summary and the class-aware cue) sends the
+// notice too, so no path that leaves the mail out leaves the director untold.
+func TestListThatHidesOffRosterMailSendsTheNotice(t *testing.T) {
+	r := newNoticeRig(t)
+	b := r.supervisor(t, "operator-g3-0")
+	g := b.global
+	e := testEnv("m1", "sender-m1", "REQUEST", "FOR ops-supervisor-g9-0\nx")
+	kept, left := g.leaveOutForeign(r.ctx, []summaryItem{{Tier: "global", Seq: 1, Env: e}})
+	if len(kept) != 0 || left != 1 {
+		t.Fatalf("kept %d, left out %d, want 0 and 1", len(kept), left)
+	}
+	if n := len(r.directorNotices(t)); n != 1 {
+		t.Errorf("the director's stream holds %d notices, want 1", n)
+	}
+}

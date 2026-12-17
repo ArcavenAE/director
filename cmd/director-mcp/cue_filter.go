@@ -143,7 +143,7 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 				// The cue leaves this message out, so no seat may drain it and send the
 				// notice. Send it here (once per message); a notice that cannot be
 				// sent leaves the mail counted, as the drain keeps it.
-				if err := g.noticeOnce(pctx, it.Env, text); err != nil {
+				if err := g.noticeOnce(pctx, it.Env, text, noticeCueBudget); err != nil {
 					drop, doubt = false, true
 				}
 			}
@@ -191,8 +191,12 @@ func (g *globalTier) leaveOutForeign(ctx context.Context, items []summaryItem) (
 	kept := make([]summaryItem, 0, len(items))
 	for _, it := range items {
 		if it.Env != nil {
-			if drop, _ := g.foreign(ctx, it.Env); drop {
-				continue
+			if drop, text, _, off := g.forFilter.decideOff(ctx, it.Env, g.forFilter.roster); drop {
+				// A list that hides off-roster mail sends the notice too, so no path
+				// that leaves the mail out leaves the director untold.
+				if !off || g.noticeOnce(ctx, it.Env, text, noticeCueBudget) == nil {
+					continue
+				}
 			}
 		}
 		kept = append(kept, it)

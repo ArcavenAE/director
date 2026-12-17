@@ -473,7 +473,7 @@ type globalTier struct {
 	forFilter *forFilter
 	// noticed holds the ids of the messages whose off-roster notice this shim has
 	// sent (forfilter.go noticeOnce); noticeSent counts the notices it published.
-	noticed    sync.Map
+	noticed    noticeMemo
 	noticeSent atomic.Int64
 
 	// cueDrop is the cue count's last peek for a durable position
