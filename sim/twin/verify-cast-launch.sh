@@ -1020,6 +1020,40 @@ hrun
   && ok "devch: success is reported only once the dialog is gone and the composer is reached" \
   || bad "devch: success line" "$hout"
 
+# The dialog as claude drew it on a corporate seat at 19:20Z on 2026-12-17, saved unedited. Its hint
+# line is "enter to confirm · esc to cancel" (lower case, a U+00B7 middle dot), which the helper had
+# read as text after option 2 and so pressed nothing (director#858 round 4). The file is pinned by
+# its sha256 so nobody rewrites it into what the helper happens to accept.
+REAL_DIALOG="$here/fixtures/devch-real-dialog-2026-12-17.txt"
+REAL_DIALOG_SHA=0be201c170074cfb8763019f9fa1dc36ab7e7b9f866ffc3e5f7c8511671628c1
+[[ "$(shasum -a 256 "$REAL_DIALOG" | cut -d' ' -f1)" == "$REAL_DIALOG_SHA" ]] \
+  && ok "devch: the real dialog fixture is the captured file (sha256 pinned)" \
+  || bad "devch: the real dialog fixture changed" "$(shasum -a 256 "$REAL_DIALOG" 2>&1)"
+real_class="$(python3 -I - "$HELPER" "$REAL_DIALOG" <<'PY'
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("dismiss_devch", sys.argv[1])
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("dismiss_devch", loader))
+loader.exec_module(mod)
+print(mod.classify(open(sys.argv[2], encoding="utf-8").read()))
+PY
+)"
+[[ "$real_class" == "('dialog', '')" ]] \
+  && ok "devch: classify reads the real captured dialog, exactly as captured, as the dialog" \
+  || bad "devch: classify on the real captured dialog" "$real_class"
+hreset; cp "$REAL_DIALOG" "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+hrun
+[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 1" ]] \
+  && ok "devch: the real captured dialog gets one key, the digit 1, and nothing else" \
+  || bad "devch: the real captured dialog gets one key" "rc=$hrc keys=$(cat "$fake/keys" 2>/dev/null) out=$hout"
+# the hint is matched exactly: the same screen with the hint in another case is not the dialog
+hreset; sed 's/^  enter to confirm/  Enter to confirm/' "$REAL_DIALOG" > "$fake/before"
+[[ "$(grep -c '^  Enter to confirm' "$fake/before")" == 1 ]] || bad "devch: hint variant fixture was not built"
+hrun 1
+[[ "$hrc" == 1 && "$(nkeys)" == 0 ]] \
+  && ok "devch: a hint that is not the captured one is not the dialog, so no key" \
+  || bad "devch: an inexact hint line" "rc=$hrc keys=$(nkeys) out=$hout"
+
 # already at the composer: no key
 hreset; composer_screen | under_banner > "$fake/before"; : > "$fake/composer_now"
 hrun
