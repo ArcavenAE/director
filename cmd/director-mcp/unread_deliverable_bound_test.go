@@ -67,7 +67,7 @@ func TestUnreadJudgesOverBoundOnTheDeliverableCount(t *testing.T) {
 	defer cancel()
 	url := startScratchServer(t)
 	_, js := provision(t, ctx, url)
-	names := []string{"foreign", "over", "stale", "noage"}
+	names := []string{"foreign", "over", "stale", "noage", "deadzero"}
 	seats := map[string]*Bus{}
 	for _, n := range names {
 		seats[n] = liveSeat(t, ctx, url, Sender{AgentID: n, Workspace: "w", Team: "t"})
@@ -83,6 +83,8 @@ func TestUnreadJudgesOverBoundOnTheDeliverableCount(t *testing.T) {
 	set("over", map[string]any{"ts": fresh, "unread_raw": 1, "unread_deliverable_local": 1, "oldest_pending_s": 700})
 	set("stale", map[string]any{"ts": old, "unread_raw": 1, "unread_deliverable_local": 1, "oldest_pending_s": 700})
 	set("noage", map[string]any{"ts": fresh, "unread_raw": 1, "unread_deliverable_local": 1, "oldest_pending_s": nil})
+	// the shim died after writing a 0; mail for the seat arrived since
+	set("deadzero", map[string]any{"ts": old, "unread_raw": 1, "unread_deliverable_local": 0, "oldest_pending_s": 0})
 
 	r := mustRead(t, ctx, js, later)
 	applyBound(&r, pendingAgeBound)
@@ -117,6 +119,18 @@ func TestUnreadJudgesOverBoundOnTheDeliverableCount(t *testing.T) {
 			t.Errorf("age_state = %v, want stale", d["age_state"])
 		}
 	})
+	t.Run("a stale row's deliverable count of 0 is not trusted", func(t *testing.T) {
+		d := durableJSON(t, r, seats["deadzero"].instance)
+		if d["age_state"] != "stale" {
+			t.Errorf("age_state = %v, want stale (not raw-oldest: the 0 is from a row that stopped being written)", d["age_state"])
+		}
+		if v, set := d["foreign_backlog"]; set {
+			t.Errorf("foreign_backlog = %v on a stale row, want it absent: the count is not trusted", v)
+		}
+		if d["over_bound"] == true {
+			t.Errorf("a stale row read as over_bound: %v", d)
+		}
+	})
 	t.Run("a row with no usable age reads age-unreadable, never 0", func(t *testing.T) {
 		d := durableJSON(t, r, seats["noage"].instance)
 		if d["over_bound"] == true {
@@ -142,6 +156,7 @@ func TestSelfReportedSeatsAreJudgedOnTheDeliverableCountAndAFreshAge(t *testing.
 	putHubPresence(t, ctx, adminURL, "other", "s-foreign", "i2", map[string]any{"unread_raw": 6, "unread_deliverable_global": 0, "oldest_pending_s": 900})
 	putHubPresence(t, ctx, adminURL, "other", "s-stale", "i3", map[string]any{"ts": old, "unread_deliverable_global": 1, "oldest_pending_s": 900})
 	putHubPresence(t, ctx, adminURL, "other", "s-noage", "i4", map[string]any{"unread_deliverable_global": 1})
+	putHubPresence(t, ctx, adminURL, "other", "s-deadzero", "i5", map[string]any{"ts": old, "unread_raw": 6, "unread_deliverable_global": 0, "oldest_pending_s": 0})
 
 	reports, err := readUnreadGlobal(ctx, dialLeaf(t, leafURL), "global", time.Now())
 	if err != nil {
@@ -173,6 +188,15 @@ func TestSelfReportedSeatsAreJudgedOnTheDeliverableCountAndAFreshAge(t *testing.
 		}
 		if s["age_state"] != "stale" {
 			t.Errorf("age_state = %v, want stale", s["age_state"])
+		}
+	})
+	t.Run("a stale row's deliverable count of 0 is not trusted", func(t *testing.T) {
+		s := by["s-deadzero"]
+		if s["age_state"] != "stale" {
+			t.Errorf("age_state = %v, want stale", s["age_state"])
+		}
+		if v, set := s["foreign_backlog"]; set {
+			t.Errorf("foreign_backlog = %v on a stale row, want it absent", v)
 		}
 	})
 	t.Run("a row with no usable age reads age-unreadable, never 0", func(t *testing.T) {
