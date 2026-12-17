@@ -18,12 +18,22 @@ package main
 // to delivery for that reason.
 //
 // A name that matches no row at all is not a doubt about who it is for: nobody on
-// the roster is known to be the one. Such a line (an off-roster seat, a descriptive
-// line, a "<role>@<cluster>" no seat holds) goes to the supervisor of record only, a seat whose role is "supervisor"; every other seat
+// the roster is known to be the one. Such a line (a descriptive line, a
+// "<role>@<cluster>" no seat holds) goes to the supervisor of record only, a seat whose role is "supervisor"; every other seat
 // drops it, unless it names this seat or a predecessor of this seat (director#707).
 // A "<role>@<cluster>" name resolves to the live seats that hold the role on that
 // cluster, and a seat answers to its own role at its own cluster, the alias the cast
 // record gives it.
+// The exception is a name that is a seat id (it ends in a generation, with or without a
+// replica index, "ops-supervisor-g9-0" or "ops-supervisor-g9") with no row: a seat that was replaced, whose
+// successor has not announced itself. That mail goes to the successor (the same id
+// with another generation and the same replica index; a name with a bare generation
+// matches any replica of its base), whenever it starts. No other seat keeps it,
+// supervisors included. A seat that drops it, and finds no live reader for the name,
+// sends a notice to global://director naming the message id, the FOR line and the
+// sender, never the body (offRosterNotice), and keeps the mail when the notice cannot
+// be sent. Two live
+// candidates both keep it, since a duplicate is recoverable and a wrong drop is not.
 // A <team>-<role> name whose team no row has, while a live seat holds the role, is a
 // seat moved to another team and stays a doubt (director ruling 01M8ZQ12S5).
 // A name that only a stale row answers to stays a doubt and delivers: that seat may be
@@ -32,9 +42,9 @@ package main
 // Where the names end. The FOR text is read as a comma-separated list, split on
 // commas before any word splitting. The first element is always names, so
 // "FOR a b" reads two names, as it always has. A later element made only of
-// names and the joiners "and", "or" and "only" is names, and an element that is
+// names and the joiners "and", "or", "only" and a lone "/" is names, and an element that is
 // exactly one token is a name, so a mistyped seat-shaped name still reaches the
-// roster and delivers. The first later element that holds more than one name
+// roster (and delivers, unless it ends in a generation, which drops with a notice). The first later element that holds more than one name
 // between joiners ("on repo#1 at abc1234") is prose, and it ends the list along
 // with everything after it. Prose therefore never spoils a line that names
 // seats first, and it never turns into a name that could drop mail. The cut
@@ -48,6 +58,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"regexp"
@@ -55,6 +67,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -76,6 +89,10 @@ var (
 	// so a successor (g2-1 for g1-1) matches and a parallel replica (g1-1 for
 	// g1-0) does not.
 	forGenOnly = regexp.MustCompile(`-g[0-9]+(-[0-9]+)$`)
+	// forGenAny is forGenOnly with the replica index optional: a seat id may end in
+	// a bare generation ("ops-supervisor-g78"). Its key is the id without the
+	// generation and with the replica index when there is one.
+	forGenAny = regexp.MustCompile(`-g[0-9]+(-[0-9]+)?$`)
 )
 
 // forFilter holds this seat's identity and the roster read. roster is a seam;
@@ -163,7 +180,7 @@ func forTokens(text string) []string {
 
 // forList reads the FOR text as a comma-separated list and returns its names
 // and the prose that ended the list. The first element is always names. A later
-// element is names when, with the joiners "and", "or" and "only" removed, each
+// element is names when, with the joiners "and", "or", "only" and a lone "/" removed, each
 // run of words between joiners is one token; otherwise it is prose, and it ends
 // the list along with everything after it. A lone ticket id (forTicket, "I-578"
 // in any case) after a comma ("FOR a-supervisor, I-578:") is prose too, so it is
@@ -182,7 +199,7 @@ func forList(text string) (names, prose []string) {
 			if f == "" {
 				continue
 			}
-			if f == "and" || f == "or" || f == "only" {
+			if f == "and" || f == "or" || f == "only" || f == "/" {
 				run = 0
 				continue
 			}
@@ -283,13 +300,39 @@ func (f *forFilter) namesSelf(name, cluster string) bool {
 }
 
 // ownLineage reports whether a name is this seat's own id or a predecessor's: the
-// same id with another generation and the same replica index. Mail for a seat that
-// has shifted reaches its successor even when the old row is gone.
+// same id with another generation and, when both name one, the same replica index
+// (a bare generation names any replica of its base). A seat that stands in for a
+// team also owns the seat ids of that team's seats in its own role, at any replica. Mail for a seat
+// that has shifted reaches its successor even when the old row is gone.
 func (f *forFilter) ownLineage(name string) bool {
-	if !forGenOnly.MatchString(name) || !forGenOnly.MatchString(f.agentID) {
+	nb, ni, ok1 := forGenSplit(name)
+	sb, si, ok2 := forGenSplit(f.agentID)
+	if !ok1 || !ok2 {
 		return false
 	}
-	return forGenOnly.ReplaceAllString(name, "$1") == forGenOnly.ReplaceAllString(f.agentID, "$1")
+	// A stand-in seat answers for the team it stands in for, in its own role: the
+	// base "<stood-in team>-<role>" is its to read (standsin.go).
+	if nb != sb {
+		// The stood-in team's seat ids in this seat's own role are this seat's to read at
+		// any replica index: the live-row rule has no replica condition either.
+		return f.standsIn != "" && f.role != "" && nb == f.standsIn+"-"+f.role
+	}
+	// A name with no replica index (a bare generation) names the seat of that base
+	// at any replica; two replica indexes must agree.
+	return ni == "" || si == "" || ni == si
+}
+
+// forGenSplit separates a seat id into its base (the id without the generation
+// and replica suffix) and its replica index ("-0", or "" for a bare generation).
+func forGenSplit(id string) (base, idx string, ok bool) {
+	m := forGenAny.FindStringSubmatchIndex(id)
+	if m == nil {
+		return "", "", false
+	}
+	if m[2] >= 0 {
+		idx = id[m[2]:m[3]]
+	}
+	return id[:m[0]], idx, true
 }
 
 // otherSeat reports whether a token resolves, through fresh presence rows on
@@ -459,9 +502,16 @@ func (f *forFilter) decide(ctx context.Context, e *Envelope) (drop bool, text st
 // decideWith is decide over a roster read the caller supplies, so a caller that
 // decides many messages at once can read the roster once for all of them.
 func (f *forFilter) decideWith(ctx context.Context, e *Envelope, roster func(context.Context) ([]map[string]any, error)) (drop bool, text string, doubt bool) {
+	drop, text, doubt, _ = f.decideOff(ctx, e, roster)
+	return drop, text, doubt
+}
+
+// decideOff is decideWith with a fourth answer: off is true when the message drops
+// because it names a seat id that has no roster row, the case that sends a notice.
+func (f *forFilter) decideOff(ctx context.Context, e *Envelope, roster func(context.Context) ([]map[string]any, error)) (drop bool, text string, doubt, off bool) {
 	texts := forTexts(e.Content.Data)
 	if len(texts) == 0 {
-		return false, "", false
+		return false, "", false, false
 	}
 	var toks, prose []string
 	for _, tx := range texts {
@@ -471,25 +521,25 @@ func (f *forFilter) decideWith(ctx context.Context, e *Envelope, roster func(con
 	}
 	text = strings.Join(texts, ", ")
 	if len(toks) == 0 {
-		return false, "", false
+		return false, "", false, false
 	}
 	for _, t := range toks {
 		if !forSeat.MatchString(t) && !forRole.MatchString(t) {
-			return false, "", false // ambiguous: one bad token spoils the line
+			return false, "", false, false // ambiguous: one bad token spoils the line
 		}
 	}
 	for _, t := range toks {
 		name, cluster := forSplit(t)
 		if f.namesSelf(name, cluster) {
-			return false, "", false
+			return false, "", false, false
 		}
 	}
 	if f.forProseNamesSelf(prose) {
-		return false, "", false // this seat is named in the prose: deliver
+		return false, "", false, false // this seat is named in the prose: deliver
 	}
 	rows, err := roster(ctx)
 	if err != nil {
-		return false, "", true
+		return false, "", true, false
 	}
 	f.first.Do(func() {
 		note := f.note
@@ -498,12 +548,13 @@ func (f *forFilter) decideWith(ctx context.Context, e *Envelope, roster func(con
 		}
 		note("director-mcp: for-filter first decision read %d roster rows (roster rows are the global presence rows)", len(rows))
 	})
-	unresolved, roleDoubt := false, false
+	unresolved, roleDoubt, offRosterSeat := false, false, false
+	var offNames []string // the seat ids on the line that no row answers to
 	for _, t := range toks {
 		name, cluster := forSplit(t)
 		switch f.seatClass(name, cluster, rows) {
 		case seatSelf:
-			return false, "", false
+			return false, "", false, false
 		case seatUnknown:
 			if cluster == "" && holdsRole(name, rows) {
 				// A bare word that is also a role is a doubt only while every other
@@ -512,13 +563,29 @@ func (f *forFilter) decideWith(ctx context.Context, e *Envelope, roster func(con
 				roleDoubt = true
 				continue
 			}
-			return false, "", true
+			return false, "", true, false
 		case seatNone:
 			if f.ownLineage(name) {
-				return false, "", false // a predecessor of this seat whose row is gone: its successor reads the mail
+				return false, "", false, false // a predecessor of this seat whose row is gone: its successor reads the mail
 			}
 			unresolved = true
+			if forGenAny.MatchString(name) {
+				offRosterSeat = true
+				offNames = append(offNames, name)
+			}
 		}
+	}
+	if unresolved && offRosterSeat {
+		// A name that is a seat id (a generation, with or without a replica index) with no
+		// row: a seat that was replaced and whose successor is not on the roster
+		// yet. Its successor, matched above by ownLineage, keeps the mail, and no
+		// other seat does, supervisors included: the supervisor of record is the
+		// reader of a line nobody can place, not of a line that names a seat. The
+		// caller (dropForeign) sends the director a notice on this answer before it
+		// acks, and keeps the mail when the notice cannot be sent. The notice is for
+		// mail with no live reader: when a fresh row answers to the name by the
+		// lineage rule, that seat's own filter delivers it, and no notice goes.
+		return true, text, false, !f.liveLineageReader(offNames, rows)
 	}
 	if unresolved {
 		// No live seat answers to at least one name on the line, so nobody on the
@@ -527,12 +594,39 @@ func (f *forFilter) decideWith(ctx context.Context, e *Envelope, roster func(con
 		// (director#707). It is still a doubt for the supervisor, as before: a later
 		// roster read may place the name.
 		if f.role == supervisorOfRecordRole {
-			return false, "", true
+			return false, "", true, false
 		}
 	} else if roleDoubt {
-		return false, "", true
+		return false, "", true, false
 	}
-	return true, text, false
+	return true, text, false, false
+}
+
+// liveLineageReader reports whether every one of the names has a reader that is
+// alive: a fresh presence row whose seat would keep the mail by the lineage rule (the
+// same base, the same replica index when both name one). That seat's own filter
+// delivers the message, so no notice is needed for it. A stale row does not count, nor
+// a row of a seat the filter would drop the message for; one name with no live reader
+// is enough for the notice.
+func (f *forFilter) liveLineageReader(names []string, rows []map[string]any) bool {
+	for _, n := range names {
+		live := false
+		for _, r := range rows {
+			agent, _ := r["agent_id"].(string)
+			role, _ := r["role"].(string)
+			if agent == "" || !f.fresh(r) {
+				continue
+			}
+			if (&forFilter{agentID: agent, role: role}).ownLineage(n) {
+				live = true
+				break
+			}
+		}
+		if !live {
+			return false
+		}
+	}
+	return true
 }
 
 // holdsRole reports whether any row has this role.
@@ -615,9 +709,21 @@ func rosterOnce(read func(context.Context) ([]map[string]any, error)) func(conte
 // reports true, so a message proven foreign is never delivered; the broker
 // redelivers it and it is dropped again.
 func (g *globalTier) dropForeign(ctx context.Context, m jetstream.Msg, e *Envelope, seq uint64) bool {
-	drop, text := g.foreign(ctx, e)
+	if g.forFilter == nil {
+		return false
+	}
+	drop, text, _, off := g.forFilter.decideOff(ctx, e, g.forFilter.roster)
 	if !drop {
 		return false
+	}
+	if off {
+		// Mail that names a seat id no roster row answers to may reach no one, so
+		// the director is told once before this seat lets go of it. A notice that
+		// cannot be sent leaves the mail with this seat, as every doubt does.
+		if err := g.noticeOnce(ctx, e, text, noticeDrainBudget); err != nil {
+			g.forFilter.logf("director-mcp: global %s FOR %s kept: the off-roster notice to the director was not sent: %v", e.MessageID, text, err)
+			return false
+		}
 	}
 	if err := m.DoubleAck(ctx); err != nil {
 		g.forFilter.logf("director-mcp: global ack %s FOR %s not confirmed: %v", e.MessageID, text, err)
@@ -653,4 +759,116 @@ func (b *Bus) forFilterSummary() map[string]any {
 		dropped = g.forDrops.Load()
 	}
 	return map[string]any{"state": state, "dropped": dropped}
+}
+
+// offRosterNoticeID is the notice's message id for one original message. It is the
+// same on every seat, so the hub's duplicate check on the director's stream keeps
+// one notice when several supervisors drop the same message.
+func offRosterNoticeID(id string) string { return "for-filter-offroster-" + id }
+
+// offRosterNotice is the notice for a message dropped because its FOR line names a
+// seat id with no roster row: the message id, the FOR line and the sender, never the
+// body. Every field is a function of the original message, so each seat that drops
+// it builds the same bytes (the director's handled ledger, where it runs, then reads
+// a repeat as a redelivery and not as a reuse of the id).
+func offRosterNotice(e *Envelope, forText string) *Envelope {
+	if r := []rune(forText); len(r) > 200 {
+		forText = string(r[:200]) // by runes, so a multi-byte character is never cut
+	}
+	n := &Envelope{
+		SchemaVersion: 1,
+		MessageID:     offRosterNoticeID(e.MessageID),
+		Sender:        Sender{AgentID: "for-filter"},
+		Recipient:     Recipient{Address: "global://" + roleDirector},
+		Performative:  "INFORM",
+		Content: Content{Type: "text", Data: fmt.Sprintf(
+			"FOR-filter notice: message %s from %s (workspace %s) opens with the FOR line %q, which names a seat id with no roster row. Supervisors drop it unless they are that seat's successor; it is possible that no seat has read it.",
+			e.MessageID, e.Sender.AgentID, e.Sender.Workspace, forText)},
+		SentAt: e.SentAt,
+	}
+	return n
+}
+
+// noticeOffRoster publishes the notice to the director's stream. It does not check
+// that a director is live: the stream holds the notice until one reads it.
+func (g *globalTier) noticeOffRoster(ctx context.Context, e *Envelope, forText string, budget time.Duration) error {
+	n := offRosterNotice(e, forText)
+	body, err := json.Marshal(n)
+	if err != nil {
+		return err
+	}
+	msg := &nats.Msg{Subject: globalSubject("", roleDirector), Data: body, Header: nats.Header{}}
+	msg.Header.Set(jetstream.MsgIDHeader, n.MessageID)
+	pctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	_, err = g.js.PublishMsg(pctx, msg)
+	return err
+}
+
+// noticeMemo holds the message ids a shim has sent a notice for, bounded: when it is
+// full the oldest id goes. A forgotten id costs one more notice with the same id and
+// bytes, so the bound only trades memory for a possible repeat.
+type noticeMemo struct {
+	mu    sync.Mutex
+	seen  map[string]struct{}
+	order []string
+	max   int // zero means noticeMemoMax
+}
+
+const noticeMemoMax = 4096
+
+func (m *noticeMemo) has(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.seen[id]
+	return ok
+}
+
+func (m *noticeMemo) add(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.seen == nil {
+		m.seen = map[string]struct{}{}
+	}
+	if _, ok := m.seen[id]; ok {
+		return
+	}
+	limit := m.max
+	if limit <= 0 {
+		limit = noticeMemoMax
+	}
+	for len(m.order) >= limit {
+		delete(m.seen, m.order[0])
+		m.order = m.order[1:]
+	}
+	m.seen[id] = struct{}{}
+	m.order = append(m.order, id)
+}
+
+// Publish budgets for the notice. The cue's poll reads under streamReadTimeout
+// (500 ms) and skips a tick after two long polls, so a notice sent from it gets a
+// short budget and the message counts as waiting when it is not met; the drain, which
+// can afford more, gets two seconds.
+const (
+	noticeCueBudget   = 150 * time.Millisecond
+	noticeDrainBudget = 2 * time.Second
+)
+
+// noticeOnce sends the notice for a message unless this shim has already sent it.
+// The cue pass sends it as well as the drop, so the director hears of off-roster
+// mail even when every supervisor's cue reads zero and nobody drains. The cue polls
+// again and again over the same waiting message, and the hub's duplicate check
+// covers only its window, so the shim keeps the ids it has sent (bounded, see
+// noticeMemo). A restart loses them and sends one more notice with the same id and
+// bytes, and so does every other shim that drops the same message.
+func (g *globalTier) noticeOnce(ctx context.Context, e *Envelope, forText string, budget time.Duration) error {
+	if g.noticed.has(e.MessageID) {
+		return nil
+	}
+	if err := g.noticeOffRoster(ctx, e, forText, budget); err != nil {
+		return err
+	}
+	g.noticeSent.Add(1)
+	g.noticed.add(e.MessageID)
+	return nil
 }

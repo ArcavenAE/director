@@ -471,6 +471,10 @@ type globalTier struct {
 	// forFilter drops mail whose FOR line names a seat other than this one; nil when
 	// DIRECTOR_FOR_FILTER is not 1 (forfilter.go).
 	forFilter *forFilter
+	// noticed holds the ids of the messages whose off-roster notice this shim has
+	// sent (forfilter.go noticeOnce); noticeSent counts the notices it published.
+	noticed    noticeMemo
+	noticeSent atomic.Int64
 
 	// cueDrop is the cue count's last peek for a durable position
 	// (cue_filter.go).
