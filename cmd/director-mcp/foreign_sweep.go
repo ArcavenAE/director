@@ -30,6 +30,11 @@ import (
 // arrives between the peek and the pull and is not dropped is Nak'd at once
 // and left for the seat, and so is one whose notice could not be sent.
 
+// foreignSweepSlack is how many messages past the peek's count the pull asks for,
+// so mail that arrived after the peek is met and decided by dropForeign (acked if
+// proven foreign, Nak'd if not) and not left unseen behind the peeked set.
+const foreignSweepSlack = 16
+
 // foreignSweepAfterPeek is a test seam: it runs between the sweep's peek and its
 // pull, where mail can arrive that the peek did not see.
 var foreignSweepAfterPeek func()
@@ -74,7 +79,7 @@ func (g *globalTier) sweepForeign(ctx context.Context) (int, error) {
 		foreignSweepAfterPeek()
 	}
 	before := g.forDrops.Load()
-	batch, err := g.cons().FetchNoWait(len(items))
+	batch, err := g.cons().FetchNoWait(len(items) + foreignSweepSlack)
 	if err != nil {
 		return 0, err
 	}
