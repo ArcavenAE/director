@@ -1010,12 +1010,12 @@ fi
 DL_EXTRA=$((4 * (scale - 1))); AFTER_EXTRA=$((2 * (scale - 1))); MARGIN_EXTRA=$((8 * (scale - 1)))
 if (( devch_too_slow == 0 )); then
 
-# the exact dialog: one key, the digit 1, never Enter, then the composer is confirmed
+# the exact dialog: one key, Enter (director measured on 2026-12-17 that a typed 1 leaves this dialog unchanged and Enter passes it), then the composer is confirmed
 hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
 hrun
-[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 1" ]] \
-  && ok "devch: the exact dialog gets one key, the digit 1, and nothing else" \
-  || bad "devch: the exact dialog gets one key, the digit 1" "rc=$hrc keys=$(cat "$fake/keys" 2>/dev/null) out=$hout"
+[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 Enter" ]] \
+  && ok "devch: the exact dialog gets one key, Enter, and nothing else" \
+  || bad "devch: the exact dialog gets one key, Enter" "rc=$hrc keys=$(cat "$fake/keys" 2>/dev/null) out=$hout"
 [[ "$hout" == *"devch: dismissed, composer reached"* ]] \
   && ok "devch: success is reported only once the dialog is gone and the composer is reached" \
   || bad "devch: success line" "$hout"
@@ -1043,8 +1043,8 @@ PY
   || bad "devch: classify on the real captured dialog" "$real_class"
 hreset; cp "$REAL_DIALOG" "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
 hrun
-[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 1" ]] \
-  && ok "devch: the real captured dialog gets one key, the digit 1, and nothing else" \
+[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 Enter" ]] \
+  && ok "devch: the real captured dialog gets one key, Enter, and nothing else" \
   || bad "devch: the real captured dialog gets one key" "rc=$hrc keys=$(cat "$fake/keys" 2>/dev/null) out=$hout"
 # The hint line is matched whole, in the two forms claude has drawn: the captured lower case, and the
 # capitalised form of claude 2.1.310 (marvel's sample). Anything else after option 2 is a mismatch that
@@ -1053,7 +1053,7 @@ hreset; sed 's/^  enter to confirm · esc to cancel/  Enter to confirm · Esc to
 [[ "$(grep -c '^  Enter to confirm · Esc to cancel' "$fake/before")" == 1 ]] || bad "devch: capitalised hint fixture was not built"
 composer_screen > "$fake/after"; : > "$fake/composer_after"
 hrun
-[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 1" ]] \
+[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 Enter" ]] \
   && ok "devch: the capitalised hint line of claude 2.1.310 is the dialog too, and gets one key" \
   || bad "devch: the capitalised hint line" "rc=$hrc keys=$(nkeys) out=$hout"
 hreset; sed 's/^  enter to confirm · esc to cancel/  Enter to confirm · esc to cancel/' "$REAL_DIALOG" > "$fake/before"
@@ -1066,6 +1066,23 @@ hrun 1
 [[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"dialog text did not match"*"Press y to approve everything"* ]] \
   && ok "devch: an unknown line after option 2 is a mismatch that names it, with no key (exit 2)" \
   || bad "devch: an unknown line after option 2" "rc=$hrc keys=$(nkeys) out=$hout"
+# Enter confirms whatever is highlighted, so it is sent only when option 1 carries the cursor and option 2 does
+# not (director#858 round 4: director measured on 2026-12-17 that Enter passes the dialog and a typed 1 does not).
+cursor_variant() { # one argument: option2 | none | both
+  case "$1" in
+    option2) sed -e 's/^  ❯ 1\./    1./' -e 's/^    2\. Exit/  ❯ 2. Exit/' "$REAL_DIALOG";;
+    none)    sed -e 's/^  ❯ 1\./    1./' "$REAL_DIALOG";;
+    both)    sed -e 's/^    2\. Exit/  ❯ 2. Exit/' "$REAL_DIALOG";;
+  esac
+}
+for variant in option2 none both; do
+  hreset; cursor_variant "$variant" > "$fake/before"
+  [[ "$(diff <(cursor_variant "$variant") "$REAL_DIALOG" | wc -l | tr -d ' ')" != 0 ]] || bad "devch: cursor $variant fixture was not built"
+  hrun 1
+  [[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"dialog text did not match"* ]] \
+    && ok "devch: a dialog whose cursor is on $variant gets no key (exit 2)" \
+    || bad "devch: cursor on $variant" "rc=$hrc keys=$(nkeys) out=$hout"
+done
 # director#858 round 4, S2: the explanation is compared as text, so a pane of another width, which wraps
 # it at other points, is still the dialog; a subset of its lines is not
 rewrapped_dialog() { python3 -I -c 'import sys,textwrap
@@ -1078,7 +1095,7 @@ subset_dialog() { awk '/^  --dangerously/||/^  only\. Do not/||/^  Please use/{n
 hreset; rewrapped_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
 [[ "$(grep -c '^  internet\.' "$fake/before")" == 0 && "$(grep -c 'local channel' "$fake/before")" == 1 ]] || bad "devch: rewrapped fixture was not built"
 hrun
-[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 1" ]] \
+[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 Enter" ]] \
   && ok "devch: the dialog wrapped at another width is still the dialog and gets one key" \
   || bad "devch: the dialog wrapped at another width" "rc=$hrc keys=$(nkeys) out=$hout"
 # director#858 round 4, codex S1: the explanation must be all of it, in order. A line dropped, two lines
@@ -1189,6 +1206,39 @@ if [[ -n "$m10" ]]; then
     && ok "control: a helper that calls an unknown line after option 2 'other' waits to the deadline and exits 1, not 2" \
     || bad "control: unknown tail as other" "rc=$hrc keys=$(nkeys) out=$hout"
 else bad "control: tail-other mutant could not be built"; fi
+# Enter: a helper that sends the digit 1, as before the measurement, sends the wrong key on the real dialog
+m12="$(mutant digitkey 'PRESS_KEY = "Enter"' 'PRESS_KEY = "1"')" || m12=""
+if [[ -n "$m12" ]]; then
+  hreset; cp "$REAL_DIALOG" "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m12"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+  [[ "$hrc" == 0 && "$(cat "$fake/keys")" == "send-keys -t %7 1" ]] \
+    && ok "control: a helper that sends the digit 1 sends 1 and not Enter on the real dialog" \
+    || bad "control: digit key mutant" "rc=$hrc keys=$(cat "$fake/keys" 2>/dev/null) out=$hout"
+else bad "control: digit-key mutant could not be built"; fi
+# a helper that does not check option 2 for a cursor sends Enter with the cursor on Exit
+m13="$(mutant nocursor2 'if lines[at["option2"]].strip()[:1] in CURSOR_MARKS:' 'if False:')" || m13=""
+if [[ -n "$m13" ]]; then
+  for variant in option2 both; do
+    hreset; cursor_variant "$variant" > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+    HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m13"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+    if [[ "$variant" == option2 ]]; then
+      [[ "$hrc" == 2 && "$(nkeys)" == 0 ]] && ok "control: a helper with no option 2 cursor check still refuses the cursor on option 2 (option 1 is not highlighted)" || bad "control: no option 2 check, cursor on option 2" "rc=$hrc keys=$(nkeys) out=$hout"
+    else
+      [[ "$hrc" == 0 && "$(nkeys)" == 1 ]] && ok "control: a helper that does not check option 2 for a cursor presses Enter with the cursor on both options" || bad "control: no option 2 check, both cursors" "rc=$hrc keys=$(nkeys) out=$hout"
+    fi
+  done
+else bad "control: no-option-2-cursor mutant could not be built"; fi
+# a helper that does not check option 1 for a cursor sends Enter with no cursor or with the cursor on Exit
+m14="$(mutant nocursor1 'if lines[at["option1"]].strip()[:1] not in CURSOR_MARKS:' 'if False:')" || m14=""
+if [[ -n "$m14" ]]; then
+  for variant in none option2; do
+    hreset; cursor_variant "$variant" > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+    HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m14"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+    [[ "$hrc" == 0 && "$(nkeys)" == 1 ]] \
+      && ok "control: a helper that does not check option 1 for a cursor presses Enter with the cursor $variant" \
+      || bad "control: no option 1 check, cursor $variant" "rc=$hrc keys=$(nkeys) out=$hout"
+  done
+else bad "control: no-option-1-cursor mutant could not be built"; fi
 # S2: a per-line check of the explanation breaks on another width and lets a subset through
 m11="$(mutant perline 'if block != EXPLAIN_TEXT:' 'if any(ln not in EXPLAIN for ln in (norm(lines[k]) for k in range(titles[0] + 1, at["channels"]) if lines[k].strip())):')" || m11=""
 if [[ -n "$m11" ]]; then
@@ -1605,7 +1655,7 @@ devch_cast() { # extra KEY=VALUE pairs; role builder; DEVCH_SCREEN=trust puts th
 }
 if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0"; then
   for _ in $(seq 1 $((50 + 10 * MARGIN_EXTRA))); do [[ -f "$fake/pressed" ]] && break; sleep 0.1; done
-  [[ "$(cat "$fake/keys" 2>/dev/null)" == "send-keys -t %7 1" ]] \
+  [[ "$(cat "$fake/keys" 2>/dev/null)" == "send-keys -t %7 Enter" ]] \
     && ok "devch: a cue seat in a pane arms the helper and one key reaches the pane" \
     || bad "devch: armed through the launcher" "keys=$(cat "$fake/keys" 2>/dev/null) calls=$(cat "$fake/calls" 2>/dev/null)"
   grep -q "channel cue ON (DIRECTOR_CUE=1), devch helper armed" "$root/out/stderr" \
@@ -1662,7 +1712,7 @@ ln -sfn "$inst/lib/cast-launch.sh" "$inst/bin/cast-launch"
 LAUNCH_SAVED="$LAUNCH"; LAUNCH="$inst/bin/cast-launch"
 if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0"; then
   for _ in $(seq 1 $((50 + 10 * MARGIN_EXTRA))); do [[ -f "$fake/pressed" ]] && break; sleep 0.1; done
-  [[ "$(cat "$fake/keys" 2>/dev/null)" == "send-keys -t %7 1" ]] \
+  [[ "$(cat "$fake/keys" 2>/dev/null)" == "send-keys -t %7 Enter" ]] \
     && ok "devch: a launcher installed as a symlink finds the helper beside the real file" \
     || bad "devch: symlinked launcher" "keys=$(cat "$fake/keys" 2>/dev/null) err=$(cat "$root/out/stderr")"
 else
@@ -1689,16 +1739,16 @@ for v in unset 0; do
     || bad "devch: non-cue seat, cue $v" "calls=$(cat "$fake/calls" 2>/dev/null) err=$(cat "$root/out/stderr")"
 done
 
-# the source rules: the launcher names no keystroke tool; the helper sends one key, never Enter
+# the source rules: the launcher names no keystroke tool; the helper sends the one key Enter, never a digit or another key name
 if grep -n -E 'send-keys|expect |xdotool|osascript|yes \|' "$LAUNCH" >/dev/null; then
   bad "devch: the launcher source names a keystroke tool"
 else
   ok "devch: the launcher source names no keystroke tool"
 fi
-if grep -n -E '"(Enter|C-m|C-j|KPEnter)"|send-keys.*(Enter|C-m)' "$HELPER" >/dev/null; then
-  bad "devch: the helper names Enter"
+if grep -n -E '^PRESS_KEY = "Enter"$' "$HELPER" >/dev/null && ! grep -n -E '"(C-m|C-j|KPEnter|1)"' "$HELPER" >/dev/null; then
+  ok "devch: the helper's one key is Enter, and it names no other key"
 else
-  ok "devch: the helper never names Enter, C-m or KPEnter"
+  bad "devch: the helper's one key is not Enter, or it names another key"
 fi
 fi # devch_too_slow == 0
 if [[ "${VERIFY_ONLY:-}" == devch ]]; then
