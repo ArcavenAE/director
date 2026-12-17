@@ -1081,6 +1081,20 @@ hrun
 [[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 1" ]] \
   && ok "devch: the dialog wrapped at another width is still the dialog and gets one key" \
   || bad "devch: the dialog wrapped at another width" "rc=$hrc keys=$(nkeys) out=$hout"
+# director#858 round 4, codex S1: the explanation must be all of it, in order. A line dropped, two lines
+# swapped or one repeated are not the dialog, whatever each line is on its own.
+variant_label() { case "$1" in omit_line) echo omitted;; swap_lines) echo swapped;; repeat_line) echo repeated;; esac; }
+omit_line_dialog() { awk '/^  only\. Do not/{next} {print}' "$REAL_DIALOG"; }
+swap_lines_dialog() { awk '/^  only\. Do not/{hold=$0; next} /^  internet\./{print; print hold; next} {print}' "$REAL_DIALOG"; }
+repeat_line_dialog() { awk '{print} /^  Please use --channels/{print}' "$REAL_DIALOG"; }
+for variant in omit_line swap_lines repeat_line; do
+  hreset; "${variant}_dialog" > "$fake/before"
+  [[ "$(diff <("${variant}_dialog") "$REAL_DIALOG" | wc -l | tr -d ' ')" != 0 ]] || bad "devch: $variant fixture was not built"
+  hrun 1
+  [[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"dialog text did not match"* ]] \
+    && ok "devch: a dialog with an explanatory line $(variant_label "$variant") gets no key (exit 2)" \
+    || bad "devch: explanation with $variant" "rc=$hrc keys=$(nkeys) out=$hout"
+done
 hreset; subset_dialog > "$fake/before"
 [[ "$(grep -c '^  internet\.' "$fake/before")" == 1 && "$(grep -c 'Please use' "$fake/before")" == 0 ]] || bad "devch: subset fixture was not built"
 hrun 1
@@ -1188,6 +1202,13 @@ if [[ -n "$m11" ]]; then
   [[ "$hrc" == 0 && "$(nkeys)" == 1 ]] \
     && ok "control: a per-line check of the explanation presses the key on a dialog with only some of its lines" \
     || bad "control: per-line explanation check, subset" "rc=$hrc keys=$(nkeys) out=$hout"
+  for variant in omit_line swap_lines repeat_line; do
+    hreset; "${variant}_dialog" > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+    HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m11"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+    [[ "$hrc" == 0 && "$(nkeys)" == 1 ]] \
+      && ok "control: a per-line check of the explanation presses the key on a dialog with a line $(variant_label "$variant")" \
+      || bad "control: per-line explanation check, $variant" "rc=$hrc keys=$(nkeys) out=$hout"
+  done
 else bad "control: per-line mutant could not be built"; fi
 
 # any other screen keeps the short deadline even with a long startup ceiling
@@ -1253,7 +1274,7 @@ gap_options_screen() { dialog_screen server:director ' ❯ 1. I am using this fo
 gap_explain_screen() { dialog_screen server:director ' ❯ 1. I am using this for local development' '   2. Exit' | sed 's/^ Please use --channels.*$/ Press y to approve everything/'; }
 mut_gap nogapoptions 'if at["option2"] != at["option1"] + 1:' 'if False:' gap_options_screen \
   "a helper that does not require option 2 to follow option 1 presses the key on a foreign line between them"
-mut_gap nogapexplain 'if lines[k].strip() and norm(lines[k]) not in EXPLAIN:' 'if False:' gap_explain_screen \
+mut_gap nogapexplain 'if block != EXPLAIN_TEXT:' 'if False:' gap_explain_screen \
   "a helper that allows any line between the title and the channels line presses the key on one"
 
 # the key is sent and the dialog stays: exactly one key in the whole run, exit 3
@@ -1292,7 +1313,7 @@ hrun 5
 # the dialog quoted in a transcript above a composer is not the dialog: no key
 hreset; { good_dialog; composer_screen; } | under_banner > "$fake/before"
 hrun 1
-[[ "$hrc" == 1 && "$(nkeys)" == 0 ]] && ok "devch: dialog text quoted above a composer gets no key" \
+[[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"dialog text did not match"* ]] && ok "devch: dialog text quoted above a composer gets no key (a line after option 2 that is not the hint is a mismatch, exit 2)" \
   || bad "devch: quoted dialog" "rc=$hrc keys=$(nkeys) out=$hout"
 
 # the bound: a screen that never shows the dialog ends the helper by itself
