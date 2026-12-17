@@ -15,7 +15,7 @@ import (
 // acks, redelivery and counts do not move, and the leaf class's grants already
 // allow the sequence (cuefilter_peek_grant_test.go).
 //
-// The decision is the filter's own, globalTier.foreign, the one dropForeign
+// The decision is the filter's own, forFilter.decideOff, the one dropForeign
 // acts on, so the cue cannot count a message the filter would deliver as
 // dropped. Every doubt counts the message: a peek that fails, a message that
 // does not decode, a roster read that fails, an ambiguous FOR line, and a peek
@@ -183,18 +183,24 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 // mail that a seat reads (inbox_summary, the class-aware cue) goes through it,
 // so none shows or wakes for mail the next drain drops. With the filter off, or
 // for a message that does not decode, nothing is left out. The decision is
-// g.foreign, the one dropForeign and the cue's count act on.
+// forFilter.decideOff, the one dropForeign and the cue's count act on.
 func (g *globalTier) leaveOutForeign(ctx context.Context, items []summaryItem) ([]summaryItem, int) {
 	if g == nil || g.forFilter == nil {
 		return items, 0
 	}
 	kept := make([]summaryItem, 0, len(items))
+	// One deadline for every notice the list sends. A bus that is slow to acknowledge
+	// a publish costs the list noticeCueBudget once, not once per off-roster message:
+	// when it runs out, the later messages stay in the list (the memo has not seen them
+	// either), which is safe, and the cue's tick keeps its own deadline.
+	nctx, cancel := context.WithTimeout(ctx, noticeCueBudget)
+	defer cancel()
 	for _, it := range items {
 		if it.Env != nil {
 			if drop, text, _, off := g.forFilter.decideOff(ctx, it.Env, g.forFilter.roster); drop {
 				// A list that hides off-roster mail sends the notice too, so no path
 				// that leaves the mail out leaves the director untold.
-				if !off || g.noticeOnce(ctx, it.Env, text, noticeCueBudget) == nil {
+				if !off || g.noticeOnce(nctx, it.Env, text, noticeCueBudget) == nil {
 					continue
 				}
 			}

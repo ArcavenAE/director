@@ -29,9 +29,10 @@ package main
 // successor has not announced itself. That mail goes to the successor (the same id
 // with another generation and the same replica index; a name with a bare generation
 // matches any replica of its base), whenever it starts. No other seat keeps it,
-// supervisors included. A seat that drops it sends a notice to
-// global://director naming the message id, the FOR line and the sender, never the
-// body (offRosterNotice), and keeps the mail when the notice cannot be sent. Two live
+// supervisors included. A seat that drops it, and finds no live reader for the name,
+// sends a notice to global://director naming the message id, the FOR line and the
+// sender, never the body (offRosterNotice), and keeps the mail when the notice cannot
+// be sent. Two live
 // candidates both keep it, since a duplicate is recoverable and a wrong drop is not.
 // A <team>-<role> name whose team no row has, while a live seat holds the role, is a
 // seat moved to another team and stays a doubt (director ruling 01M8ZQ12S5).
@@ -301,7 +302,7 @@ func (f *forFilter) namesSelf(name, cluster string) bool {
 // ownLineage reports whether a name is this seat's own id or a predecessor's: the
 // same id with another generation and, when both name one, the same replica index
 // (a bare generation names any replica of its base). A seat that stands in for a
-// team also owns the seat ids of that team's seats in its own role. Mail for a seat
+// team also owns the seat ids of that team's seats in its own role, at any replica. Mail for a seat
 // that has shifted reaches its successor even when the old row is gone.
 func (f *forFilter) ownLineage(name string) bool {
 	nb, ni, ok1 := forGenSplit(name)
@@ -311,8 +312,10 @@ func (f *forFilter) ownLineage(name string) bool {
 	}
 	// A stand-in seat answers for the team it stands in for, in its own role: the
 	// base "<stood-in team>-<role>" is its to read (standsin.go).
-	if nb != sb && !(f.standsIn != "" && f.role != "" && nb == f.standsIn+"-"+f.role) {
-		return false
+	if nb != sb {
+		// The stood-in team's seat ids in this seat's own role are this seat's to read at
+		// any replica index: the live-row rule has no replica condition either.
+		return f.standsIn != "" && f.role != "" && nb == f.standsIn+"-"+f.role
 	}
 	// A name with no replica index (a bare generation) names the seat of that base
 	// at any replica; two replica indexes must agree.

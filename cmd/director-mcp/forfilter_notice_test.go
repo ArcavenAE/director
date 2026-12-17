@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -315,7 +317,9 @@ func TestForFilterNoticeOnlyForMailWithNoLiveReader(t *testing.T) {
 // off-roster drop must not undo).
 func TestForFilterStandInKeepsAnOffRosterSeatIDOfTheStoodInTeam(t *testing.T) {
 	f := standInFilter("cue", nil)
-	for _, line := range []string{"FOR cue-supervisor-g9-0", "FOR cue-supervisor-g9"} {
+	// Any replica index of the stood-in team's seat id is the stand-in's to read: the
+	// live-row rule has no replica condition, so this rule has none either.
+	for _, line := range []string{"FOR cue-supervisor-g9-0", "FOR cue-supervisor-g9", "FOR cue-supervisor-g9-1", "FOR cue-supervisor-g9-7"} {
 		if forDrop(t, f, line) {
 			t.Errorf("%q was dropped by the stand-in", line)
 		}
@@ -343,36 +347,77 @@ func TestNoticeMemoIsBounded(t *testing.T) {
 	}
 }
 
-// The cue's poll reads under 500 ms. The notice publish takes the budget it is
-// given: with none left it fails at once, and a notice that cannot be sent leaves
-// the message counted as waiting, so the poll is not held.
+// stallJS is a JetStream whose publish never acknowledges: it returns only when its
+// context ends, as a bus that is too slow to answer does.
+type stallJS struct {
+	jetstream.JetStream
+	calls atomic.Int32
+}
+
+func (s *stallJS) PublishMsg(ctx context.Context, _ *nats.Msg, _ ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	if ctx.Err() == nil {
+		s.calls.Add(1) // counts the publishes that had time left and so had to wait
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The cue's poll reads under 500 ms. Its count sends the notice under noticeCueBudget:
+// with a publish that never acknowledges, the count returns inside that budget (well
+// under the 500 ms read context that would cap a longer one) and leaves the message
+// counted as waiting, so the poll is neither held nor loses the cue.
 func TestCueNoticeDoesNotHoldThePoll(t *testing.T) {
 	r := newNoticeRig(t)
 	b := r.supervisor(t, "operator-g3-0")
 	g := b.global
-	e := testEnv("m1", "sender-m1", "REQUEST", "FOR ops-supervisor-g9-0\nx")
-	start := time.Now()
-	if err := g.noticeOffRoster(r.ctx, e, "ops-supervisor-g9-0", time.Nanosecond); err == nil {
-		t.Error("a publish with no budget left succeeded")
-	}
-	if time.Since(start) > 500*time.Millisecond {
-		t.Errorf("the publish took %v with no budget", time.Since(start))
-	}
-	// The director's stream is gone: the cue's count keeps the message, quickly.
-	if err := r.gjs.DeleteStream(r.ctx, globalDirectorStream); err != nil {
-		t.Fatal(err)
-	}
+	stall := &stallJS{JetStream: g.js}
+	g.js = stall
 	pubEnv(t, r.ctx, r.gjs, clusterSubject, "m2", "REQUEST", "FOR ops-supervisor-g9-0\nx")
 	info, err := g.cons().Info(r.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	start = time.Now()
-	if n := leaveOutDropped(r.ctx, tierCounts{global: 1, g: g, ginfo: info}); n != 1 {
+	start := time.Now()
+	n := leaveOutDropped(r.ctx, tierCounts{global: 1, g: g, ginfo: info})
+	took := time.Since(start)
+	if n != 1 {
 		t.Errorf("the cue counts %d, want 1: a notice not sent leaves the message counted", n)
 	}
-	if time.Since(start) > streamReadTimeout+time.Second {
-		t.Errorf("the count took %v", time.Since(start))
+	if stall.calls.Load() != 1 {
+		t.Errorf("%d publishes, want 1", stall.calls.Load())
+	}
+	// noticeCueBudget is 150 ms, the read context 500 ms: a count that took the drain's
+	// budget, or none, would end at the 500 ms context or run long.
+	if took > 400*time.Millisecond {
+		t.Errorf("the count took %v with a stalled publish, want about 150 ms (noticeCueBudget)", took)
+	}
+}
+
+// A list that hides off-roster mail sends its notices under one deadline. On a bus
+// that is slow to acknowledge, thirty off-roster messages cost the list one budget,
+// not thirty, and the messages whose notice was not sent stay in the list.
+func TestListNoticesShareOneDeadlineOnASlowBus(t *testing.T) {
+	r := newNoticeRig(t)
+	b := r.supervisor(t, "operator-g3-0")
+	g := b.global
+	stall := &stallJS{JetStream: g.js}
+	g.js = stall
+	var items []summaryItem
+	for i := 0; i < 30; i++ {
+		e := testEnv(fmt.Sprintf("m%d", i), "sender-m", "REQUEST", "FOR ops-supervisor-g9-0\nx")
+		items = append(items, summaryItem{Tier: "global", Seq: uint64(i + 1), Env: e})
+	}
+	start := time.Now()
+	kept, left := g.leaveOutForeign(r.ctx, items)
+	took := time.Since(start)
+	if len(kept) != 30 || left != 0 {
+		t.Errorf("kept %d, left out %d, want 30 and 0: mail whose notice was not sent stays listed", len(kept), left)
+	}
+	if took > 400*time.Millisecond {
+		t.Errorf("the list took %v for 30 messages, want about one budget (150 ms)", took)
+	}
+	if stall.calls.Load() != 1 {
+		t.Errorf("%d publishes waited, want 1 (the one deadline ends the rest at once)", stall.calls.Load())
 	}
 }
 
