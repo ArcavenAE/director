@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -163,4 +164,24 @@ func TestForeignSweepKeepsTheOffRosterNoticeRule(t *testing.T) {
 			t.Errorf("the seat read %v, want [global:m1]", got)
 		}
 	})
+}
+
+// The heartbeat runs the sweep: an idle seat with only foreign mail waiting
+// ends with it acked, and no test call made the sweep.
+func TestHeartbeatRunsTheForeignSweep(t *testing.T) {
+	r := newNoticeRig(t)
+	b := r.supervisor(t, "operator-g3-0")
+	pubEnv(t, r.ctx, r.gjs, clusterSubject, "m1", "REQUEST", "FOR alpha-supervisor-g1-0\nnot mine")
+	hctx, stop := context.WithCancel(r.ctx)
+	done := make(chan struct{})
+	go func() { b.heartbeat(hctx, 50*time.Millisecond, func(string, ...any) {}); close(done) }()
+	t.Cleanup(func() { stop(); <-done })
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if w, _ := sweepCounts(t, r, b); w == 0 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Errorf("the heartbeat left foreign mail unacked for 10 s")
 }

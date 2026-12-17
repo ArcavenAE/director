@@ -2252,6 +2252,9 @@ func (b *Bus) heartbeat(ctx context.Context, every time.Duration, logf func(stri
 			if b.cueSampling == nil || !b.cueSampling() {
 				b.samplePending(ctx)
 			}
+			// Mail the FOR filter proves foreign is acked here, so an idle seat
+			// that never pulls does not hold it (director#843).
+			b.sweepForeignTick(ctx, logf)
 			view := b.presenceView(ctx)
 			// The bus beat to marvel rides this tick, and only a tick whose
 			// local presence Put succeeded sends it (aae-orc-z63a4).
