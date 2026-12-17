@@ -1029,7 +1029,8 @@ REAL_DIALOG_SHA=0be201c170074cfb8763019f9fa1dc36ab7e7b9f866ffc3e5f7c8511671628c1
 [[ "$(shasum -a 256 "$REAL_DIALOG" | cut -d' ' -f1)" == "$REAL_DIALOG_SHA" ]] \
   && ok "devch: the real dialog fixture is the captured file (sha256 pinned)" \
   || bad "devch: the real dialog fixture changed" "$(shasum -a 256 "$REAL_DIALOG" 2>&1)"
-real_class="$(python3 -I - "$HELPER" "$REAL_DIALOG" <<'PY'
+# DISMISS_DEVCH_SOURCE names the real helper when $HELPER is a test stub (verify-cast-launch-count.sh)
+real_class="$(python3 -I - "${DISMISS_DEVCH_SOURCE:-$HELPER}" "$REAL_DIALOG" <<'PY'
 import importlib.machinery, importlib.util, sys
 sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("dismiss_devch", sys.argv[1])
@@ -2613,7 +2614,7 @@ if [[ -z "${VERIFY_NESTED:-}" ]]; then
   cp "$LAUNCH_ORIG" "$nested/cast-launch"; chmod +x "$nested/cast-launch"
   [[ -f "$wrapper_orig" ]] && cp "$wrapper_orig" "$nested/claude-bedrock-launch"
   [[ -f "$here/dismiss-devch" ]] && cp "$here/dismiss-devch" "$nested/dismiss-devch"
-  if VERIFY_NESTED=1 CAST_LAUNCH="$nested/cast-launch" "${BASH_SOURCE[0]}" >"$root/out/nested.log" 2>&1; then
+  if VERIFY_ALLOW_SKIP=1 VERIFY_NESTED=1 CAST_LAUNCH="$nested/cast-launch" "${BASH_SOURCE[0]}" >"$root/out/nested.log" 2>&1; then
     ok "CAST_LAUNCH with a renamed launcher: all cases pass on the patched copy, none on the original"
   else
     bad "CAST_LAUNCH with a renamed launcher" "$(tail -3 "$root/out/nested.log" | sed 's/^/  /')"
@@ -2626,7 +2627,7 @@ if [[ -z "${VERIFY_NESTED:-}" ]]; then
   [[ -f "$wrapper_orig" ]] && cp "$wrapper_orig" "$instreal/claude-bedrock-launch"
   [[ -f "$here/dismiss-devch" ]] && cp "$here/dismiss-devch" "$instreal/dismiss-devch"
   ln -s "$instreal/cast-launch.sh" "$instbin/cast-launch"
-  if VERIFY_NESTED=1 CAST_LAUNCH="$instbin/cast-launch" "${BASH_SOURCE[0]}" >"$root/out/nested-link.log" 2>&1; then
+  if VERIFY_ALLOW_SKIP=1 VERIFY_NESTED=1 CAST_LAUNCH="$instbin/cast-launch" "${BASH_SOURCE[0]}" >"$root/out/nested-link.log" 2>&1; then
     ok "CAST_LAUNCH through an installed link: the wrapper is found where the link points, and all cases pass"
   else
     bad "CAST_LAUNCH through an installed link" "$({ grep -m1 '^FAIL' "$root/out/nested-link.log"; tail -1 "$root/out/nested-link.log"; } | sed 's/^/  /')"

@@ -23,6 +23,9 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 verifier="$here/verify-cast-launch.sh"
+# The copies in B and C carry a stub in place of the helper; the case that classifies the real captured
+# dialog reads the real helper from here.
+export DISMISS_DEVCH_SOURCE="$here/dismiss-devch"
 [[ -f "$verifier" ]] || { echo "verify-cast-launch.sh not found at $verifier"; exit 2; }
 
 fail=0
