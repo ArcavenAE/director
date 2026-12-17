@@ -25,21 +25,20 @@ import (
 //     deliver, or would deliver for want of a roster, is a doubt, and a doubt
 //     means no sweep on that tick.
 //
-// It then pulls the waiting messages and acks each through dropForeign, the
-// ack and the log line the next drain would make, with the off-roster notice
-// first where the message names a seat no row answers to. A message that
-// arrives between the peek and the pull and is not dropped is Nak'd at once
-// and left for the seat, and so is one whose notice could not be sent.
-
-// foreignSweepSlack is how many messages past the peek's count the pull asks for,
-// so mail that arrived after the peek is met and decided by dropForeign (acked if
-// proven foreign, Nak'd if not) and not left unseen behind the peeked set.
-const foreignSweepSlack = 16
-
+// It then pulls what the peek showed, no more, and acks each message through
+// dropForeign, the ack and the log line the next drain would make, with the
+// off-roster notice first where the message names a seat no row answers to.
+// Every message is decided over the one roster read the peek used. A message
+// that is not dropped on the pull, or whose notice could not be sent, is Nak'd
+// at once and left for the seat. Mail that arrives after the peek is not pulled
+// on this tick: it waits for the next tick or the seat's drain.
+//
 // The sweep runs on the heartbeat ahead of the seat's own presence write, so one
-// tick must not run long (director#861 review). It pulls at most foreignSweepMax
-// messages and stops pulling foreignSweepBudget after the peek; what it does not
-// reach is left for the next tick. Declared here and applied in the fix commit.
+// tick is bounded (director#861 review): it pulls at most foreignSweepMax
+// messages, and it stops deciding foreignSweepBudget after the peek. Whatever it
+// does not reach is Nak'd and left for the next tick. With the peek's own
+// deadline, the roster read and the acks (one network round trip each), a tick
+// costs one presence scan plus at most foreignSweepMax acks, inside the budget.
 var (
 	foreignSweepMax    = 100
 	foreignSweepBudget = 5 * time.Second
@@ -89,11 +88,21 @@ func (g *globalTier) sweepForeign(ctx context.Context) (int, error) {
 		foreignSweepAfterPeek()
 	}
 	before := g.forDrops.Load()
-	batch, err := g.cons().FetchNoWait(len(items) + foreignSweepSlack)
+	want := len(items)
+	if want > foreignSweepMax {
+		want = foreignSweepMax
+	}
+	batch, err := g.cons().FetchNoWait(want)
 	if err != nil {
 		return 0, err
 	}
+	sctx, scancel := context.WithTimeout(ctx, foreignSweepBudget)
+	defer scancel()
 	for m := range batch.Messages() {
+		if sctx.Err() != nil {
+			_ = m.Nak() // out of time: left for the next tick
+			continue
+		}
 		var e Envelope
 		if json.Unmarshal(m.Data(), &e) != nil {
 			_ = m.Nak() // left for the seat's drain
@@ -103,7 +112,7 @@ func (g *globalTier) sweepForeign(ctx context.Context) (int, error) {
 		if md, merr := m.Metadata(); merr == nil {
 			seq = md.Sequence.Stream
 		}
-		if g.dropForeign(ctx, m, &e, seq) {
+		if g.dropForeignWith(sctx, m, &e, seq, roster) {
 			continue
 		}
 		_ = m.Nak() // not proven foreign now, or its notice was not sent: the seat's
