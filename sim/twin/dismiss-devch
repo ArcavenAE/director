@@ -14,8 +14,14 @@ keep naming no keystroke tool (verify-director-session.sh checks that).
 
   dismiss-devch --pane <tmux-target> [--tmux-arg ARG ...]
 
-It captures the pane every DIRECTOR_DEVCH_POLL seconds (default 0.5) for at most
-DIRECTOR_DEVCH_DEADLINE seconds (default 90) and classes each capture:
+It captures the pane every DIRECTOR_DEVCH_POLL seconds (default 0.5) and classes each
+capture. Its clock starts when claude has drawn something: while the pane shows only the
+launcher's own output (blank, or lines that begin "cast-launch:" or "director-mcp
+preflight:"), claude has not started, there is nothing to answer, and the helper keeps
+polling and presses nothing, for at most DIRECTOR_DEVCH_STARTUP seconds (default 600). From the
+first capture that shows anything else, it gives up after DIRECTOR_DEVCH_DEADLINE seconds
+(default 90). On a host where claude took longer than 90 s to draw its first screen, the
+old single deadline ran out on the preflight line, before the prompt existed (director#841).
 
   DIALOG    the lines below, whole, in order, with option 1 carrying the cursor mark,
             and nothing after option 2 but blank lines and key hints: press once.
@@ -40,6 +46,11 @@ sent a second time.
 
 Exit codes: 0 done, 1 gave up, 2 text did not match, 3 pressed but not confirmed,
 4 the key could not be sent.
+
+Any exit but 0 is also written as one line to the file named by --failed-file (the launcher
+passes devch-failed.log beside the spawn log), so a seat left on the prompt shows up in one
+file a reader can look at, not only in the seat's own log. The line is
+"<UTC time> seat=<name> exit=<n> <the same message>". Nothing is written for exit 0.
 
 The key is NOT yet measured against a real prompt: the digit below is what
 composer-check's menu takes, and the first real cue-seat cast will show whether this
@@ -67,6 +78,9 @@ OPTION1 = "1. I am using this for local development"
 OPTION2 = "2. Exit"
 CURSOR_MARKS = "❯>›►▶"  # the highlighted option starts with one of these
 HINT_WORDS = ("Enter to confirm", "Esc")
+# The launcher's own output above claude's first screen. A pane that holds only these lines
+# (or nothing) is a seat whose claude has not drawn yet.
+LAUNCHER_PREFIXES = ("cast-launch:", "director-mcp preflight:")
 
 
 def say(msg):
@@ -171,6 +185,28 @@ def first_line(text):
     return "(blank)"
 
 
+def launcher_only(text):
+    """True when the screen is blank or every non-blank line is the launcher's own output."""
+    return all(ln.strip().startswith(LAUNCHER_PREFIXES) for ln in text.splitlines() if ln.strip())
+
+
+def note_failure(path, seat, rc, msg):
+    """Append one line for a non-zero exit. A write that fails changes nothing else."""
+    if not path or rc == 0:
+        return
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    try:
+        with open(path, "a") as f:
+            f.write("%s seat=%s exit=%d %s\n" % (stamp, seat or "unknown", rc, msg))
+    except OSError:
+        pass
+
+
+def last_line(text):
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return lines[-1] if lines else "(blank)"
+
+
 def find_checker():
     env = os.environ.get("DIRECTOR_DEVCH_COMPOSER_CHECK")
     if env:
@@ -189,36 +225,56 @@ def main():
     ap = argparse.ArgumentParser(prog="dismiss-devch")
     ap.add_argument("--pane", required=True)
     ap.add_argument("--tmux-arg", action="append", default=[])
+    ap.add_argument("--failed-file", default="")
+    ap.add_argument("--seat", default="")
     a = ap.parse_args()
+    seat = a.seat or os.environ.get("MARVEL_SESSION", "")
+
+    def say(msg, rc=0):  # report on stdout, and into the failed file for a non-zero exit
+        print(msg, flush=True)
+        note_failure(a.failed_file, seat, rc, msg)
+    return run(a, say)
+
+
+def run(a, say):
     deadline = float(os.environ.get("DIRECTOR_DEVCH_DEADLINE", "90"))
+    startup = float(os.environ.get("DIRECTOR_DEVCH_STARTUP", "600"))
     poll = float(os.environ.get("DIRECTOR_DEVCH_POLL", "0.5"))
     after = float(os.environ.get("DIRECTOR_DEVCH_AFTER", "15"))
     checker = find_checker()
     pane = Pane(a.pane, a.tmux_arg, CALL_TIMEOUT)
 
-    start = time.monotonic()
-    pane.until = start + deadline
+    begin = time.monotonic()
+    start = None  # when claude first drew something; the deadline runs from here
+    pane.until = begin + startup
     last = ""
     while True:
         text = pane.capture() or ""
         last = text or last
+        if start is None and text and not launcher_only(text):
+            start = time.monotonic()
+            pane.until = start + deadline
         kind, detail = classify(text)
         if kind == "mismatch":
-            say("devch: dialog text did not match, pressing nothing: " + detail)
+            say("devch: dialog text did not match, pressing nothing: " + detail, 2)
             return 2
         if kind == "dialog":
             break
         if pane.composer_empty(checker):
             say("devch: composer reached, no dialog seen")
             return 0
-        if time.monotonic() - start >= deadline:
-            say("devch: gave up after %g s, last screen was %s" % (deadline, first_line(last)))
+        if start is None and time.monotonic() - begin >= startup:
+            say("devch: gave up after %g s, claude had drawn nothing past the launcher output (last line: %s)"
+                % (startup, last_line(last)), 1)
+            return 1
+        if start is not None and time.monotonic() - start >= deadline:
+            say("devch: gave up after %g s, last screen was %s" % (deadline, first_line(last)), 1)
             return 1
         time.sleep(poll)
 
     ok, err = pane.press(PRESS_KEY)
     if not ok:
-        say("devch: sending the key failed: " + err)
+        say("devch: sending the key failed: " + err, 4)
         return 4
     say("devch: pressed " + PRESS_KEY + " on option 1")
 
@@ -238,11 +294,11 @@ def main():
             break
         time.sleep(poll)
     if not read_any:
-        say("devch: the screen could not be read after the press")
+        say("devch: the screen could not be read after the press", 3)
     elif still_shown:
-        say("devch: dialog still shown after the press")
+        say("devch: dialog still shown after the press", 3)
     else:
-        say("devch: dialog gone but the composer was not reached")
+        say("devch: dialog gone but the composer was not reached", 3)
     return 3
 
 

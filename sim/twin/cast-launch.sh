@@ -655,7 +655,9 @@ fi
 # someone answers it. This script ends in exec, so it cannot press a key afterwards: it
 # starts dismiss-devch, a separate file so this launcher names no keystroke tool, in the
 # background first. The helper presses option 1 only on the exact prompt, once, and
-# reports into a log beside the spawn log. A seat with no cue starts no helper, and its
+# reports into a log beside the spawn log, and a helper that ends without the prompt answered
+# also appends one line to devch-failed.log there, so a seat left on the prompt can be found in
+# one file (director#856). A seat with no cue starts no helper, and its
 # launch and spawn lines are unchanged.
 devch_note=""
 if [[ -n "$cue_how" ]]; then
@@ -669,7 +671,9 @@ if [[ -n "$cue_how" ]]; then
   if [[ -x "$devch" && -n "${TMUX_PANE:-}" && -n "${TMUX:-}" ]] && command -v tmux >/dev/null 2>&1; then
     devch_log="$(dirname "$spawn_log")/devch-$DIRECTOR_AGENT_ID.log"
     mkdir -p "$(dirname "$devch_log")" 2>/dev/null || true
-    ( "$devch" --pane "$TMUX_PANE" --tmux-arg=-S "--tmux-arg=${TMUX%%,*}" >>"$devch_log" 2>&1 </dev/null & )
+    ( "$devch" --pane "$TMUX_PANE" --tmux-arg=-S "--tmux-arg=${TMUX%%,*}" \
+        --failed-file "$(dirname "$spawn_log")/devch-failed.log" --seat "${MARVEL_SESSION:-$DIRECTOR_AGENT_ID}" \
+        >>"$devch_log" 2>&1 </dev/null & )
     devch_note=", devch helper armed"
   else
     devch_note=", devch helper not armed (it needs dismiss-devch beside this launcher, a tmux pane and tmux on PATH)"

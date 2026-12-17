@@ -944,13 +944,14 @@ dialog_screen() { # $1 channels list, $2 option 1 line, $3 option 2 line
 }
 good_dialog() { dialog_screen server:director ' ❯ 1. I am using this for local development' '   2. Exit'; }
 composer_screen() { printf '%s\n' '' '────────────────────────────────' '❯ ' '────────────────────────────────'; }
+HSTARTUP=""; HEXTRA=()  # per case: the startup ceiling (default: the deadline) and extra helper arguments
 hrun() { # runs the helper with the fake tmux; leaves rc in $hrc and output in $hout
   local dl="${1:-2}"
   hrc=0
   hout="$(env -i PATH="$root/bin:/usr/bin:/bin" HOME="$root" TMPDIR="$root" FAKE="$fake" \
-    DIRECTOR_DEVCH_DEADLINE="$((dl + DL_EXTRA))" DIRECTOR_DEVCH_POLL=0.1 DIRECTOR_DEVCH_AFTER="$((2 + AFTER_EXTRA))" \
+    DIRECTOR_DEVCH_DEADLINE="$((dl + DL_EXTRA))" DIRECTOR_DEVCH_STARTUP="${HSTARTUP:-$((dl + DL_EXTRA))}" DIRECTOR_DEVCH_POLL=0.1 DIRECTOR_DEVCH_AFTER="$((2 + AFTER_EXTRA))" \
     DIRECTOR_DEVCH_COMPOSER_CHECK="$root/bin/composer-check-stub" \
-    "$HELPER_RUN" --pane %7 2>&1)" || hrc=$?
+    "$HELPER_RUN" --pane %7 ${HEXTRA[@]+"${HEXTRA[@]}"} 2>&1)" || hrc=$?
 }
 # Each case gets its own fake dir, so a helper a launcher case left running (it
 # keeps polling until its own deadline) writes into that case's dir and never into
@@ -1022,6 +1023,86 @@ hrun 1
 [[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"devch: gave up after $((1 + DL_EXTRA)) s, last screen was"*"Do you trust the files"* ]] \
   && ok "devch: another prompt gets no key and the helper gives up at the deadline naming the screen" \
   || bad "devch: another prompt" "rc=$hrc keys=$(nkeys) out=$hout"
+
+# director#856 and #841: the deadline runs from the first screen claude draws. While the pane
+# holds only the launcher's own output (or nothing), the helper keeps polling, presses nothing,
+# and gives up only at the startup ceiling. Each mutant is the helper with one line changed.
+mutant() { # name, python replace FROM, TO: writes $root/dismiss-devch-<name> and prints its path
+  local out="$root/dismiss-devch-$1"
+  python3 -I -c 'import sys
+s=open(sys.argv[1]).read()
+assert s.count(sys.argv[3])==1, sys.argv[3]
+open(sys.argv[2],"w").write(s.replace(sys.argv[3],sys.argv[4]))' "$HELPER" "$out" "$2" "$3" || return 1
+  chmod +x "$out"; echo "$out"
+}
+launcher_screen() { printf '%s\n' 'cast-launch: seat -> role/supervisor on host, cwd /w' 'director-mcp preflight: ok (rev abc)'; }
+late_due="$((4 + DL_EXTRA))"
+# swap_later N: after N seconds the fake pane stops showing the launcher lines and shows the dialog.
+# The swap job runs under its own sleep, so it ends by itself, and is waited for before the next case.
+swap_later() { ( sleep "$1"; good_dialog > "$fake/before.new"; mv -f "$fake/before.new" "$fake/before" ) & swap_pid=$!; }
+# a dialog that appears after the deadline has passed, on a pane that showed only the launcher's lines
+# until then, still gets its one key
+hreset; launcher_screen > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+swap_later "$late_due"; HSTARTUP=$((60 + DL_EXTRA)); hrun 2; HSTARTUP=""; wait "$swap_pid"
+[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$hout" == *"devch: dismissed, composer reached"* ]] \
+  && ok "devch: a dialog that appears after the deadline, on a pane that showed only the launcher's lines, still gets its one key" \
+  || bad "devch: dialog after the deadline" "rc=$hrc keys=$(nkeys) out=$hout"
+m1="$(mutant clockfromfirst 'if start is None and text and not launcher_only(text):' 'if start is None:')" || m1=""
+if [[ -n "$m1" ]]; then
+  hreset; launcher_screen > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+  swap_later "$late_due"; HSTARTUP=$((60 + DL_EXTRA)); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m1"; hrun 2; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""; wait "$swap_pid"
+  [[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"devch: gave up after $((2 + DL_EXTRA)) s"* ]] \
+    && ok "control: with the clock started at the first capture the same case gives up before the dialog and presses nothing" \
+    || bad "control: clock from the first capture" "rc=$hrc keys=$(nkeys) out=$hout"
+else bad "control: clock-from-first-capture mutant could not be built"; fi
+
+# a screen of launcher lines only is not a screen to give up on at the deadline
+hreset; launcher_screen > "$fake/before"
+HSTARTUP=$((3 + DL_EXTRA)); hrun 1; HSTARTUP=""
+[[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"devch: gave up after $((3 + DL_EXTRA)) s, claude had drawn nothing past the launcher output"*"preflight: ok"* ]] \
+  && ok "devch: a pane that shows only the launcher's lines is given the startup ceiling, and the give-up line says claude had drawn nothing" \
+  || bad "devch: launcher-only pane" "rc=$hrc keys=$(nkeys) out=$hout"
+m2="$(mutant launcheronly 'return all(ln.strip().startswith(LAUNCHER_PREFIXES) for ln in text.splitlines() if ln.strip())' 'return False')" || m2=""
+if [[ -n "$m2" ]]; then
+  hreset; launcher_screen > "$fake/before"
+  HSTARTUP=$((3 + DL_EXTRA)); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m2"; hrun 1; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""
+  [[ "$hrc" == 1 && "$hout" == *"devch: gave up after $((1 + DL_EXTRA)) s, last screen was cast-launch:"* ]] \
+    && ok "control: a helper that never reads the launcher lines as nothing-drawn gives up at the 90 s style deadline on them" \
+    || bad "control: launcher lines read as drawn" "rc=$hrc out=$hout"
+else bad "control: launcher-only mutant could not be built"; fi
+
+# any other screen keeps the short deadline even with a long startup ceiling
+hreset; printf '%s\n' ' Do you trust the files in this folder?' ' ❯ 1. Yes, proceed' '   2. No, exit' > "$fake/before"
+t0=$SECONDS; HSTARTUP=$((30 + MARGIN_EXTRA * 2)); hrun 1; HSTARTUP=""
+[[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"devch: gave up after $((1 + DL_EXTRA)) s, last screen was"*"Do you trust the files"* && $((SECONDS - t0)) -lt $((6 + MARGIN_EXTRA)) ]] \
+  && ok "devch: a screen claude drew keeps the short deadline whatever the startup ceiling is" \
+  || bad "devch: other screen with a long ceiling" "rc=$hrc secs=$((SECONDS - t0)) out=$hout"
+
+# a helper that does not give up leaves one line in the failed file; success leaves none
+ff="$root/devch-failed.test"
+hreset; launcher_screen > "$fake/before"; : > "$ff"
+HEXTRA=(--failed-file "$ff" --seat seat-under-test); HSTARTUP=$((1 + DL_EXTRA)); hrun 1; HSTARTUP=""; HEXTRA=()
+[[ "$hrc" == 1 && "$(wc -l < "$ff" | tr -d ' ')" == 1 && "$(cat "$ff")" =~ ^[0-9T:Z-]+\ seat=seat-under-test\ exit=1\ devch:\ gave\ up ]] \
+  && ok "devch: a give-up writes one line with the time, the seat and the exit code to the failed file" \
+  || bad "devch: failed file after a give-up" "rc=$hrc file=$(cat "$ff")"
+hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"; : > "$ff"
+HEXTRA=(--failed-file "$ff" --seat seat-under-test); hrun; HEXTRA=()
+[[ "$hrc" == 0 && ! -s "$ff" ]] && ok "devch: a dismissed prompt writes nothing to the failed file" \
+  || bad "devch: failed file after success" "rc=$hrc file=$(cat "$ff")"
+m3="$(mutant nonote 'if not path or rc == 0:' 'if True:')" || m3=""
+if [[ -n "$m3" ]]; then
+  hreset; launcher_screen > "$fake/before"; : > "$ff"
+  HEXTRA=(--failed-file "$ff" --seat seat-under-test); HSTARTUP=$((1 + DL_EXTRA)); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m3"; hrun 1; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""; HEXTRA=()
+  [[ "$hrc" == 1 && ! -s "$ff" ]] && ok "control: a helper that writes no failed-file line leaves the file empty after a give-up" \
+    || bad "control: no failed-file line" "rc=$hrc file=$(cat "$ff")"
+else bad "control: no-note mutant could not be built"; fi
+m4="$(mutant noteonok 'if not path or rc == 0:' 'if not path:')" || m4=""
+if [[ -n "$m4" ]]; then
+  hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"; : > "$ff"
+  HEXTRA=(--failed-file "$ff" --seat seat-under-test); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m4"; hrun; HELPER_RUN="$HELPER_SAVE"; HEXTRA=()
+  [[ "$hrc" == 0 && -s "$ff" ]] && ok "control: a helper that notes every exit writes a line after a success too" \
+    || bad "control: line on success" "rc=$hrc file=$(cat "$ff")"
+else bad "control: note-on-success mutant could not be built"; fi
 
 # near matches: title present, something else differs: no key, stop at once (exit 2)
 near() { # name, then the screen on stdin
@@ -1179,6 +1260,31 @@ if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0"; then
 else
   bad "devch: cue seat cast in a pane" "$(cat "$root/out/stderr")"
 fi
+# a helper that gives up leaves its line in devch-failed.log beside the spawn log (director#856)
+failed_log="$root/.local/state/wardrobe/devch-failed.log"
+devch_gaveup() { # prints the failed-file line the launcher's helper wrote for a pane that never shows the dialog
+  : > "$failed_log" 2>/dev/null || { mkdir -p "$(dirname "$failed_log")"; : > "$failed_log"; }
+  if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0"; then
+    printf '%s\n' ' Do you trust the files in this folder?' ' 1. Yes, proceed' '   2. No, exit' > "$fake/before"
+    for _ in $(seq 1 $((100 + 20 * MARGIN_EXTRA))); do [[ -s "$failed_log" ]] && break; sleep 0.1; done
+    cat "$failed_log"
+  fi
+}
+gl="$(devch_gaveup)"
+[[ "$gl" == *" exit=1 devch: gave up after "* && "$gl" == *" seat="* ]] \
+  && ok "devch: a helper started by the launcher that gives up leaves one line in devch-failed.log beside the spawn log" \
+  || bad "devch: failed log through the launcher" "line=$gl"
+mut_dir="$root/inst-nofailedfile"; mkdir -p "$mut_dir"
+python3 -I -c 'import sys
+s=open(sys.argv[1]).read()
+a="        --failed-file \"$(dirname \"$spawn_log\")/devch-failed.log\" --seat \"${MARVEL_SESSION:-$DIRECTOR_AGENT_ID}\" \\\n"
+assert s.count(a)==1
+open(sys.argv[2],"w").write(s.replace(a,""))' "$LAUNCH" "$mut_dir/cast-launch.sh" && cp "$HELPER" "$mut_dir/dismiss-devch" && chmod +x "$mut_dir/cast-launch.sh"
+if [[ -x "$mut_dir/cast-launch.sh" ]]; then
+  LAUNCH_SAVED="$LAUNCH"; LAUNCH="$mut_dir/cast-launch.sh"; gl="$(devch_gaveup)"; LAUNCH="$LAUNCH_SAVED"
+  [[ -z "$gl" ]] && ok "control: a launcher that does not pass --failed-file leaves devch-failed.log empty" \
+    || bad "control: launcher without --failed-file" "line=$gl"
+else bad "control: launcher without --failed-file could not be built"; fi
 # an installed launcher is a symlink to lib/cast-launch/<sha>/cast-launch.sh: the helper is found beside the real file
 inst="$root/installed"; mkdir -p "$inst/lib" "$inst/bin"
 cp "$LAUNCH" "$inst/lib/cast-launch.sh"; cp "$HELPER" "$inst/lib/dismiss-devch"; chmod +x "$inst/lib/cast-launch.sh"
