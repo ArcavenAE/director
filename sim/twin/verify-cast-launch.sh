@@ -1278,9 +1278,11 @@ else
     && ok "devch: real tmux, width 80: wrapped launcher lines and the banner alone are not a claude screen" \
     || bad "devch: real tmux, wrapped launcher lines" "rc=$hrc out=$hout"
   # (b) the launcher's stderr above the dialog: one key, once
-  hreset; : > "$fake/composer_now"
+  # the composer-check stub says "empty" only once the pane itself has drawn the composer: a stub that
+  # always said so would end the run on the blank moment between the clear and the dialog
+  hreset
   printf '%s\nsleep 0.5\n' "$rt_head" > "$rt_dir/b.sh"
-  { echo "printf '\\033[2J\\033[H'"; echo "cat <<'EOF'"; good_dialog; echo "EOF"; echo "read -r -n1 k; printf '%s' \"\$k\" > '$rt_dir/key'"; echo "printf '\\033[2J\\033[H'"; echo "cat <<'EOF'"; composer_screen; echo "EOF"; echo "sleep 40"; } >> "$rt_dir/b.sh"
+  { echo "printf '\\033[2J\\033[H'"; echo "cat <<'EOF'"; good_dialog; echo "EOF"; echo "read -r -n1 k; printf '%s' \"\$k\" > '$rt_dir/key'"; echo ": > '$fake/composer_now'"; echo "printf '\\033[2J\\033[H'"; echo "cat <<'EOF'"; composer_screen; echo "EOF"; echo "sleep 40"; } >> "$rt_dir/b.sh"
   rm_key="$rt_dir/key"; : > "$rm_key"
   pid="$(rt_pane "$rt_dir/b.sh")" && rt_run "$pid" $((20 + MARGIN_EXTRA)) $((20 + MARGIN_EXTRA))
   rt kill-server >/dev/null 2>&1 || true
