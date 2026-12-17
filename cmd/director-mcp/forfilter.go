@@ -24,6 +24,13 @@ package main
 // A "<role>@<cluster>" name resolves to the live seats that hold the role on that
 // cluster, and a seat answers to its own role at its own cluster, the alias the cast
 // record gives it.
+// The exception is a name that is a seat id (it ends in a generation and a replica
+// index, "ops-supervisor-g9-0") with no row: a seat that was replaced, whose
+// successor has not announced itself. That mail goes to the successor (the same id
+// with another generation and the same replica index), whenever it starts, and to
+// a seat whose role is "director", which keeps one copy as the notice that the mail
+// has no reader yet. No other seat keeps it, supervisors included. Two live
+// candidates both keep it, since a duplicate is recoverable and a wrong drop is not.
 // A <team>-<role> name whose team no row has, while a live seat holds the role, is a
 // seat moved to another team and stays a doubt (director ruling 01M8ZQ12S5).
 // A name that only a stale row answers to stays a doubt and delivers: that seat may be
@@ -76,6 +83,10 @@ var (
 	// so a successor (g2-1 for g1-1) matches and a parallel replica (g1-1 for
 	// g1-0) does not.
 	forGenOnly = regexp.MustCompile(`-g[0-9]+(-[0-9]+)$`)
+	// forGenAny is forGenOnly with the replica index optional: a seat id may end in
+	// a bare generation ("ops-supervisor-g78"). Its key is the id without the
+	// generation and with the replica index when there is one.
+	forGenAny = regexp.MustCompile(`-g[0-9]+(-[0-9]+)?$`)
 )
 
 // forFilter holds this seat's identity and the roster read. roster is a seam;
@@ -286,10 +297,10 @@ func (f *forFilter) namesSelf(name, cluster string) bool {
 // same id with another generation and the same replica index. Mail for a seat that
 // has shifted reaches its successor even when the old row is gone.
 func (f *forFilter) ownLineage(name string) bool {
-	if !forGenOnly.MatchString(name) || !forGenOnly.MatchString(f.agentID) {
+	if !forGenAny.MatchString(name) || !forGenAny.MatchString(f.agentID) {
 		return false
 	}
-	return forGenOnly.ReplaceAllString(name, "$1") == forGenOnly.ReplaceAllString(f.agentID, "$1")
+	return forGenAny.ReplaceAllString(name, "$1") == forGenAny.ReplaceAllString(f.agentID, "$1")
 }
 
 // otherSeat reports whether a token resolves, through fresh presence rows on
@@ -498,7 +509,7 @@ func (f *forFilter) decideWith(ctx context.Context, e *Envelope, roster func(con
 		}
 		note("director-mcp: for-filter first decision read %d roster rows (roster rows are the global presence rows)", len(rows))
 	})
-	unresolved, roleDoubt := false, false
+	unresolved, roleDoubt, offRosterSeat := false, false, false
 	for _, t := range toks {
 		name, cluster := forSplit(t)
 		switch f.seatClass(name, cluster, rows) {
@@ -518,7 +529,22 @@ func (f *forFilter) decideWith(ctx context.Context, e *Envelope, roster func(con
 				return false, "", false // a predecessor of this seat whose row is gone: its successor reads the mail
 			}
 			unresolved = true
+			if forGenAny.MatchString(name) {
+				offRosterSeat = true
+			}
 		}
+	}
+	if unresolved && offRosterSeat {
+		// A name that is a seat id (a generation and a replica index) with no
+		// row: a seat that was replaced and whose successor is not on the roster
+		// yet. Its successor, matched above by ownLineage, keeps the mail, and no
+		// other seat does, supervisors included: the supervisor of record is the
+		// reader of a line nobody can place, not of a line that names a seat. The
+		// director keeps one copy, so mail no successor ever takes does not vanish.
+		if f.role == roleDirector {
+			return false, "", true
+		}
+		return true, text, false
 	}
 	if unresolved {
 		// No live seat answers to at least one name on the line, so nobody on the
