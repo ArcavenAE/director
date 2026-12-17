@@ -95,7 +95,14 @@ CHANNELS = "Channels: server:director"
 OPTION1 = "1. I am using this for local development"
 OPTION2 = "2. Exit"
 CURSOR_MARKS = "❯>›►▶"  # the highlighted option starts with one of these
-HINT_WORDS = ("Enter to confirm", "Esc")
+# The hint line under the dialog, whole, as claude drew it. The wording depends on the claude version:
+# 2.1.310 draws "Enter to confirm", a middle dot and "Esc to cancel" (marvel's captured sample), and a
+# corporate seat on 2026-12-17 drew the same words in lower case. The separator is U+00B7. It is the
+# only line that may follow option 2; any other line there is a mismatch.
+HINT_LINES = (
+    "enter to confirm \u00b7 esc to cancel",
+    "Enter to confirm \u00b7 Esc to cancel",
+)
 # The explanatory lines the dialog shows between its title and its channels line. Nothing else may
 # sit there but blank lines.
 EXPLAIN = (
@@ -104,6 +111,7 @@ EXPLAIN = (
     "internet.",
     "Please use --channels to run a list of approved channels.",
 )
+EXPLAIN_TEXT = " ".join(" ".join(EXPLAIN).split())
 # The last line the launcher prints before it execs claude (cast-launch.sh): its banner. What
 # the launcher printed above it varies (notices, slice.sh's stderr, tool errors it survives).
 BANNER = re.compile(r"^cast-launch: \S+ -> role/")
@@ -137,17 +145,19 @@ def classify(text):
         i = j
     if not (at["channels"] < at["option1"] < at["option2"]):
         return "mismatch", "the lines are out of order"
-    for k in range(titles[0] + 1, at["channels"]):
-        if lines[k].strip() and norm(lines[k]) not in EXPLAIN:
-            return "mismatch", "an unexpected line between the title and the channels line: " + repr(lines[k].strip())
+    # The explanation is compared as text, not line by line, so a pane of another width, which wraps
+    # it at other points, still reads as the dialog; a subset, a repeat or a foreign line does not.
+    block = " ".join(" ".join(norm(lines[k]) for k in range(titles[0] + 1, at["channels"]) if lines[k].strip()).split())
+    if block != EXPLAIN_TEXT:
+        return "mismatch", "the text between the title and the channels line is not the dialog's explanation: " + repr(block)
     for k in range(at["channels"] + 1, at["option1"]):
         if lines[k].strip():
             return "mismatch", "an unexpected line between the channels line and option 1: " + repr(lines[k].strip())
     if at["option2"] != at["option1"] + 1:
         return "mismatch", "a line between option 1 and option 2: " + repr(lines[at["option1"] + 1].strip())
-    tail = [ln for ln in lines[at["option2"] + 1:] if ln.strip()]
-    if any(not any(w in ln for w in HINT_WORDS) for ln in tail):
-        return "other", "text after option 2"
+    for ln in lines[at["option2"] + 1:]:
+        if ln.strip() and ln.strip() not in HINT_LINES:
+            return "mismatch", "an unexpected line after option 2: " + repr(ln.strip())
     if lines[at["option1"]].strip()[:1] not in CURSOR_MARKS:
         return "mismatch", "option 1 is not highlighted"
     return "dialog", ""
