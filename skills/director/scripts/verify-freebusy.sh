@@ -718,6 +718,27 @@ case_over_bound() {
   grep -q 'GAP mail: director-mcp unread --global exited 1' <<<"$out" && ok "B3 a failed global read prints a GAP" || bad "B3 gap" "$out"
   grep -q -- '- OVER-BOUND local crew-builder-1 700s' <<<"$out" && ok "B3 and the local rows stay" || bad "B3 local kept" "$out"
   [[ "$(cat "$root/rc")" == 0 ]] && ok "B3 the exit status is unchanged" || bad "B3 rc" "$(cat "$root/rc")"
+
+  # I-1248: mail held for other seats, a stale row and a row with no age each print on
+  # their own line, never as over-bound and never as an age of 0
+  rm -f "$FIX/global.fail"
+  jq -n -c '{durables: [{agent_id: "crew-builder-1", live: true, age_state: "raw-oldest", foreign_backlog: 6, oldest_unread_age_seconds: 751.2}]}' >"$FIX/unread.json"
+  echo '{"reports":[{"stream":"GLOBAL_TO_kinu","durables":[{"agent_id":"ops-supervisor-1","age_state":"raw-oldest","foreign_backlog":174,"oldest_unread_age_seconds":59212.9}]},{"stream":"GLOBAL_TO_other","partial":true,"self_reported":true,"self_reported_seats":[{"agent_id":"ops-supervisor-2","reported":true,"oldest_pending_s":900,"age_state":"stale"},{"agent_id":"ops-supervisor-3","reported":false,"age_state":"age-unreadable"}]}]}' >"$FIX/global.json"
+  out="$(run "${base[@]}")"
+  grep -qF -- '- RAW-OLDEST local crew-builder-1 751s foreign=6' <<<"$out" && ok "B4 local mail held for other seats prints as raw-oldest with its count" || bad "B4 local" "$out"
+  grep -qF -- '- RAW-OLDEST global ops-supervisor-1 59212s foreign=174' <<<"$out" && ok "B4 global mail held for other seats prints as raw-oldest with its count" || bad "B4 global" "$out"
+  grep -qF -- '- STALE global-self-reported ops-supervisor-2' <<<"$out" && ok "B4 a stale self-reported row prints as stale" || bad "B4 stale" "$out"
+  grep -qF -- '- AGE-UNREADABLE global-self-reported ops-supervisor-3' <<<"$out" && ok "B4 a row with no usable age prints as age-unreadable" || bad "B4 unreadable" "$out"
+  ! grep -q -- '- OVER-BOUND' <<<"$out" && ok "B4 and none of them is over-bound" || bad "B4 over-bound" "$out"
+  ! grep -E -- '(STALE|AGE-UNREADABLE) .* [0-9]+s' <<<"$out" >/dev/null && ok "B4 a stale or unreadable row carries no age, so none reads as 0" || bad "B4 age 0" "$out"
+
+  # an over-bound row judged on the seat's own age prints that age; a row judged raw prints the raw age
+  jq -n -c '{durables: [{agent_id: "crew-builder-1", live: true, over_bound: true, self_age_seconds: 700.4, age_state: "", oldest_unread_age_seconds: 3600.2}, {agent_id: "crew-builder-2", live: true, over_bound: true, oldest_unread_age_seconds: 640.9}]}' >"$FIX/unread.json"
+  echo '{"reports":[{"stream":"GLOBAL_TO_kinu","durables":[{"agent_id":"ops-supervisor-1","over_bound":true,"self_age_seconds":700.4,"oldest_unread_age_seconds":59212.9}]}]}' >"$FIX/global.json"
+  out="$(run "${base[@]}")"
+  grep -qF -- '- OVER-BOUND local crew-builder-1 700s' <<<"$out" && ok "B5 a local row judged on the seat's age prints that age, not the raw durable age" || bad "B5 local self age" "$out"
+  grep -qF -- '- OVER-BOUND local crew-builder-2 640s' <<<"$out" && ok "B5 a local row judged raw still prints the raw age" || bad "B5 local raw age" "$out"
+  grep -qF -- '- OVER-BOUND global ops-supervisor-1 700s' <<<"$out" && ok "B5 a global row judged on the seat's age prints that age, not the raw durable age" || bad "B5 global self age" "$out"
 }
 
 # I-467: the tap formula path may come from a one-line instance file, and the global

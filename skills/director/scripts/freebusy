@@ -31,13 +31,20 @@
 #                  with --global, because one call returns only one tier. A row with over_bound true is
 #                  a live seat whose oldest unread message is older than the reader's bound (600 s by
 #                  default, DIRECTOR_PENDING_AGE_BOUND to override), whatever --older-than says. Each is
-#                  printed before the summary line as "- OVER-BOUND <tier> <seat> <age>s"; the bound is
+#                  printed before the summary line as "- OVER-BOUND <tier> <seat> <age>s", where <age> is the age the
+#                  reader judged the row on: the seat's own age (self_age_seconds) for a row judged on
+#                  what the seat will be handed, the durable's raw age for a row judged raw; the bound is
 #                  read only through that flag and never worked out here. A failed --global call is a
 #                  GAP line and the local lines stay. When the global read fell back to the
 #                  presence ages other clusters' seats wrote for themselves, those seats print as
 #                  "- OVER-BOUND global-self-reported <seat> <age>s" and the count names them apart
 #                  ("self-reported N over-bound, M not reported", plus ", N rows unreadable" for presence rows the read could not use); a global read that is only the
-#                  caller's own partial read is "global not read". A read that came back
+#                  caller's own partial read is "global not read". A seat whose presence row says
+#                  what it will be handed (unread_deliverable_*) is judged on that count and its own
+#                  age: mail held for other seats is never over-bound, and prints on its own as
+#                  "- RAW-OLDEST <tier> <seat> <age>s foreign=<n>"; a stale row prints as
+#                  "- STALE <tier> <seat>" and a row with no usable age as "- AGE-UNREADABLE <tier> <seat>",
+#                  never as an age of 0 (I-1248). A read that came back
 #                  self-reported because DIRECTOR_CLUSTER is unset in the caller's shell prints a
 #                  GAP that says so; freebusy passes the variable through when it is set and never
 #                  sets one. Diagnostic: the exit status is unchanged
@@ -797,11 +804,15 @@ else
   fi
 fi
 # over the pending-age bound: one line per flagged live seat, read from the reader's over_bound rows, on each tier
+# a row the reader did not judge over-bound but could not call healthy either: the raw age of mail held for other seats
+# (raw-oldest, never over-bound), a stale presence row, or a row with no usable age (age-unreadable, never 0)
+AGEINFO='select((.age_state // "") != "" and (.agent_id | type) == "string") | "- \(.age_state | ascii_upcase) TIER \(.agent_id)" + (if .age_state == "raw-oldest" then " \((.oldest_unread_age_seconds // 0) | floor)s" else "" end) + (if (.foreign_backlog // 0) > 0 then " foreign=\(.foreign_backlog)" else "" end)'
 overbound="$tmp/overbound"
 : >"$overbound"
 if [[ "$mail_ok" == 1 ]]; then
   jq -r '.durables[] | select(.over_bound == true and (.agent_id | type) == "string")
-    | "- OVER-BOUND local \(.agent_id) \((.oldest_unread_age_seconds // 0) | floor)s"' "$tmp/unread.out" >>"$overbound"
+    | "- OVER-BOUND local \(.agent_id) \((.self_age_seconds // .oldest_unread_age_seconds // 0) | floor)s"' "$tmp/unread.out" >>"$overbound"
+  jq -r ".durables[]? | ${AGEINFO//TIER/local}" "$tmp/unread.out" >>"$overbound"
 fi
 if [[ -x "$mcp" ]]; then
   if [[ ! -f "$tmp/unread-global.rc" ]]; then
@@ -818,10 +829,12 @@ if [[ -x "$mcp" ]]; then
   else
     global_ok=1
     jq -r '.reports[].durables[]? | select(.over_bound == true and (.agent_id | type) == "string")
-      | "- OVER-BOUND global \(.agent_id) \((.oldest_unread_age_seconds // 0) | floor)s"' "$tmp/unread-global.out" >>"$overbound"
+      | "- OVER-BOUND global \(.agent_id) \((.self_age_seconds // .oldest_unread_age_seconds // 0) | floor)s"' "$tmp/unread-global.out" >>"$overbound"
+    jq -r ".reports[].durables[]? | ${AGEINFO//TIER/global}" "$tmp/unread-global.out" >>"$overbound"
     # the seats a read could not reach, as they reported themselves in their own presence rows (self-reported, not a stream read)
     jq -r '.reports[] | select(.self_reported == true) | .self_reported_seats[]? | select(.over_bound == true and (.agent_id | type) == "string")
       | "- OVER-BOUND global-self-reported \(.agent_id) \((.oldest_pending_s // 0) | floor)s"' "$tmp/unread-global.out" >>"$overbound"
+    jq -r ".reports[] | select(.self_reported == true) | .self_reported_seats[]? | ${AGEINFO//TIER/global-self-reported}" "$tmp/unread-global.out" >>"$overbound"
     gr_self_over="$(jq -r '[.reports[] | select(.self_reported == true) | .self_reported_seats[]? | select(.over_bound == true)] | length' "$tmp/unread-global.out")"
     gr_self_unrep="$(jq -r '[.reports[] | select(.self_reported == true) | .self_reported_seats[]? | select(.reported != true)] | length' "$tmp/unread-global.out")"
     # a self-reported report with no seat reads nothing: it counts only through its unreadable rows
