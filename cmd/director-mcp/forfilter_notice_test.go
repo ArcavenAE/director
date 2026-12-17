@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -203,5 +204,18 @@ func TestForFilterStaleRowForTheNamedSeatStillDelivers(t *testing.T) {
 		if drop || !doubt {
 			t.Errorf("%s: drop=%v doubt=%v for mail naming a seat whose row is stale, want false true", c.id, drop, doubt)
 		}
+	}
+}
+
+// The FOR line in the notice is capped by characters, not bytes, so a multi-byte
+// character at the cap is never cut in half.
+func TestOffRosterNoticeCapsTheForLineByCharacters(t *testing.T) {
+	line := strings.Repeat("é", 250)
+	n := offRosterNotice(&Envelope{MessageID: "m1", Sender: Sender{AgentID: "a", Workspace: "w"}}, line)
+	if !utf8.ValidString(n.Content.Data) {
+		t.Fatal("the notice holds invalid UTF-8")
+	}
+	if got := strings.Count(n.Content.Data, "é"); got != 200 {
+		t.Errorf("the notice holds %d characters of the line, want 200", got)
 	}
 }

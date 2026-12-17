@@ -568,9 +568,9 @@ func (f *forFilter) decideOff(ctx context.Context, e *Envelope, roster func(cont
 		// row: a seat that was replaced and whose successor is not on the roster
 		// yet. Its successor, matched above by ownLineage, keeps the mail, and no
 		// other seat does, supervisors included: the supervisor of record is the
-		// reader of a line nobody can place, not of a line that names a seat. No
-		// notice goes anywhere when no successor ever starts: the cluster streams
-		// are read by supervisors, and the director reads its own stream.
+		// reader of a line nobody can place, not of a line that names a seat. The
+		// caller (dropForeign) sends the director a notice on this answer before it
+		// acks, and keeps the mail when the notice cannot be sent.
 		return true, text, false, true
 	}
 	if unresolved {
@@ -731,8 +731,8 @@ func offRosterNoticeID(id string) string { return "for-filter-offroster-" + id }
 // it builds the same bytes (the director's handled ledger, where it runs, then reads
 // a repeat as a redelivery and not as a reuse of the id).
 func offRosterNotice(e *Envelope, forText string) *Envelope {
-	if len(forText) > 200 {
-		forText = forText[:200]
+	if r := []rune(forText); len(r) > 200 {
+		forText = string(r[:200]) // by runes, so a multi-byte character is never cut
 	}
 	n := &Envelope{
 		SchemaVersion: 1,
