@@ -343,26 +343,36 @@ func TestNoticeMemoIsBounded(t *testing.T) {
 	}
 }
 
-// The cue's poll reads under 500 ms. A notice that cannot be sent inside the cue's
-// budget fails fast and the message counts as waiting, so the poll is not held.
+// The cue's poll reads under 500 ms. The notice publish takes the budget it is
+// given: with none left it fails at once, and a notice that cannot be sent leaves
+// the message counted as waiting, so the poll is not held.
 func TestCueNoticeDoesNotHoldThePoll(t *testing.T) {
 	r := newNoticeRig(t)
 	b := r.supervisor(t, "operator-g3-0")
 	g := b.global
-	pubEnv(t, r.ctx, r.gjs, clusterSubject, "m1", "REQUEST", "FOR ops-supervisor-g9-0\nx")
+	e := testEnv("m1", "sender-m1", "REQUEST", "FOR ops-supervisor-g9-0\nx")
+	start := time.Now()
+	if err := g.noticeOffRoster(r.ctx, e, "ops-supervisor-g9-0", time.Nanosecond); err == nil {
+		t.Error("a publish with no budget left succeeded")
+	}
+	if time.Since(start) > 500*time.Millisecond {
+		t.Errorf("the publish took %v with no budget", time.Since(start))
+	}
+	// The director's stream is gone: the cue's count keeps the message, quickly.
+	if err := r.gjs.DeleteStream(r.ctx, globalDirectorStream); err != nil {
+		t.Fatal(err)
+	}
+	pubEnv(t, r.ctx, r.gjs, clusterSubject, "m2", "REQUEST", "FOR ops-supervisor-g9-0\nx")
 	info, err := g.cons().Info(r.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dead, cancel := context.WithTimeout(r.ctx, time.Nanosecond) // the poll's own deadline has passed
-	defer cancel()
-	start := time.Now()
-	n := leaveOutDropped(dead, tierCounts{global: 1, g: g, ginfo: info})
-	if time.Since(start) > noticeCueBudget+time.Second {
-		t.Errorf("the poll took %v", time.Since(start))
-	}
-	if n != 1 {
+	start = time.Now()
+	if n := leaveOutDropped(r.ctx, tierCounts{global: 1, g: g, ginfo: info}); n != 1 {
 		t.Errorf("the cue counts %d, want 1: a notice not sent leaves the message counted", n)
+	}
+	if time.Since(start) > streamReadTimeout+time.Second {
+		t.Errorf("the count took %v", time.Since(start))
 	}
 }
 
