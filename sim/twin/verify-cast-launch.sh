@@ -891,6 +891,7 @@ while [[ "${1:-}" == -S || "${1:-}" == -L ]]; do shift 2; done
 case "${1:-}" in
   capture-pane) [[ -f "$FAKE/hang_capture" ]] && sleep 8
                 [[ -f "$FAKE/fail_capture" ]] && exit 1
+                [[ -f "$FAKE/fail_first2" ]] && (( $(grep -c '^capture-pane' "$FAKE/calls") <= 2 )) && exit 1
                 [[ -f "$FAKE/fail_capture_after_press" && -f "$FAKE/keys" ]] && exit 1
                 if [[ -f "$FAKE/late_dialog" && ! -f "$FAKE/slept" ]]; then
                   # the dialog is due $d s after the first capture; captures before the last 8 s of
@@ -902,7 +903,8 @@ case "${1:-}" in
                   touch "$FAKE/slept"; sleep "$(awk -v w="$w" 'BEGIN { if (w < 0) w = 0; printf "%.3f", w }')"
                 fi
                 [[ -f "$FAKE/slow_capture" && -f "$FAKE/keys" ]] && sleep 0.3
-                if [[ -f "$FAKE/pressed" ]]; then cat "$FAKE/after"; else cat "$FAKE/before"; fi ;;
+                if [[ -f "$FAKE/pressed" ]]; then cat "$FAKE/after"; else cat "$FAKE/before"; fi
+                : > "$FAKE/read_done" ;;  # written after the read, so a swap can wait on the read itself
   send-keys) echo "$*" >> "$FAKE/keys"; [[ -f "$FAKE/hang_press" ]] && sleep 30
              [[ -f "$FAKE/slow_press" ]] && sleep 1.5
              [[ -f "$FAKE/never_gone" ]] || touch "$FAKE/pressed" ;;
@@ -1057,6 +1059,9 @@ swap_later "$late_due"; HSTARTUP=$((60 + DL_EXTRA + ${late_due%.*})); hrun 2; HS
 [[ "$hrc" == 0 && "$(nkeys)" == 1 && "$hout" == *"devch: dismissed, composer reached"* ]] \
   && ok "devch: a dialog that appears after the deadline, on a pane that showed only the launcher's lines, still gets its one key" \
   || bad "devch: dialog after the deadline" "rc=$hrc keys=$(nkeys) out=$hout"
+# the helper's two-line "drawn" statement, as the mutants below must quote it
+DRAWN_LINE='drawn = (seen and any(ln.strip() for ln in below)) or \
+                (banner_seen and not seen and any(ln.strip() for ln in text.splitlines()))'
 m1="$(mutant clockfromfirst 'if start is None and drawn:' 'if start is None and text is not None:')" || m1=""
 if [[ -n "$m1" ]]; then
   hreset; launcher_screen > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
@@ -1072,7 +1077,7 @@ HSTARTUP=$((3 + DL_EXTRA)); hrun 1; HSTARTUP=""
 [[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"devch: gave up after $((3 + DL_EXTRA)) s, claude had drawn nothing past the launcher output"*"role/supervisor"* ]] \
   && ok "devch: a pane that shows only the launcher's lines is given the startup ceiling, and the give-up line says claude had drawn nothing" \
   || bad "devch: launcher-only pane" "rc=$hrc keys=$(nkeys) out=$hout"
-m2="$(mutant launcheronly 'drawn = (seen and any(ln.strip() for ln in below)) or (banner_seen and not seen)' 'drawn = True')" || m2=""
+m2="$(mutant launcheronly "$DRAWN_LINE" 'drawn = True')" || m2=""
 if [[ -n "$m2" ]]; then
   hreset; launcher_screen > "$fake/before"
   HSTARTUP=$((3 + DL_EXTRA)); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m2"; hrun 1; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""
@@ -1210,7 +1215,7 @@ t0=$SECONDS; HSTARTUP=$((3 + DL_EXTRA)); hrun 1; HSTARTUP=""
   && ok "devch: a blank pane is polled past the deadline to the startup ceiling" \
   || bad "devch: blank pane, ceiling longer than the deadline" "rc=$hrc secs=$((SECONDS - t0)) out=$hout"
 
-m6="$(mutant blankdrawn 'drawn = (seen and any(ln.strip() for ln in below)) or (banner_seen and not seen)' 'drawn = True')" || m6=""
+m6="$(mutant blankdrawn "$DRAWN_LINE" 'drawn = True')" || m6=""
 if [[ -n "$m6" ]]; then
   hreset; : > "$fake/before"
   HSTARTUP=$((3 + DL_EXTRA)); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m6"; hrun 1; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""
@@ -1219,18 +1224,72 @@ if [[ -n "$m6" ]]; then
     || bad "control: blank pane read as drawn" "rc=$hrc out=$hout"
 else bad "control: blank-pane mutant could not be built"; fi
 
+# the banner was seen and a clear left the screen blank: nothing has been drawn, so the startup
+# ceiling runs and the short deadline does not (director#858 review M3)
+hreset; banner_line > "$fake/before"
+( n=0; until [[ -f "$fake/read_done" ]] || (( ++n > 600 )); do sleep 0.1; done; sleep 1; : > "$fake/before.new"; mv -f "$fake/before.new" "$fake/before" ) & swap_pid=$!
+HSTARTUP=$((3 + DL_EXTRA)); hrun 1; HSTARTUP=""; wait "$swap_pid"
+[[ "$hrc" == 1 && "$hout" == *"devch: gave up after $((3 + DL_EXTRA)) s, claude had drawn nothing past the launcher output"* ]] \
+  && ok "devch: a banner that was seen and then cleared to a blank screen is not a claude screen" \
+  || bad "devch: banner then blank screen" "rc=$hrc out=$hout"
+m8="$(mutant blankgone '(banner_seen and not seen and any(ln.strip() for ln in text.splitlines()))' '(banner_seen and not seen)')" || m8=""
+if [[ -n "$m8" ]]; then
+  hreset; banner_line > "$fake/before"
+  ( n=0; until [[ -f "$fake/read_done" ]] || (( ++n > 600 )); do sleep 0.1; done; sleep 1; : > "$fake/before.new"; mv -f "$fake/before.new" "$fake/before" ) & swap_pid=$!
+  HSTARTUP=$((3 + DL_EXTRA)); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m8"; hrun 1; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""; wait "$swap_pid"
+  [[ "$hrc" == 1 && "$hout" == *"devch: gave up after $((1 + DL_EXTRA)) s, last screen was (blank)"* ]] \
+    && ok "control: a helper that counts a blank screen after the banner as drawn starts the short deadline on it" \
+    || bad "control: banner then blank, counted as drawn" "rc=$hrc out=$hout"
+else bad "control: blank-after-banner mutant could not be built"; fi
+
+# N2: a seat whose banner the helper never saw, and which reached its composer, is not a give-up
+hreset; composer_screen > "$fake/before"; : > "$fake/composer_now"
+HSTARTUP=$((2 + DL_EXTRA)); HEXTRA=(--failed-file "$fake/failed.log" --seat s1); hrun 1; HSTARTUP=""; HEXTRA=()
+[[ "$hrc" == 0 && "$hout" == *"devch: composer reached, no dialog seen"* && ! -s "$fake/failed.log" ]] \
+  && ok "devch: at the startup ceiling a pane that holds the composer is done, and nothing is written" \
+  || bad "devch: composer at the startup ceiling" "rc=$hrc out=$hout log=$(cat "$fake/failed.log" 2>/dev/null)"
+m9="$(mutant ceilingnocheck 'if pane.composer_empty(checker):
+                say("devch: composer reached, no dialog seen")
+                return 0
+            say("devch: gave up after %g s, claude had drawn nothing' 'if False:
+                say("devch: composer reached, no dialog seen")
+                return 0
+            say("devch: gave up after %g s, claude had drawn nothing')" || m9=""
+if [[ -n "$m9" ]]; then
+  hreset; composer_screen > "$fake/before"; : > "$fake/composer_now"
+  HSTARTUP=$((2 + DL_EXTRA)); HEXTRA=(--failed-file "$fake/failed.log" --seat s1); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m9"; hrun 1; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""; HEXTRA=()
+  [[ "$hrc" == 1 && -s "$fake/failed.log" ]] \
+    && ok "control: a helper that skips the composer check at the ceiling logs a seat at its composer as a give-up" \
+    || bad "control: no composer check at the ceiling" "rc=$hrc out=$hout"
+else bad "control: ceiling-no-check mutant could not be built"; fi
+
+# N6: a give-up after failing captures says how many failed
+hreset; printf '%s\n' ' loading' | under_banner > "$fake/before"; : > "$fake/fail_first2"
+hrun 1
+[[ "$hrc" == 1 && "$hout" =~ \;\ ([0-9]+)\ of\ ([0-9]+)\ captures\ failed && "${BASH_REMATCH[1]}" -ge 1 && "${BASH_REMATCH[1]}" -lt "${BASH_REMATCH[2]}" ]] \
+  && ok "devch: a give-up during failing captures says how many captures failed" \
+  || bad "devch: give-up during failing captures" "rc=$hrc out=$hout"
+m10="$(mutant nofailcount 'return "; %d of %d captures failed" % (failed, captures) if failed else ""' 'return ""')" || m10=""
+if [[ -n "$m10" ]]; then
+  hreset; printf '%s\n' ' loading' | under_banner > "$fake/before"; : > "$fake/fail_first2"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m10"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+  [[ "$hrc" == 1 && "$hout" != *"captures failed"* ]] \
+    && ok "control: a helper that does not count failed captures gives up without saying so" \
+    || bad "control: failed captures uncounted" "rc=$hrc out=$hout"
+else bad "control: no-failure-count mutant could not be built"; fi
+
 # the banner was seen and is gone: claude has redrawn the screen, so the short deadline runs
 hreset; banner_line > "$fake/before"
-( n=0; until grep -q 'capture-pane' "$fake/calls" 2>/dev/null || (( ++n > 600 )); do sleep 0.1; done; sleep 1; trust_screen > "$fake/before.new"; mv -f "$fake/before.new" "$fake/before" ) & swap_pid=$!
+( n=0; until [[ -f "$fake/read_done" ]] || (( ++n > 600 )); do sleep 0.1; done; sleep 1; trust_screen > "$fake/before.new"; mv -f "$fake/before.new" "$fake/before" ) & swap_pid=$!
 t0=$SECONDS; HSTARTUP=$((30 + MARGIN_EXTRA * 2)); hrun 2; HSTARTUP=""; wait "$swap_pid"
 [[ "$hrc" == 1 && "$hout" == *"devch: gave up after $((2 + DL_EXTRA)) s, last screen was Do you trust the files"* && $((SECONDS - t0)) -lt $((8 + MARGIN_EXTRA)) ]] \
   && ok "devch: a banner that was seen and has gone means claude has drawn, so the short deadline runs" \
   || bad "devch: banner seen then gone" "rc=$hrc secs=$((SECONDS - t0)) out=$hout"
 
-m7="$(mutant forgetbanner 'drawn = (seen and any(ln.strip() for ln in below)) or (banner_seen and not seen)' 'drawn = seen and any(ln.strip() for ln in below)')" || m7=""
+m7="$(mutant forgetbanner "$DRAWN_LINE" 'drawn = seen and any(ln.strip() for ln in below)')" || m7=""
 if [[ -n "$m7" ]]; then
   hreset; banner_line > "$fake/before"
-  ( n=0; until grep -q 'capture-pane' "$fake/calls" 2>/dev/null || (( ++n > 600 )); do sleep 0.1; done; sleep 1; trust_screen > "$fake/before.new"; mv -f "$fake/before.new" "$fake/before" ) & swap_pid=$!
+  ( n=0; until [[ -f "$fake/read_done" ]] || (( ++n > 600 )); do sleep 0.1; done; sleep 1; trust_screen > "$fake/before.new"; mv -f "$fake/before.new" "$fake/before" ) & swap_pid=$!
   t0=$SECONDS; HSTARTUP=$((3 + DL_EXTRA)); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m7"; hrun 2; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""; wait "$swap_pid"
   [[ "$hrc" == 1 && "$hout" == *"claude had drawn nothing past the launcher output"* ]] \
     && ok "control: a helper that forgets it saw the banner waits for the startup ceiling on the screen claude drew" \
@@ -1249,13 +1308,14 @@ hrun 1
 rt_tmux=""
 IFS=: read -ra rt_path_parts <<< "$PATH"
 for d in "${rt_path_parts[@]}" /opt/homebrew/bin /usr/local/bin /usr/bin; do
-  [[ "$d" != "$root/bin" && -x "$d/tmux" ]] && { rt_tmux="$d/tmux"; break; }
+  [[ "${VERIFY_NO_TMUX:-}" != 1 && "$d" != "$root/bin" && -x "$d/tmux" ]] && { rt_tmux="$d/tmux"; break; }
 done
 if [[ -z "$rt_tmux" ]]; then
   skp "devch: real tmux cases (wrapped launcher lines, launcher stderr above the dialog)" "no tmux on PATH"
 else
-  rt_dir="$(mktemp -d "${TMPDIR:-/tmp}/dvt.XXXXXX")"; rt_path="$(dirname "$rt_tmux"):/usr/bin:/bin"
+  rt_dir="$(mktemp -d "$root/dvt.XXXXXX")"; rt_path="$(dirname "$rt_tmux"):/usr/bin:/bin"
   rt() { env -i PATH="$rt_path" HOME="$root" TMUX_TMPDIR="$rt_dir" tmux -L devt -f /dev/null "$@"; }
+  rt_reset() { hreset; hrc=unset; hout=unset; }  # a case whose run never happens then fails its own check
   rt_pane() { # $1 = the pane's script; prints the pane id of a detached 80x24 session running it
     rt kill-server >/dev/null 2>&1 || true
     rt new-session -d -x 80 -y 24 -s t "bash $1" && rt list-panes -t t -F '#{pane_id}'
@@ -1267,10 +1327,10 @@ else
       DIRECTOR_DEVCH_COMPOSER_CHECK="$root/bin/composer-check-stub" \
       "$HELPER_RUN" --pane "$1" --tmux-arg=-L --tmux-arg=devt 2>&1)" || hrc=$?
   }
-  rt_notice='x'; rt_notice="$(printf 'x%.0s' $(seq 1 150))"
+  rt_notice="$(printf 'x%.0s' $(seq 1 150))"
   rt_head="printf 'director-mcp: notice %s\n' '$rt_notice' >&2; printf '%s\n' 'cast-launch: seat-under-test -> role/builder identity=none as agent://t/x on h:1, cwd /w' >&2"
   # (a) the wrapped launcher lines and the banner, and no claude: nothing has been drawn
-  hreset; : > "$fake/composer_now"
+  rt_reset
   printf '%s\nsleep 40\n' "$rt_head" > "$rt_dir/a.sh"
   pid="$(rt_pane "$rt_dir/a.sh")" && sleep 1 && rt_run "$pid" $((3 + DL_EXTRA)) 1
   rt kill-server >/dev/null 2>&1 || true
@@ -1280,32 +1340,34 @@ else
   # (b) the launcher's stderr above the dialog: one key, once
   # the composer-check stub says "empty" only once the pane itself has drawn the composer: a stub that
   # always said so would end the run on the blank moment between the clear and the dialog
-  hreset
+  rt_reset
   printf '%s\nsleep 0.5\n' "$rt_head" > "$rt_dir/b.sh"
   { echo "printf '\\033[2J\\033[H'"; echo "cat <<'EOF'"; good_dialog; echo "EOF"; echo "read -r -n1 k; printf '%s' \"\$k\" > '$rt_dir/key'"; echo ": > '$fake/composer_now'"; echo "printf '\\033[2J\\033[H'"; echo "cat <<'EOF'"; composer_screen; echo "EOF"; echo "sleep 40"; } >> "$rt_dir/b.sh"
-  rm_key="$rt_dir/key"; : > "$rm_key"
+  : > "$rt_dir/key"
   pid="$(rt_pane "$rt_dir/b.sh")" && rt_run "$pid" $((20 + MARGIN_EXTRA)) $((20 + MARGIN_EXTRA))
   rt kill-server >/dev/null 2>&1 || true
   [[ "$hrc" == 0 && "$(cat "$rt_dir/key")" == 1 && "$hout" == *"devch: dismissed, composer reached"* ]] \
     && ok "devch: real tmux, width 80: the dialog drawn below the launcher's stderr gets its one key, and the pane receives it" \
     || bad "devch: real tmux, dialog below launcher stderr" "rc=$hrc key=$(cat "$rt_dir/key") out=$hout"
   # (c) the launcher's lines above another claude screen: no key, the deadline runs, the line names that screen
-  hreset
+  rt_reset
   { printf '%s\nsleep 0.5\n' "$rt_head"; echo "cat <<'EOF'"; trust_screen; echo "EOF"; echo "sleep 40"; } > "$rt_dir/c.sh"
   pid="$(rt_pane "$rt_dir/c.sh")" && rt_run "$pid" $((20 + MARGIN_EXTRA)) $((2 + DL_EXTRA))
   rt kill-server >/dev/null 2>&1 || true
   [[ "$hrc" == 1 && "$hout" == *"devch: gave up after $((2 + DL_EXTRA)) s, last screen was Do you trust the files in this folder?"* ]] \
     && ok "devch: real tmux, width 80: the launcher's lines above a claude screen are not mistaken for it, and the screen is named" \
     || bad "devch: real tmux, launcher lines above a trust screen" "rc=$hrc out=$hout"
-  # control: a helper that reads a capture without -J mistakes the wrapped notice for a claude screen
+  # control: a helper that reads a capture without -J mistakes the banner's wrapped tail for a claude screen.
+  # The test banner is 88 characters, so at width 80 ", cwd /w" lands on a row below its first row; the
+  # notice above the banner never counts either way. Such a helper starts the short deadline and names that row.
   m5="$(mutant nojoin '"capture-pane", "-p", "-J", "-t"' '"capture-pane", "-p", "-t"')" || m5=""
   if [[ -n "$m5" ]]; then
-    hreset; : > "$fake/composer_now"
+    rt_reset
     printf '%s\nsleep 40\n' "$rt_head" > "$rt_dir/a2.sh"
-    pid="$(rt_pane "$rt_dir/a2.sh")" && sleep 1 && HELPER_SAVE="$HELPER_RUN" && HELPER_RUN="$m5" && rt_run "$pid" $((3 + DL_EXTRA)) 1; HELPER_RUN="$HELPER_SAVE"
+    pid="$(rt_pane "$rt_dir/a2.sh")" && sleep 1 && HELPER_SAVE="$HELPER_RUN" && HELPER_RUN="$m5" && rt_run "$pid" $((3 + DL_EXTRA)) $((1 + DL_EXTRA)); HELPER_RUN="$HELPER_SAVE"
     rt kill-server >/dev/null 2>&1 || true
-    [[ "$hrc" == 0 || "$hout" != *"claude had drawn nothing"* ]] \
-      && ok "control: a helper that captures without -J takes the wrapped launcher lines for a claude screen" \
+    [[ "$hrc" == 1 && "$hout" == *"devch: gave up after $((1 + DL_EXTRA)) s, last screen was , cwd /w"* ]] \
+      && ok "control: a helper that captures without -J takes the wrapped tail of the banner for a claude screen" \
       || bad "control: capture without -J" "rc=$hrc out=$hout"
   else bad "control: no-join mutant could not be built"; fi
 fi
@@ -1481,7 +1543,11 @@ fi
 fi # devch_too_slow == 0
 if [[ "${VERIFY_ONLY:-}" == devch ]]; then
   echo "$(grep -c '^P$' "$tally") passed, $(grep -c '^F$' "$tally") failed"
-  [[ "$(grep -c '^F$' "$tally")" == 0 ]]
+  [[ "$(grep -c '^F$' "$tally")" == 0 ]] || exit 1
+  if [[ "$(grep -c '^S$' "$tally")" != 0 ]]; then
+    echo "verify-cast-launch: a skipped case fails the run unless VERIFY_ALLOW_SKIP=1 is set" >&2
+    [[ "${VERIFY_ALLOW_SKIP:-}" == 1 ]] || exit 1
+  fi
   exit
 fi
 
@@ -2526,7 +2592,13 @@ if ! pass="$(tally_count P)" || ! fail="$(tally_count F)"; then
   echo "verify-cast-launch: the tally $tally could not be counted, so the counts cannot be trusted" >&2
   exit 1
 fi
-skipped="$(tally_count S)" || skipped=0
-(( skipped == 0 )) || echo "$skipped case(s) skipped, neither passed nor failed (see the SKIP lines)"
+if ! skipped="$(tally_count S)"; then
+  echo "verify-cast-launch: the tally $tally could not be counted for skips, so the counts cannot be trusted" >&2
+  exit 1
+fi
 echo "$pass passed, $fail failed"
+if (( skipped > 0 )); then
+  echo "$skipped case(s) skipped, neither passed nor failed (see the SKIP lines)"
+  [[ "${VERIFY_ALLOW_SKIP:-}" == 1 ]] || { echo "verify-cast-launch: a skipped case fails the run unless VERIFY_ALLOW_SKIP=1 is set" >&2; exit 1; }
+fi
 [[ $fail -eq 0 ]]

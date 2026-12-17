@@ -171,6 +171,23 @@ else
   bad "lost tally: the verifier prints a message naming the tally" "no line mentions the tally; last line: $(tail -1 "$logC")"
 fi
 
+# --- D. a skipped case fails the run unless VERIFY_ALLOW_SKIP=1 (director#858 review M1) ------
+# VERIFY_NO_TMUX=1 makes the real-tmux cases skip, as on a host with no tmux. Block D-1 only.
+logD="$scratch/skip.log"; vrc=0
+VERIFY_ONLY=devch VERIFY_NO_TMUX=1 bash "$verifier" > "$logD" 2>&1 || vrc=$?
+if grep -q '^SKIP devch: real tmux cases' "$logD" && (( vrc != 0 )) && grep -q 'VERIFY_ALLOW_SKIP=1' "$logD"; then
+  ok "skip: a skipped case fails the run and says how to opt in (exit $vrc)"
+else
+  bad "skip: a skipped case fails the run" "exit $vrc; skip line: $(grep -c '^SKIP' "$logD" || true); last line: $(tail -1 "$logD")"
+fi
+logD2="$scratch/skip-allowed.log"; vrc=0
+VERIFY_ONLY=devch VERIFY_NO_TMUX=1 VERIFY_ALLOW_SKIP=1 bash "$verifier" > "$logD2" 2>&1 || vrc=$?
+if grep -q '^SKIP devch: real tmux cases' "$logD2" && (( vrc == 0 )); then
+  ok "skip: with VERIFY_ALLOW_SKIP=1 the same skip is allowed (exit 0)"
+else
+  bad "skip: VERIFY_ALLOW_SKIP=1 allows a skip" "exit $vrc; last line: $(tail -1 "$logD2")"
+fi
+
 if (( fail > 0 )); then
   echo "$fail failed"
   exit 1

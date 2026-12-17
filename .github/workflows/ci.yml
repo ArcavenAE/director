@@ -4,7 +4,9 @@
 #     in the hub-verifiers job (it runs in CI only, never on a fleet host). draft-sweep and its verifier live in skills/director/scripts/.
 #   - sim/twin/verify-cast-roles-test.sh runs in the cast-roles job over fixtures only; the real
 #     manifests are in a private repository, so run sim/twin/verify-cast-roles.sh on them by hand.
-#   - sim/twin/verify-cast-launch.sh runs in full in the cast-launch job, on stubs only; the recipes
+#   - sim/twin/verify-cast-launch.sh runs in full in the cast-launch job: stubs for claude, the shim,
+#     the wardrobe root and slice.sh, and a real tmux on a private server for the pane-wrap cases (the job
+#     installs tmux, and a skipped case fails the run); the recipes
 #     job also runs its cases 4 and 6 as a data table (sim/twin/parity-table.sh) against cast-launch.sh.
 #   - probe/: 23 shell scripts, 8 of them verify-*.sh, most of which need a live broker or
 #     hub and the nats CLI, and a second Go module (probe/leaf-fabric/fabtool)
@@ -147,10 +149,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install tmux
+        # The real-tmux cases check that a wrapped launcher line is read joined (capture-pane -J),
+        # which the fake tmux cannot show. Without tmux those cases skip, and a skip fails the run.
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends tmux
+
       - name: Run every cast-launch case against cast-launch.sh
-        # Claude, the shim, tmux, the wardrobe root and slice.sh are all stubs, and the
-        # script runs under env -i with its own scratch home, so nothing connects and
-        # no session is cast. It exits nonzero on any miss.
+        # Claude, the shim, the wardrobe root and slice.sh are stubs, and the pane-wrap cases use a
+        # real tmux on a private server and socket in scratch. The script runs under env -i with its own
+        # scratch home, so nothing connects to a live host and no session is cast. It exits nonzero on
+        # any miss and on any skipped case.
         run: bash sim/twin/verify-cast-launch.sh
 
   cast-roles:
