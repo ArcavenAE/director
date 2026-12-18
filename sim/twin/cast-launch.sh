@@ -681,19 +681,21 @@ if [[ -n "$cue_how" ]]; then
     # Armed means the file exists, empty until a helper gives up, so a missing file means no launcher writing to
     # this directory has armed (director#864). The file is shared, so its presence says only that some launcher
     # here armed; the launch banner's note says whether this launch did. An append open creates it and never
-    # truncates the lines already there. The helper starts only if both opens succeed: its own log, which
-    # the helper's output redirection needs and which is checked first so a failure creates no devch-failed.log,
-    # and the shared file.
-    if ! : >>"$devch_log" 2>/dev/null; then
+    # truncates the lines already there. The helper starts only if both opens succeed: its own log, opened
+    # once on descriptor 8 and handed to the helper, so no second open of the path can fail after the banner
+    # says armed; it is checked first so a failure creates no devch-failed.log. Then the shared file.
+    if ! { exec 8>>"$devch_log"; } 2>/dev/null; then
       devch_note=", devch helper not armed, helper log not opened"
     elif : >>"$devch_failed" 2>/dev/null; then
       ( "$devch" --pane "$TMUX_PANE" --tmux-arg=-S "--tmux-arg=${TMUX%%,*}" \
           --failed-file "$devch_failed" --seat "${MARVEL_SESSION:-$DIRECTOR_AGENT_ID}" \
-          >>"$devch_log" 2>&1 </dev/null & )
+          >&8 2>&1 </dev/null 8>&- & )
       devch_note=", devch helper armed"
     else
       devch_note=", devch helper not armed, failed log not created"
     fi
+    # The parent's copy of the helper's log descriptor is closed here, so the exec below does not pass it on.
+    exec 8>&-
   else
     devch_note=", devch helper not armed (it needs dismiss-devch beside this launcher, a tmux pane and tmux on PATH)"
   fi
