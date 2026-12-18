@@ -169,6 +169,7 @@ fixtures() {
   done
   printf '%s\n' 'class Marvel < Formula' '  version "0.1.0-alpha.1"' 'end' >"$FIX/marvel.rb"
   unread '[]'
+  : >"$FIX/devch-failed.log"
 }
 unread() { # unread ROWS: the durables director-mcp unread reports; each row is {agent_id, state, age, over}
   jq -n -c --argjson r "$1" '{stream: "AGENT_INBOX", read_at: "2026-10-21T00:05:00Z", older_than: "5m0s",
@@ -186,6 +187,7 @@ run() { # run [VAR=value ...]
   env -i HOME="$root/home" PATH="$root/bin:/usr/bin:/bin:/opt/homebrew/bin" LANG=C TMPDIR="$root" \
     DIRECTOR_STATE="$state" FB_FIX="$FIX" FREEBUSY_TEST_CLOCK=1 FREEBUSY_NOW="$NOW" \
     FREEBUSY_TAP_FORMULA="$FIX/marvel.rb" \
+    FREEBUSY_DEVCH_FAILED="$FIX/devch-failed.log" \
     FREEBUSY_ASKS_MAX_AGE=900 FREEBUSY_CALL_TIMEOUT=4 "$@" "$b" "$FB" 2>"$root/err"
   echo $? >"$root/rc"
   set -e
@@ -942,12 +944,90 @@ case_no_marvel() {
   grep -q 'GAP roster: director-mcp roster' <<<"$out" && [[ "$(wc -l <"$state/freebusy/seats.jsonl" | tr -d ' ')" == 0 ]] && ok "E1 an unreadable roster is a GAP and lists no seat" || bad "E1 roster gap" "$out"
 }
 
+# --- devch give-ups (director#859): the launcher's devch-failed.log, read on this host only ---
+dv_line() { printf '%s seat=%s exit=%s %s\n' "$1" "$2" "$3" "${4:-the dialog was still showing}"; }
+dv_presence() { # dv_presence AGENT TS: the seat's presence row in the unread read freebusy already makes
+  jq -c --arg a "$1" --arg t "$2" '.durables |= map(if .agent_id == $a then .presence = {key: ("presence." + $a), state: "live", ts: $t, rev: "1"} else . end)' \
+    "$FIX/unread.json" >"$FIX/unread.json.new" && mv "$FIX/unread.json.new" "$FIX/unread.json"
+}
+dv_class() { hval seat ".seat==\"$1\"" .class; }
+case_devch() {
+  local base=(FREEBUSY_DIRECTOR_MCP="$root/bin/director-mcp") out sha T1=2026-10-20T23:50:00Z T2=2026-10-20T23:55:00Z T3=2026-10-21T00:00:00Z T4=2026-10-21T00:03:00Z
+  local row='[{"agent_id":"crew-builder-2","state":"live","age":0,"over":false}]'
+  # D1 a give-up line and no presence row at all: held, class devch-give-up, source devch-log
+  fixtures; new_state; conf3; unread "$row"
+  dv_line "$T3" crew-builder-2 3 >"$FIX/devch-failed.log"
+  sha="$(shasum -a 256 "$FIX/devch-failed.log" | cut -d' ' -f1)"
+  out="$(run "${base[@]}")"
+  [[ "$(cat "$root/rc")" == 0 ]] && ok "D1 exits 0" || bad "D1 exits 0"
+  [[ "$(dv_class crew-builder-2)" == devch-give-up ]] && ok "D1 a give-up with no later presence reads held at the dev-channels prompt" || bad "D1 held" "$(hrows seat)"
+  [[ "$(hval seat '.seat=="crew-builder-2"' .source)" == devch-log && "$(hval seat '.seat=="crew-builder-2"' .reason)" == "exit 3" ]] && ok "D1 its source is devch-log and its reason names the exit" || bad "D1 source" "$(hrows seat)"
+  grep -q '1 blocked' <<<"$out" && ok "D1 the count line counts it as blocked" || bad "D1 count" "$out"
+  grep -q 'devch.*this host' <<<"$out" && ok "D1 the output says the file is read on this host only" || bad "D1 scope note" "$out"
+  [[ "$(shasum -a 256 "$FIX/devch-failed.log" | cut -d' ' -f1)" == "$sha" ]] && ok "D1 the log is left as it was" || bad "D1 log changed"
+  ! grep -q -v -E '^(unread --json( --older-than 300s| --global)?|asks --json)$' "$FIX/mcp.log" && ok "D1 no bus read beyond the ones freebusy already makes" || bad "D1 new bus read" "$(cat "$FIX/mcp.log")"
+  # D2 a presence row newer than the line: not held; an older one: still held
+  dv_presence crew-builder-2 "$T4"
+  out="$(run "${base[@]}")"
+  [[ -z "$(dv_class crew-builder-2)" ]] && ok "D2 a fresh presence row newer than the give-up clears it" || bad "D2 cleared" "$(hrows seat)"
+  unread "$row"; dv_presence crew-builder-2 "$T2"
+  out="$(run "${base[@]}")"
+  [[ "$(dv_class crew-builder-2)" == devch-give-up ]] && ok "D2 a presence row older than the give-up does not clear it" || bad "D2 older presence" "$(hrows seat)"
+  # D3 two lines for one seat: the latest by time decides, whatever the file order
+  unread "$row"; dv_presence crew-builder-2 "$T2"
+  { dv_line "$T3" crew-builder-2 3; dv_line "$T1" crew-builder-2 2; } >"$FIX/devch-failed.log"
+  out="$(run "${base[@]}")"
+  [[ "$(dv_class crew-builder-2)" == devch-give-up && "$(hval seat '.seat=="crew-builder-2"' .reason)" == "exit 3" ]] && ok "D3 the later line decides when it is first in the file" || bad "D3 order" "$(hrows seat)"
+  unread "$row"; dv_presence crew-builder-2 "$T4"
+  { dv_line "$T1" crew-builder-2 2; dv_line "$T3" crew-builder-2 3; } >"$FIX/devch-failed.log"
+  out="$(run "${base[@]}")"
+  [[ -z "$(dv_class crew-builder-2)" ]] && ok "D3 presence newer than the latest line clears the seat" || bad "D3 cleared" "$(hrows seat)"
+  # D4 a missing file is a GAP, never none held
+  rm -f "$FIX/devch-failed.log"; unread "$row"
+  out="$(run "${base[@]}")"
+  grep -q 'GAP devch: .*not readable' <<<"$out" && ok "D4 a missing log is a GAP" || bad "D4 gap" "$out"
+  [[ -z "$(dv_class crew-builder-2)" ]] && ok "D4 and no seat is listed held from it" || bad "D4 held" "$(hrows seat)"
+  # D5 a malformed line is skipped and counted, and the good line beside it still counts
+  { echo 'not a log line'; dv_line "$T3" crew-builder-2 4; echo "2026-10-21T00:00:00Z seat=crew-builder-2 exit=x broken"; } >"$FIX/devch-failed.log"
+  out="$(run "${base[@]}")"
+  grep -q 'devch: 2 malformed lines skipped' <<<"$out" && ok "D5 malformed lines are skipped and counted" || bad "D5 count" "$out"
+  [[ "$(dv_class crew-builder-2)" == devch-give-up ]] && ok "D5 the good line still counts" || bad "D5 good line" "$(hrows seat)"
+  # D6 a seat named only in another cluster's rows, or in none, is not judged from this host's file
+  { dv_line "$T3" ops-supervisor-1 1; dv_line "$T3" desk-reviewer-1 1; dv_line "$T3" no-such-seat 1; } >"$FIX/devch-failed.log"
+  out="$(run "${base[@]}")"
+  [[ -z "$(hrows seat)" ]] && ok "D6 a seat of another cluster, or of none, is not judged held" || bad "D6 judged" "$(hrows seat)"
+  # D7 an empty file holds nobody and is no GAP
+  : >"$FIX/devch-failed.log"
+  out="$(run "${base[@]}")"
+  [[ -z "$(hrows seat)" ]] && ! grep -q 'GAP devch' <<<"$out" && ok "D7 an empty log is neither a hold nor a GAP" || bad "D7 empty" "$out"
+  # D8 presence unreadable while a give-up awaits judging: a GAP, and nothing is called held
+  dv_line "$T3" crew-builder-2 3 >"$FIX/devch-failed.log"; touch "$FIX/unread.fail"
+  out="$(run "${base[@]}")"; rm -f "$FIX/unread.fail"
+  grep -q 'GAP devch: .*presence' <<<"$out" && [[ -z "$(dv_class crew-builder-2)" ]] && ok "D8 with presence unread the give-up is a GAP, not a hold" || bad "D8 presence gap" "$out"
+  # D9 the seat must be running on this host's cluster
+  fixtures; new_state; conf3
+  sess alpha.sessions 'wsa crew builder crew-builder-2 4m 0% stopped healthy'
+  dv_line "$T3" crew-builder-2 3 >"$FIX/devch-failed.log"
+  out="$(run "${base[@]}")"
+  [[ -z "$(dv_class crew-builder-2)" ]] && ok "D9 a seat that is not running is not held" || bad "D9 stopped" "$(hrows seat)"
+  # D10 no marvel: the log is not judged, and the output says so
+  fixtures; new_state; conf3
+  dv_line "$T3" crew-builder-2 3 >"$FIX/devch-failed.log"
+  jq -n -c '{read_at: "2026-10-21T00:05:00Z", rows: [{agent_id: "crew-builder-2", team: "crew", role: "builder", instance: "01B", age_seconds: 20, fresh: true}]}' >"$FIX/roster.json"
+  jq -n -c '{durables: [{agent_id: "crew-builder-2", instance: "01B", live: true, pending: 0}]}' >"$FIX/unread.plain.json"
+  local nb="$root/bin-nomarvel-dv"
+  rm -rf "$nb"; mkdir -p "$nb"
+  for t in director-mcp bd gh ssh; do ln -s "$root/bin/$t" "$nb/$t"; done
+  out="$(run PATH="$nb:/usr/bin:/bin" "${base[@]}")"
+  grep -q 'devch: .*not read without marvel' <<<"$out" && [[ -z "$(dv_class crew-builder-2)" ]] && ok "D10 with no marvel the log is not judged, and the output says so" || bad "D10 roster mode" "$out"
+}
+
 for FB_BASH in $BASHES; do
   export FB_BASH
   echo "== $FB_BASH =="
   if ! "$FB_BASH" -n "$FB"; then bad "0  bash -n ($FB_BASH)"; else ok "0  bash -n passes ($FB_BASH)"; fi
   case_all_read; case_parked; case_cluster_down; case_asks; case_modes
-  case_no_writes; case_health; case_concurrent; case_hung_read; case_flow_and_turn; case_conf; case_formats; case_lock_age; case_empty_list; case_discovery; case_lock_min; case_over_bound; case_i467; case_no_marvel
+  case_no_writes; case_health; case_concurrent; case_hung_read; case_flow_and_turn; case_conf; case_formats; case_lock_age; case_empty_list; case_discovery; case_lock_min; case_over_bound; case_i467; case_no_marvel; case_devch
 done
 
 echo "$pass passed, $fail failed"
