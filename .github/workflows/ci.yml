@@ -1,5 +1,6 @@
 # What this workflow does not cover, so a green check is read for what it is:
-#   - scripts/: its verifiers (verify-install.sh and director-install) are not run here;
+#   - scripts/: its install and release verifiers run in the install-verifiers job (six scripts that touch only a
+#     temp dir); the other scripts/ verifiers are not run here, except
 #     verify-skill-ledger.sh is, in the skill-verifiers job, and verify-director-tape-bus.sh is,
 #     in the hub-verifiers job (it runs in CI only, never on a fleet host). draft-sweep and its verifier live in skills/director/scripts/.
 #   - sim/twin/verify-cast-roles-test.sh runs in the cast-roles job over fixtures only; the real
@@ -247,6 +248,47 @@ jobs:
           for f in probe/nats-global-tier/hub/verify-provision-raise.sh probe/nats-global-tier/hub/verify-start-provision.sh scripts/verify-director-tape-bus.sh; do
             echo "::group::${f}"
             if bash "$f"; then echo "ok ${f}"; else echo "::error file=${f}::${f} failed"; failed+=("$f"); fi
+            echo "::endgroup::"
+          done
+          if (( ${#failed[@]} )); then
+            printf 'failed: %s\n' "${failed[@]}"
+            exit 1
+          fi
+
+  install-verifiers:
+    name: Install and release verifiers (scratch only)
+    # First run is the first run: these nine were tried and six pass; they were chosen by reading each header ("touches only a temp
+    # dir", "network-free"), and none was run before this job existed. The three that failed on the first run
+    # (verify-install, verify-director-install, verify-director-install-release) are left out and fixed in
+    # their own changes.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Run each install verifier with bash
+        # One at a time, all of them even after a failure, each named before it runs, stopped after
+        # 120 seconds, with an empty stdin, so a hang names its script.
+        run: |
+          set -uo pipefail
+          failed=()
+          for f in \
+            scripts/verify-install-preflight.sh \
+            scripts/verify-install-fresh-home.sh \
+            scripts/verify-install-bin-links.sh \
+            scripts/director-install/verify-director-install-plugin.sh \
+            scripts/director-install/verify-director-install-skills.sh \
+            scripts/verify-publish-director-mcp-release.sh; do
+            echo "::group::${f}"
+            if timeout 120 bash "$f" < /dev/null; then echo "ok ${f}"; else echo "::error file=${f}::${f} failed"; failed+=("$f"); fi
             echo "::endgroup::"
           done
           if (( ${#failed[@]} )); then
