@@ -1708,7 +1708,7 @@ own="$(devch_ownlog)"
 mut_dir="$root/inst-nofailedfile"; mkdir -p "$mut_dir"
 python3 -I -c 'import sys
 s=open(sys.argv[1]).read()
-a="        --failed-file \"$(dirname \"$spawn_log\")/devch-failed.log\" --seat \"${MARVEL_SESSION:-$DIRECTOR_AGENT_ID}\" \\\n"
+a="        --failed-file \"$devch_failed\" --seat \"${MARVEL_SESSION:-$DIRECTOR_AGENT_ID}\" \\\n"
 assert s.count(a)==1
 open(sys.argv[2],"w").write(s.replace(a,""))' "$LAUNCH" "$mut_dir/cast-launch.sh" && cp "$HELPER" "$mut_dir/dismiss-devch" && chmod +x "$mut_dir/cast-launch.sh"
 if [[ -x "$mut_dir/cast-launch.sh" ]]; then

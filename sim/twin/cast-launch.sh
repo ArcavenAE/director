@@ -658,7 +658,9 @@ fi
 # reports into a log beside the spawn log. Every give-up the helper reports (exit 1 to 4)
 # also appends one line to devch-failed.log there (director#856): a log of helper give-ups whose
 # panes need a look. It is not a list of every seat left on the prompt: a helper that was killed,
-# a helper never armed, a failed write and a line nobody cleared are not in it. A bad
+# a helper never armed, a failed write and a line nobody cleared are not in it. The launcher
+# creates the file, empty, when it arms the helper (director#864), so a missing file means the
+# launcher never armed. A bad
 # DIRECTOR_DEVCH_* value (traceback, exit 1) and a bad argument (usage error, exit 2) reuse
 # codes the helper documents and are not written. Exit 1 also covers a trust or login screen. A seat with no cue starts no
 # helper, and its launch and spawn lines are unchanged.
@@ -673,9 +675,13 @@ if [[ -n "$cue_how" ]]; then
   devch="$(cd "$(dirname "$devch_src")" && pwd)/dismiss-devch"
   if [[ -x "$devch" && -n "${TMUX_PANE:-}" && -n "${TMUX:-}" ]] && command -v tmux >/dev/null 2>&1; then
     devch_log="$(dirname "$spawn_log")/devch-$DIRECTOR_AGENT_ID.log"
+    devch_failed="$(dirname "$spawn_log")/devch-failed.log"
     mkdir -p "$(dirname "$devch_log")" 2>/dev/null || true
+    # Armed means the file exists, empty until a helper gives up, so a missing file means the launcher never
+    # armed (director#864). An append open creates it and never truncates the lines already there.
+    : >>"$devch_failed" 2>/dev/null || true
     ( "$devch" --pane "$TMUX_PANE" --tmux-arg=-S "--tmux-arg=${TMUX%%,*}" \
-        --failed-file "$(dirname "$spawn_log")/devch-failed.log" --seat "${MARVEL_SESSION:-$DIRECTOR_AGENT_ID}" \
+        --failed-file "$devch_failed" --seat "${MARVEL_SESSION:-$DIRECTOR_AGENT_ID}" \
         >>"$devch_log" 2>&1 </dev/null & )
     devch_note=", devch helper armed"
   else
