@@ -295,7 +295,14 @@ names_keystroke_tool "$work/keystroke-probe" || miss "the keystroke scan does no
 if [[ -f "$twin/dismiss-devch" ]]; then
   grep -q 'send-keys' "$twin/dismiss-devch" || miss "dismiss-devch does not send its key with tmux send-keys"
   if grep -q -E 'xdotool|osascript|expect |yes \|' "$twin/dismiss-devch"; then miss "dismiss-devch names a keystroke tool other than tmux send-keys"; fi
-  if grep -q -E '"(Enter|C-m|C-j|KPEnter)"' "$twin/dismiss-devch"; then miss "dismiss-devch names Enter"; fi
+  # The dialog is answered with Enter alone: the one key is PRESS_KEY = "Enter", and no other key name or digit appears.
+  devch_key_rule_holds() { grep -q -E '^PRESS_KEY = "Enter"$' "$1" && ! grep -q -E '"(C-m|C-j|KPEnter|1)"' "$1"; }
+  devch_key_rule_holds "$twin/dismiss-devch" || miss "dismiss-devch does not name Enter as its one key, or it names another key"
+  # The check itself fires: a copy that names the digit, or C-m, is caught.
+  for badkey in '"1"' '"C-m"'; do
+    sed "s/^PRESS_KEY = .*/PRESS_KEY = $badkey/" "$twin/dismiss-devch" > "$work/devch-badkey"
+    if devch_key_rule_holds "$work/devch-badkey"; then miss "the dismiss-devch key check does not catch PRESS_KEY = $badkey"; fi
+  done
 fi
 
 # ---- marvel-role mode (director#461): a marvel role's own command, no role library ----
