@@ -41,9 +41,12 @@ import (
 // The sweep runs on the heartbeat ahead of the seat's own presence write, so one
 // tick is bounded (director#861 review): it pulls at most foreignSweepMax
 // messages, and it stops deciding foreignSweepBudget after the peek. Whatever it
-// does not reach is Nak'd and left for the next tick. With the peek's own
-// deadline, the roster read and the acks (one network round trip each), a tick
-// costs one presence scan plus at most foreignSweepMax acks, inside the budget.
+// does not reach is Nak'd and left for the next tick. The one roster read
+// (a presence scan) is made in the peek loop, before any pull, when decideOff
+// reaches a message that names only other seats. So a tick pays that scan
+// whether or not it pulls: a tick that finds foreign mail ahead of mail for the
+// seat pays it and pulls nothing. A tick that does pull adds at most
+// foreignSweepMax acks, inside the budget.
 var (
 	foreignSweepMax    = 100
 	foreignSweepBudget = 5 * time.Second
