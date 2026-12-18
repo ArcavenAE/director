@@ -1030,7 +1030,7 @@ case_devch() {
   touch "$FIX/unread.down"
   out="$(run "${base[@]}")"; rm -f "$FIX/unread.down"
   grep -q 'GAP devch: the presence rows were not read' <<<"$out" && [[ -z "$(dv_class crew-builder-2)" ]] && ok "D13 presence empty with exit 0 is a GAP, not a hold and not a clear" || bad "D13 down" "$out | $(hrows seat)"
-  echo '{"durables":["not an object"]}' >"$FIX/unread.json"
+  jq -c '.durables |= map(if .agent_id == "crew-builder-2" then .presence = "not an object" else . end)' "$FIX/unread.json" >"$FIX/unread.json.new" && mv "$FIX/unread.json.new" "$FIX/unread.json"
   out="$(run "${base[@]}")"
   grep -q 'GAP devch: .*could not be compared' <<<"$out" && [[ -z "$(dv_class crew-builder-2)" ]] && ok "D13 a presence read that cannot be compared is a GAP, never a hold" || bad "D13 compare" "$out | $(hrows seat)"
   # D14 only the seat's own presence clears it: a newer row on another seat, or on a seat whose name starts with it, does not
