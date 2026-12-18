@@ -82,6 +82,11 @@ type Bus struct {
 	stateMu sync.Mutex
 	state   string
 
+	// hbBeforeWrite is a test seam: when set, the heartbeat calls it once per
+	// tick after its slow work and before it writes presence, so a test can hold
+	// a tick at that point. It is nil outside tests.
+	hbBeforeWrite func()
+
 	// globalFirst is which tier a call takes waiting mail from first. It
 	// flips on every call, so a backlog on one tier cannot starve the other.
 	turnMu      sync.Mutex
@@ -2017,11 +2022,14 @@ func (b *Bus) setPresence(ctx context.Context, state string) (globalWarn string,
 	if b.holdRequestedState(state) {
 		state = stateCatchingUp
 	}
+	view := b.presenceView(ctx)
+	// The state and the local row change together under stateMu, so a heartbeat
+	// tick cannot write an older state after this call returns (director#866).
 	b.stateMu.Lock()
 	b.state = state
+	err = b.writePresenceView(ctx, state, view)
 	b.stateMu.Unlock()
-	view := b.presenceView(ctx)
-	if err := b.writePresenceView(ctx, state, view); err != nil {
+	if err != nil {
 		return "", err
 	}
 	return b.writeGlobalPresenceView(ctx, state, view), nil
@@ -2232,9 +2240,6 @@ func (b *Bus) heartbeat(ctx context.Context, every time.Duration, logf func(stri
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			b.stateMu.Lock()
-			s := b.state
-			b.stateMu.Unlock()
 			// A seat that has stopped polling still asks the broker whether its
 			// local durable exists, at the poll path's own rate (director#269).
 			b.inheritTick(ctx, logf)
@@ -2255,10 +2260,22 @@ func (b *Bus) heartbeat(ctx context.Context, every time.Duration, logf func(stri
 			// Mail the FOR filter proves foreign is acked here, so an idle seat
 			// that never pulls does not hold it (director#843).
 			b.sweepForeignTick(ctx, logf)
+			if h := b.hbBeforeWrite; h != nil {
+				h()
+			}
 			view := b.presenceView(ctx)
+			// The state is read at the write, under the lock set_presence holds
+			// while it records a state and writes its row. A state read at the top
+			// of the tick, before the slow work above, could be older than a
+			// set_presence that landed during it and would overwrite it
+			// (director#866).
+			b.stateMu.Lock()
+			s := b.state
+			err := b.writePresenceView(ctx, s, view)
+			b.stateMu.Unlock()
 			// The bus beat to marvel rides this tick, and only a tick whose
 			// local presence Put succeeded sends it (aae-orc-z63a4).
-			if err := b.writePresenceView(ctx, s, view); err == nil {
+			if err == nil {
 				b.beat.send(ctx)
 			}
 			b.reportGlobalWarn(b.writeGlobalPresenceView(ctx, s, view), logf)
