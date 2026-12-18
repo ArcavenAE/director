@@ -27,20 +27,70 @@ mk() {
 # run NAME: the checker on that fixture; sets rc and out.
 run() { set +e; out="$("$CHECK" "$tmp/$1/build" "$tmp/$1/go.mod" 2>&1)"; rc=$?; set -e; }
 
-mk same 1.27.0 1.27.0; run same
-[[ $rc -eq 0 ]] && ok "equal pin and go line pass" || bad "equal pin and go line pass" "rc=$rc $out"
+# pass NAME LABEL: the checker passes on fixture NAME.
+pass_case() { run "$1"; [[ $rc -eq 0 ]] && ok "$2" || bad "$2" "rc=$rc $out"; }
+# fail_case NAME LABEL WORD...: the checker fails on fixture NAME and its message
+# carries every WORD.
+fail_case() {
+  local name="$1" label="$2" w; shift 2; run "$name"
+  if [[ $rc -eq 0 ]]; then bad "$label" "rc=0 out=$out"; return; fi
+  for w in "$@"; do
+    [[ "$out" == *"$w"* ]] || { bad "$label" "rc=$rc, message lacks '$w': $out"; return; }
+  done
+  ok "$label"
+}
+# mkb NAME GOLINE LINE...: a build script made of exactly LINEs, for shapes mk
+# cannot write (a second assignment, a hand-edited TOOLCHAIN).
+mkb() {
+  local name="$1" goline="$2"; shift 2
+  mkdir -p "$tmp/$name"
+  { echo '#!/usr/bin/env bash'; printf '%s\n' "$@"; } >"$tmp/$name/build"
+  { echo 'module example.test/m'; echo; echo "go $goline"; } >"$tmp/$name/go.mod"
+}
 
-mk older 1.26.5 1.27.0; run older
-if [[ $rc -ne 0 && "$out" == *1.26.5* && "$out" == *1.27.0* ]]; then ok "a pin below the go line fails and names both"; else bad "a pin below the go line fails and names both" "rc=$rc out=$out"; fi
+# The pin must be at least the go line, compared as versions (a Go patch update
+# raises the pin and not go.mod). An equal pin passes.
+mk same 1.27.0 1.27.0;   pass_case same "equal pin and go line pass"
+mk patch 1.27.1 1.27.0;  pass_case patch "a pin one patch above the go line passes"
+mk minor 1.28.0 1.27.0;  pass_case minor "a pin one minor above the go line passes"
+mk wide 1.27.10 1.27.9;  pass_case wide "patch 10 is above patch 9, so the pin passes"
+mk wideb 1.27.0 1.9.0;   pass_case wideb "minor 27 is above minor 9, so the pin passes"
 
-mk newer 1.28.0 1.27.0; run newer
-if [[ $rc -ne 0 && "$out" == *1.28.0* && "$out" == *1.27.0* ]]; then ok "a pin above the go line fails and names both"; else bad "a pin above the go line fails and names both" "rc=$rc out=$out"; fi
+mk older 1.26.5 1.27.0;  fail_case older "a pin below the go line fails and names both" 1.26.5 1.27.0
+mk narrow 1.27.9 1.27.10; fail_case narrow "patch 9 is below patch 10, so the pin fails and names both" 1.27.9 1.27.10
+mk narrowb 1.9.0 1.27.0; fail_case narrowb "minor 9 is below minor 27, so the pin fails and names both" 1.9.0 1.27.0
 
-mk nopin "" 1.27.0; run nopin
-[[ $rc -ne 0 && "$out" == *GO_VERSION* ]] && ok "a missing GO_VERSION fails and names it" || bad "a missing GO_VERSION fails and names it" "rc=$rc out=$out"
+# A go line with no patch part reads as patch 0 (go 1.27 is go 1.27.0).
+mk gotwo 1.27.0 1.27;    pass_case gotwo "a pin of 1.27.0 meets a go line of 1.27"
+mk gotwoup 1.27.1 1.27;  pass_case gotwoup "a pin of 1.27.1 meets a go line of 1.27"
+mk gotwolow 1.26.9 1.27; fail_case gotwolow "a pin of 1.26.9 fails a go line of 1.27 and names both" 1.26.9 1.27
 
-mk nogo 1.27.0 ""; run nogo
-[[ $rc -ne 0 && "$out" == *go.mod* ]] && ok "a missing go line fails and names go.mod" || bad "a missing go line fails and names go.mod" "rc=$rc out=$out"
+# The pin itself must be a full x.y.z: GOTOOLCHAIN=go1.27 is not a toolchain name.
+mk pintwo 1.27 1.27;     fail_case pintwo "a two-part pin fails even beside an equal go line" GO_VERSION x.y.z
+mk pintwoa 1.27 1.27.0;  fail_case pintwoa "a two-part pin fails against a three-part go line" GO_VERSION x.y.z
+
+mk nopin "" 1.27.0;      fail_case nopin "a missing GO_VERSION fails and names it" GO_VERSION
+mk nogo 1.27.0 "";       fail_case nogo "a missing go line fails and names go.mod" go.mod
+
+# The checker must read what bash will run: one GO_VERSION assignment, and the
+# exact TOOLCHAIN line that derives the toolchain from it.
+GV='GO_VERSION="1.27.0"'; TC='TOOLCHAIN="go${GO_VERSION}"'
+mkb dup 1.27.0 "$GV" "$TC" 'GO_VERSION="1.26.5"'
+fail_case dup "a second GO_VERSION after the toolchain line fails and names it" GO_VERSION
+mkb dupsame 1.27.0 "$GV" 'GO_VERSION="1.27.0"' "$TC"
+fail_case dupsame "a second GO_VERSION with the same value fails" GO_VERSION
+mkb dupindent 1.27.0 "$GV" "$TC" '  GO_VERSION="1.26.5"'
+fail_case dupindent "an indented second GO_VERSION fails" GO_VERSION
+mkb dupexport 1.27.0 "$GV" "$TC" 'export GO_VERSION="1.26.5"'
+fail_case dupexport "an exported second GO_VERSION fails" GO_VERSION
+mkb tcedit 1.27.0 "$GV" 'TOOLCHAIN="go1.26.5"'
+fail_case tcedit "a hand-edited TOOLCHAIN fails and names it" TOOLCHAIN
+mkb tcmissing 1.27.0 "$GV"
+fail_case tcmissing "a build script with no TOOLCHAIN line fails and names it" TOOLCHAIN
+mkb tctwice 1.27.0 "$GV" "$TC" 'TOOLCHAIN="go1.26.5"'
+fail_case tctwice "a second TOOLCHAIN assignment fails and names it" TOOLCHAIN
+mkb tcexport 1.27.0 "$GV" 'export TOOLCHAIN="go1.26.5"' "$TC"
+fail_case tcexport "an exported TOOLCHAIN before the exact line fails and names it" TOOLCHAIN
 
 set +e; out="$("$CHECK" "$tmp/nothere" "$tmp/same/go.mod" 2>&1)"; rc=$?; set -e
 [[ $rc -ne 0 ]] && ok "an unreadable build script fails" || bad "an unreadable build script fails" "rc=$rc out=$out"
