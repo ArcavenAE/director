@@ -1803,6 +1803,19 @@ if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SP
 else
   bad "devch: cast for the failed-create case" "$(cat "$root/out/stderr")"
 fi
+# The helper's own log is part of the same precondition: with a directory where devch-<seat>.log would be, the
+# helper's output redirection cannot open, so the helper could never start. The launcher says so and arms nothing,
+# and it leaves devch-failed.log uncreated, so a missing file still means "never armed".
+fl_dir="$root/fl-logfails"; fl="$fl_dir/devch-failed.log"; mkdir -p "$fl_dir/devch-verify-builder-0.log"
+if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  sleep 1
+  [[ ! -e "$fake/calls" && ! -e "$fl" ]] && grep -q "devch helper not armed" "$root/out/stderr" \
+    && ! grep -q "devch helper armed" "$root/out/stderr" && grep -q "helper log not opened" "$root/out/stderr" \
+    && ok "devch: a launcher that cannot open the helper's own log starts no helper, creates no devch-failed.log and says the helper log was not opened" \
+    || bad "devch: helper armed although its own log could not be opened" "calls=$(cat "$fake/calls" 2>/dev/null) failed_log=$([[ -e "$fl" ]] && echo present || echo absent) err=$(cat "$root/out/stderr")"
+else
+  bad "devch: cast for the helper-log-fails case" "$(cat "$root/out/stderr")"
+fi
 
 # the source rules: the launcher names no keystroke tool; the helper sends the one key Enter, never a digit or another key name
 if grep -n -E 'send-keys|expect |xdotool|osascript|yes \|' "$LAUNCH" >/dev/null; then
