@@ -1708,7 +1708,7 @@ own="$(devch_ownlog)"
 mut_dir="$root/inst-nofailedfile"; mkdir -p "$mut_dir"
 python3 -I -c 'import sys
 s=open(sys.argv[1]).read()
-a="        --failed-file \"$(dirname \"$spawn_log\")/devch-failed.log\" --seat \"${MARVEL_SESSION:-$DIRECTOR_AGENT_ID}\" \\\n"
+a="        --failed-file \"$devch_failed\" --seat \"${MARVEL_SESSION:-$DIRECTOR_AGENT_ID}\" \\\n"
 assert s.count(a)==1
 open(sys.argv[2],"w").write(s.replace(a,""))' "$LAUNCH" "$mut_dir/cast-launch.sh" && cp "$HELPER" "$mut_dir/dismiss-devch" && chmod +x "$mut_dir/cast-launch.sh"
 if [[ -x "$mut_dir/cast-launch.sh" ]]; then
@@ -1749,6 +1749,91 @@ for v in unset 0; do
     && ok "devch: a non-cue seat (cue $v) starts no helper and its spawn line says nothing of one" \
     || bad "devch: non-cue seat, cue $v" "calls=$(cat "$fake/calls" 2>/dev/null) err=$(cat "$root/out/stderr")"
 done
+
+# devch-failed.log is created, empty, when the launcher arms the helper (director#864), so a missing file
+# means the launcher never armed. It is never truncated, and a launcher that does not arm creates none.
+devch_wait_pressed() { for _ in $(seq 1 $((50 + 10 * MARGIN_EXTRA))); do [[ -f "$fake/pressed" ]] && break; sleep 0.1; done; }
+fl_dir="$root/fl-armed"; fl="$fl_dir/devch-failed.log"
+if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  devch_wait_pressed
+  [[ -f "$fl" && ! -s "$fl" ]] \
+    && ok "devch: a launcher that arms the helper creates an empty devch-failed.log beside the spawn log" \
+    || bad "devch: failed log created when armed" "exists=$([[ -e "$fl" ]] && echo yes || echo no) size=$(wc -c < "$fl" 2>/dev/null)"
+else
+  bad "devch: armed cast for the failed-log case" "$(cat "$root/out/stderr")"
+fi
+fl_dir="$root/fl-keep"; fl="$fl_dir/devch-failed.log"; mkdir -p "$fl_dir"
+printf '%s\n' "2026-12-17T00:00:00Z seat=earlier exit=1 devch: gave up after 3s" > "$fl"
+before_fl="$(cat "$fl")"
+if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  devch_wait_pressed
+  [[ "$(cat "$fl")" == "$before_fl" ]] \
+    && ok "devch: a launcher that arms the helper leaves the lines already in devch-failed.log as they were" \
+    || bad "devch: failed log truncated or changed when armed" "before=$before_fl after=$(cat "$fl")"
+else
+  bad "devch: armed cast over an existing failed log" "$(cat "$root/out/stderr")"
+fi
+fl_dir="$root/fl-nopane"; fl="$fl_dir/devch-failed.log"
+if devch_cast DIRECTOR_CUE=1 WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  sleep 1
+  [[ ! -e "$fl" ]] && grep -q "devch helper not armed" "$root/out/stderr" \
+    && ok "devch: a launcher that does not arm the helper (no pane) creates no devch-failed.log" \
+    || bad "devch: failed log created without arming" "exists=$([[ -e "$fl" ]] && echo yes || echo no) err=$(cat "$root/out/stderr")"
+else
+  bad "devch: unarmed cast for the failed-log case" "$(cat "$root/out/stderr")"
+fi
+fl_dir="$root/fl-noncue"; fl="$fl_dir/devch-failed.log"
+if devch_cast TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  sleep 1
+  [[ ! -e "$fl" ]] \
+    && ok "devch: a non-cue seat creates no devch-failed.log" \
+    || bad "devch: failed log created for a non-cue seat" "$(cat "$fl")"
+else
+  bad "devch: non-cue cast for the failed-log case" "$(cat "$root/out/stderr")"
+fi
+# A failed create is not armed: with a directory where devch-failed.log would be, the append open fails, so the
+# launcher starts no helper and its spawn line says why, and a missing file keeps meaning "never armed".
+fl_dir="$root/fl-createfails"; fl="$fl_dir/devch-failed.log"; mkdir -p "$fl"
+if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  sleep 1
+  [[ ! -e "$fake/calls" ]] && grep -q "devch helper not armed" "$root/out/stderr" \
+    && ! grep -q "devch helper armed" "$root/out/stderr" && grep -q "failed log not created" "$root/out/stderr" \
+    && ok "devch: a launcher that cannot create devch-failed.log starts no helper and says the failed log was not created" \
+    || bad "devch: helper armed although devch-failed.log could not be created" "calls=$(cat "$fake/calls" 2>/dev/null) err=$(cat "$root/out/stderr")"
+else
+  bad "devch: cast for the failed-create case" "$(cat "$root/out/stderr")"
+fi
+# The helper's own log is part of the same precondition: with a directory where devch-<seat>.log would be, the
+# helper's output redirection cannot open, so the helper could never start. The launcher says so and arms nothing,
+# and it leaves devch-failed.log uncreated, so a missing file still means "never armed".
+fl_dir="$root/fl-logfails"; fl="$fl_dir/devch-failed.log"; mkdir -p "$fl_dir/devch-verify-builder-0.log"
+if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  sleep 1
+  [[ ! -e "$fake/calls" && ! -e "$fl" ]] && grep -q "devch helper not armed" "$root/out/stderr" \
+    && ! grep -q "devch helper armed" "$root/out/stderr" && grep -q "helper log not opened" "$root/out/stderr" \
+    && ok "devch: a launcher that cannot open the helper's own log starts no helper, creates no devch-failed.log and says the helper log was not opened" \
+    || bad "devch: helper armed although its own log could not be opened" "calls=$(cat "$fake/calls" 2>/dev/null) failed_log=$([[ -e "$fl" ]] && echo present || echo absent) err=$(cat "$root/out/stderr")"
+else
+  bad "devch: cast for the helper-log-fails case" "$(cat "$root/out/stderr")"
+fi
+# The probe and the helper must use one open of the helper's own log (round 3 review). A named pipe makes the
+# two opens differ without a timing race: the first open of a pipe for writing succeeds only once a reader has
+# opened it, and a reader that has come and gone leaves a second open waiting forever. A launcher that probes
+# the log and then lets the helper reopen the path arms nothing that runs, while its banner says armed. A launcher
+# that keeps the descriptor it opened starts the helper, which presses its key into the pane.
+fl_dir="$root/fl-reopen"; fl="$fl_dir/devch-failed.log"; mkdir -p "$fl_dir"; mkfifo "$fl_dir/devch-verify-builder-0.log"
+( : < "$fl_dir/devch-verify-builder-0.log" ) & reader_pid=$!
+if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  devch_wait_pressed
+  [[ -f "$fake/pressed" ]] && grep -q "devch helper armed" "$root/out/stderr" \
+    && ok "devch: the helper starts through the descriptor the launcher opened for its own log, not a second open of the path" \
+    || bad "devch: banner says armed but the helper never ran, its own log opened a second time" "pressed=$([[ -f "$fake/pressed" ]] && echo yes || echo no) err=$(cat "$root/out/stderr")"
+else
+  bad "devch: cast for the reopen case" "$(cat "$root/out/stderr")"
+fi
+# release a helper blocked on the second open (it counts as a writer for this reader), then stop both readers
+( : < "$fl_dir/devch-verify-builder-0.log" ) & release_pid=$!
+sleep 0.5; kill "$reader_pid" "$release_pid" 2>/dev/null || true; wait "$reader_pid" "$release_pid" 2>/dev/null || true
 
 # the source rules: the launcher names no keystroke tool; the helper sends the one key Enter, never a digit or another key name
 if grep -n -E 'send-keys|expect |xdotool|osascript|yes \|' "$LAUNCH" >/dev/null; then

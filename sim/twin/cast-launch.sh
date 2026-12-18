@@ -658,7 +658,10 @@ fi
 # reports into a log beside the spawn log. Every give-up the helper reports (exit 1 to 4)
 # also appends one line to devch-failed.log there (director#856): a log of helper give-ups whose
 # panes need a look. It is not a list of every seat left on the prompt: a helper that was killed,
-# a helper never armed, a failed write and a line nobody cleared are not in it. A bad
+# a helper never armed, a failed write and a line nobody cleared are not in it. The launcher
+# creates the file, empty, when it arms the helper (director#864), and arms only if it could. The file
+# is shared by every launcher that writes to this directory, so a missing file means no launcher here has
+# armed, and its presence means some launcher did: the launch banner's devch note is the record of one launch. A bad
 # DIRECTOR_DEVCH_* value (traceback, exit 1) and a bad argument (usage error, exit 2) reuse
 # codes the helper documents and are not written. Exit 1 also covers a trust or login screen. A seat with no cue starts no
 # helper, and its launch and spawn lines are unchanged.
@@ -673,11 +676,26 @@ if [[ -n "$cue_how" ]]; then
   devch="$(cd "$(dirname "$devch_src")" && pwd)/dismiss-devch"
   if [[ -x "$devch" && -n "${TMUX_PANE:-}" && -n "${TMUX:-}" ]] && command -v tmux >/dev/null 2>&1; then
     devch_log="$(dirname "$spawn_log")/devch-$DIRECTOR_AGENT_ID.log"
+    devch_failed="$(dirname "$spawn_log")/devch-failed.log"
     mkdir -p "$(dirname "$devch_log")" 2>/dev/null || true
-    ( "$devch" --pane "$TMUX_PANE" --tmux-arg=-S "--tmux-arg=${TMUX%%,*}" \
-        --failed-file "$(dirname "$spawn_log")/devch-failed.log" --seat "${MARVEL_SESSION:-$DIRECTOR_AGENT_ID}" \
-        >>"$devch_log" 2>&1 </dev/null & )
-    devch_note=", devch helper armed"
+    # Armed means the file exists, empty until a helper gives up, so a missing file means no launcher writing to
+    # this directory has armed (director#864). The file is shared, so its presence says only that some launcher
+    # here armed; the launch banner's note says whether this launch did. An append open creates it and never
+    # truncates the lines already there. The helper starts only if both opens succeed: its own log, opened
+    # once on descriptor 8 and handed to the helper, so no second open of the path can fail after the banner
+    # says armed; it is checked first so a failure creates no devch-failed.log. Then the shared file.
+    if ! { exec 8>>"$devch_log"; } 2>/dev/null; then
+      devch_note=", devch helper not armed, helper log not opened"
+    elif : >>"$devch_failed" 2>/dev/null; then
+      ( "$devch" --pane "$TMUX_PANE" --tmux-arg=-S "--tmux-arg=${TMUX%%,*}" \
+          --failed-file "$devch_failed" --seat "${MARVEL_SESSION:-$DIRECTOR_AGENT_ID}" \
+          >&8 2>&1 </dev/null 8>&- & )
+      devch_note=", devch helper armed"
+    else
+      devch_note=", devch helper not armed, failed log not created"
+    fi
+    # The parent's copy of the helper's log descriptor is closed here, so the exec below does not pass it on.
+    exec 8>&-
   else
     devch_note=", devch helper not armed (it needs dismiss-devch beside this launcher, a tmux pane and tmux on PATH)"
   fi
