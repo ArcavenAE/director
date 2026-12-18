@@ -1750,6 +1750,48 @@ for v in unset 0; do
     || bad "devch: non-cue seat, cue $v" "calls=$(cat "$fake/calls" 2>/dev/null) err=$(cat "$root/out/stderr")"
 done
 
+# devch-failed.log is created, empty, when the launcher arms the helper (director#864), so a missing file
+# means the launcher never armed. It is never truncated, and a launcher that does not arm creates none.
+devch_wait_pressed() { for _ in $(seq 1 $((50 + 10 * MARGIN_EXTRA))); do [[ -f "$fake/pressed" ]] && break; sleep 0.1; done; }
+fl_dir="$root/fl-armed"; fl="$fl_dir/devch-failed.log"
+if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  devch_wait_pressed
+  [[ -f "$fl" && ! -s "$fl" ]] \
+    && ok "devch: a launcher that arms the helper creates an empty devch-failed.log beside the spawn log" \
+    || bad "devch: failed log created when armed" "exists=$([[ -e "$fl" ]] && echo yes || echo no) size=$(wc -c < "$fl" 2>/dev/null)"
+else
+  bad "devch: armed cast for the failed-log case" "$(cat "$root/out/stderr")"
+fi
+fl_dir="$root/fl-keep"; fl="$fl_dir/devch-failed.log"; mkdir -p "$fl_dir"
+printf '%s\n' "2026-12-17T00:00:00Z seat=earlier exit=1 devch: gave up after 3s" > "$fl"
+before_fl="$(cat "$fl")"
+if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  devch_wait_pressed
+  [[ "$(cat "$fl")" == "$before_fl" ]] \
+    && ok "devch: a launcher that arms the helper leaves the lines already in devch-failed.log as they were" \
+    || bad "devch: failed log truncated or changed when armed" "before=$before_fl after=$(cat "$fl")"
+else
+  bad "devch: armed cast over an existing failed log" "$(cat "$root/out/stderr")"
+fi
+fl_dir="$root/fl-nopane"; fl="$fl_dir/devch-failed.log"
+if devch_cast DIRECTOR_CUE=1 WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  sleep 1
+  [[ ! -e "$fl" ]] && grep -q "devch helper not armed" "$root/out/stderr" \
+    && ok "devch: a launcher that does not arm the helper (no pane) creates no devch-failed.log" \
+    || bad "devch: failed log created without arming" "exists=$([[ -e "$fl" ]] && echo yes || echo no) err=$(cat "$root/out/stderr")"
+else
+  bad "devch: unarmed cast for the failed-log case" "$(cat "$root/out/stderr")"
+fi
+fl_dir="$root/fl-noncue"; fl="$fl_dir/devch-failed.log"
+if devch_cast TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  sleep 1
+  [[ ! -e "$fl" ]] \
+    && ok "devch: a non-cue seat creates no devch-failed.log" \
+    || bad "devch: failed log created for a non-cue seat" "$(cat "$fl")"
+else
+  bad "devch: non-cue cast for the failed-log case" "$(cat "$root/out/stderr")"
+fi
+
 # the source rules: the launcher names no keystroke tool; the helper sends the one key Enter, never a digit or another key name
 if grep -n -E 'send-keys|expect |xdotool|osascript|yes \|' "$LAUNCH" >/dev/null; then
   bad "devch: the launcher source names a keystroke tool"
