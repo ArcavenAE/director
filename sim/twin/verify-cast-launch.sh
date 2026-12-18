@@ -1791,6 +1791,18 @@ if devch_cast TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_di
 else
   bad "devch: non-cue cast for the failed-log case" "$(cat "$root/out/stderr")"
 fi
+# A failed create is not armed: with a directory where devch-failed.log would be, the append open fails, so the
+# launcher starts no helper and its spawn line says why, and a missing file keeps meaning "never armed".
+fl_dir="$root/fl-createfails"; fl="$fl_dir/devch-failed.log"; mkdir -p "$fl"
+if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  sleep 1
+  [[ ! -e "$fake/calls" ]] && grep -q "devch helper not armed" "$root/out/stderr" \
+    && ! grep -q "devch helper armed" "$root/out/stderr" && grep -q "failed log not created" "$root/out/stderr" \
+    && ok "devch: a launcher that cannot create devch-failed.log starts no helper and says the failed log was not created" \
+    || bad "devch: helper armed although devch-failed.log could not be created" "calls=$(cat "$fake/calls" 2>/dev/null) err=$(cat "$root/out/stderr")"
+else
+  bad "devch: cast for the failed-create case" "$(cat "$root/out/stderr")"
+fi
 
 # the source rules: the launcher names no keystroke tool; the helper sends the one key Enter, never a digit or another key name
 if grep -n -E 'send-keys|expect |xdotool|osascript|yes \|' "$LAUNCH" >/dev/null; then
