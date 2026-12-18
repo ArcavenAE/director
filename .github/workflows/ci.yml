@@ -76,6 +76,9 @@ jobs:
           "${RUNNER_TEMP}/nats-bin/nats-server" --version
 
       - name: Check the release build's Go pin against go.mod
+        # The job's default working directory is cmd/director-mcp; the scripts
+        # live at the repository root.
+        working-directory: ${{ github.workspace }}
         # scripts/build-director-mcp pins the toolchain; a dependency update can
         # raise the go line of go.mod past it and stop the release build (#845).
         # The verifier runs first, so a broken checker is not mistaken for a pass.
