@@ -30,8 +30,13 @@ import (
 // off-roster notice first where the message names a seat no row answers to.
 // Every message is decided over the one roster read the peek used. A message
 // that is not dropped on the pull, or whose notice could not be sent, is Nak'd
-// at once and left for the seat. Mail that arrives after the peek is not pulled
-// on this tick: it waits for the next tick or the seat's drain.
+// at once and left for the seat. The pull is bounded by the peeked set, not by
+// its count: the peek lists every message above the ack floor, including one the
+// durable will not hand out (ack-pending after a DoubleAck that did not confirm,
+// or acked above an unmoved floor), and the pull fills that slot with whatever
+// is next. A pulled message whose stream sequence the peek did not list is
+// Nak'd without a decision. Mail that arrives after the peek is therefore not
+// acked on this tick: it waits for the next tick or the seat's drain.
 //
 // The sweep runs on the heartbeat ahead of the seat's own presence write, so one
 // tick is bounded (director#861 review): it pulls at most foreignSweepMax
@@ -76,7 +81,12 @@ func (g *globalTier) sweepForeign(ctx context.Context) (int, error) {
 		return 0, err // a doubt, or nothing waiting
 	}
 	roster := rosterOnce(g.forFilter.roster)
+	peeked := make(map[uint64]bool, len(items))
 	for _, it := range items {
+		if it.Seq == 0 {
+			return 0, nil // a message whose stream sequence is unknown cannot be matched to the pull
+		}
+		peeked[it.Seq] = true
 		if it.Env == nil {
 			return 0, nil // does not decode: the seat's drain terminates it
 		}
@@ -103,14 +113,18 @@ func (g *globalTier) sweepForeign(ctx context.Context) (int, error) {
 			_ = m.Nak() // out of time: left for the next tick
 			continue
 		}
+		var seq uint64
+		if md, merr := m.Metadata(); merr == nil {
+			seq = md.Sequence.Stream
+		}
+		if !peeked[seq] {
+			_ = m.Nak() // not in the peek: a late message that took the slot of one the durable would not hand out
+			continue
+		}
 		var e Envelope
 		if json.Unmarshal(m.Data(), &e) != nil {
 			_ = m.Nak() // left for the seat's drain
 			continue
-		}
-		var seq uint64
-		if md, merr := m.Metadata(); merr == nil {
-			seq = md.Sequence.Stream
 		}
 		if g.dropForeignWith(sctx, m, &e, seq, roster) {
 			continue
