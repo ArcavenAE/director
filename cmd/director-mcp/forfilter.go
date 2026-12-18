@@ -712,7 +712,17 @@ func (g *globalTier) dropForeign(ctx context.Context, m jetstream.Msg, e *Envelo
 	if g.forFilter == nil {
 		return false
 	}
-	drop, text, _, off := g.forFilter.decideOff(ctx, e, g.forFilter.roster)
+	return g.dropForeignWith(ctx, m, e, seq, g.forFilter.roster)
+}
+
+// dropForeignWith is dropForeign deciding over the roster read the caller gives
+// it. A caller that decides a list of messages passes one rosterOnce for all of
+// them, so the list costs one presence scan and not one per message.
+func (g *globalTier) dropForeignWith(ctx context.Context, m jetstream.Msg, e *Envelope, seq uint64, roster func(context.Context) ([]map[string]any, error)) bool {
+	if g.forFilter == nil {
+		return false
+	}
+	drop, text, _, off := g.forFilter.decideOff(ctx, e, roster)
 	if !drop {
 		return false
 	}
