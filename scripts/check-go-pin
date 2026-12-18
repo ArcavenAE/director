@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Fail when the Go pin of the release build differs from the module's go line.
+#
+#   scripts/check-go-pin [BUILD_SCRIPT GO_MOD]
+#
+# Defaults: scripts/build-director-mcp and cmd/director-mcp/go.mod in this checkout.
+# Not yet implemented: this stub passes everything.
+exit 0
