@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Prove scripts/check-go-pin: it passes when the GO_VERSION pin of
-# scripts/build-director-mcp equals the go line of cmd/director-mcp/go.mod, and
-# fails, naming both values, when they differ or when either is missing. Every
-# case runs on copies in a scratch directory, so the real files are only read
-# by the last case, which is the check CI relies on. The scratch directory is
-# left under TMPDIR for the runner or the caller to clear.
+# scripts/build-director-mcp is at least the go line of cmd/director-mcp/go.mod,
+# compared as versions, and fails, naming the values, when the pin is below it,
+# when either is missing, or when the build script has a second GO_VERSION or a
+# TOOLCHAIN line other than the one derived from it. Every case runs on copies
+# in a scratch directory, so the real files are only read by the last case,
+# which is the check CI relies on. An exit trap removes that scratch directory,
+# and only that one.
 #
 # Usage: scripts/verify-go-pin.sh   Exit nonzero on any miss.
 set -euo pipefail
@@ -16,6 +18,7 @@ ok()  { echo "PASS $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1${2:+ -- $2}"; fail=$((fail+1)); }
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/go-pin.XXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
 
 # mk NAME PIN GOLINE: a build script and a go.mod in $tmp/NAME. An empty PIN or
 # GOLINE leaves that line out.
@@ -96,7 +99,7 @@ set +e; out="$("$CHECK" "$tmp/nothere" "$tmp/same/go.mod" 2>&1)"; rc=$?; set -e
 [[ $rc -ne 0 ]] && ok "an unreadable build script fails" || bad "an unreadable build script fails" "rc=$rc out=$out"
 
 set +e; out="$("$CHECK" 2>&1)"; rc=$?; set -e
-[[ $rc -eq 0 ]] && ok "the checked-in pin equals the checked-in go line" || bad "the checked-in pin equals the checked-in go line" "rc=$rc $out"
+[[ $rc -eq 0 ]] && ok "the checked-in pin is at least the checked-in go line" || bad "the checked-in pin is at least the checked-in go line" "rc=$rc $out"
 
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

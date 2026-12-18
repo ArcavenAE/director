@@ -1,13 +1,23 @@
 #!/usr/bin/env bash
-# Fail when the Go pin of the release build differs from the module's go line.
+# Fail when the Go pin of the release build is below the module's go line, or
+# when the build script does not derive its toolchain from that pin.
 #
 #   scripts/check-go-pin [BUILD_SCRIPT GO_MOD]
 #
 # Defaults: scripts/build-director-mcp and cmd/director-mcp/go.mod in this checkout.
 # scripts/build-director-mcp pins GOTOOLCHAIN to go${GO_VERSION}. A go.mod whose
-# go line is higher makes the release build stop with "go.mod requires go >= X",
-# and a dependency update can raise that line without touching the pin (#845),
-# so CI runs this on every pull request. Exit 0 when they are equal.
+# go line is higher than the pin makes the release build stop with "go.mod
+# requires go >= X", and a dependency update can raise that line without
+# touching the pin (#845), so CI runs this on every pull request.
+#
+# The rule is that the pin is at least the go line, compared as versions. A Go
+# patch update raises the pin and leaves go.mod alone, and the release build
+# accepts that. A go line with no patch part ("go 1.27") reads as patch 0.
+#
+# The checker reads what bash will run: exactly one GO_VERSION assignment, in
+# the form GO_VERSION="x.y.z", and exactly one TOOLCHAIN assignment, the line
+# TOOLCHAIN="go${GO_VERSION}". Anything else could leave the build on a
+# toolchain the check never read, so it fails. Exit 0 when all of that holds.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,12 +28,35 @@ die() { echo "check-go-pin: $*" >&2; exit 1; }
 [[ -r "$build" ]] || die "cannot read $build"
 [[ -r "$gomod" ]] || die "cannot read $gomod"
 
-pin="$(sed -n 's/^GO_VERSION="\([^"]*\)"$/\1/p' "$build" | head -n 1)"
-want="$(sed -n 's/^go \([0-9][0-9.]*\)$/\1/p' "$gomod" | head -n 1)"
-[[ -n "$pin" ]] || die "no GO_VERSION=\"x.y.z\" line in $build"
-[[ -n "$want" ]] || die "no go line in $gomod"
+# count PATTERN: how many lines of the build script match the extended regex.
+count() { grep -Ec "$1" "$build" || true; }
 
-if [[ "$pin" != "$want" ]]; then
-  die "GO_VERSION is $pin in $build but the go line of $gomod is $want; set GO_VERSION=\"$want\" so the release build can use that toolchain"
+assigns="$(count '^[[:space:]]*(export[[:space:]]+)?GO_VERSION=')"
+[[ "$assigns" -ne 0 ]] || die "no GO_VERSION=\"x.y.z\" line in $build"
+[[ "$assigns" -eq 1 ]] || die "$assigns GO_VERSION assignments in $build; the check reads one, and bash uses the last, so keep exactly one"
+pin="$(sed -n 's/^GO_VERSION="\([^"]*\)"$/\1/p' "$build")"
+[[ -n "$pin" ]] || die "the GO_VERSION assignment in $build is not the form GO_VERSION=\"x.y.z\""
+[[ "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "GO_VERSION \"$pin\" in $build is not a full x.y.z version; GOTOOLCHAIN=go$pin is not a toolchain name"
+
+tcs="$(count '^[[:space:]]*(export[[:space:]]+)?TOOLCHAIN=')"
+[[ "$tcs" -eq 1 ]] && grep -qFx 'TOOLCHAIN="go${GO_VERSION}"' "$build" \
+  || die "$build must have exactly one TOOLCHAIN assignment, the line TOOLCHAIN=\"go\${GO_VERSION}\", so the toolchain follows GO_VERSION"
+
+want="$(sed -n 's/^go \([0-9][0-9]*\.[0-9][0-9]*\(\.[0-9][0-9]*\)\{0,1\}\)$/\1/p' "$gomod" | head -n 1)"
+[[ -n "$want" ]] || die "no go line (go x.y or go x.y.z) in $gomod"
+
+# Compare field by field as numbers, so 1.27.10 is above 1.27.9. 10# keeps a
+# leading zero from reading as octal.
+IFS=. read -r p1 p2 p3 <<<"$pin"
+IFS=. read -r w1 w2 w3 <<<"$want"
+w3="${w3:-0}"
+below=0
+for pair in "$p1 $w1" "$p2 $w2" "$p3 $w3"; do
+  read -r have need <<<"$pair"
+  if ((10#$have > 10#$need)); then break; fi
+  if ((10#$have < 10#$need)); then below=1; break; fi
+done
+if [[ "$below" -eq 1 ]]; then
+  die "GO_VERSION is $pin in $build but the go line of $gomod is $want; raise GO_VERSION to at least $want so the release build can use that toolchain"
 fi
-echo "check-go-pin: GO_VERSION $pin equals the go line of $gomod"
+echo "check-go-pin: GO_VERSION $pin is at least the go line $want of $gomod"
