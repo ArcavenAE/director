@@ -1816,6 +1816,24 @@ if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SP
 else
   bad "devch: cast for the helper-log-fails case" "$(cat "$root/out/stderr")"
 fi
+# The probe and the helper must use one open of the helper's own log (round 3 review). A named pipe makes the
+# two opens differ without a timing race: the first open of a pipe for writing succeeds only once a reader has
+# opened it, and a reader that has come and gone leaves a second open waiting forever. A launcher that probes
+# the log and then lets the helper reopen the path arms nothing that runs, while its banner says armed. A launcher
+# that keeps the descriptor it opened starts the helper, which presses its key into the pane.
+fl_dir="$root/fl-reopen"; fl="$fl_dir/devch-failed.log"; mkdir -p "$fl_dir"; mkfifo "$fl_dir/devch-verify-builder-0.log"
+( : < "$fl_dir/devch-verify-builder-0.log" ) & reader_pid=$!
+if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  devch_wait_pressed
+  [[ -f "$fake/pressed" ]] && grep -q "devch helper armed" "$root/out/stderr" \
+    && ok "devch: the helper starts through the descriptor the launcher opened for its own log, not a second open of the path" \
+    || bad "devch: banner says armed but the helper never ran, its own log opened a second time" "pressed=$([[ -f "$fake/pressed" ]] && echo yes || echo no) err=$(cat "$root/out/stderr")"
+else
+  bad "devch: cast for the reopen case" "$(cat "$root/out/stderr")"
+fi
+# release a helper blocked on the second open (it counts as a writer for this reader), then stop both readers
+( : < "$fl_dir/devch-verify-builder-0.log" ) & release_pid=$!
+sleep 0.5; kill "$reader_pid" "$release_pid" 2>/dev/null || true; wait "$reader_pid" "$release_pid" 2>/dev/null || true
 
 # the source rules: the launcher names no keystroke tool; the helper sends the one key Enter, never a digit or another key name
 if grep -n -E 'send-keys|expect |xdotool|osascript|yes \|' "$LAUNCH" >/dev/null; then
