@@ -134,7 +134,7 @@ stops when it exits 1.
 - Required: `python3` 3.11 or later, `jq`, `git`, `nats-server` 2.11 or later and the
   `nats` CLI.
 - Optional, each needed by only some scripts: `gh`, `claude`, `marvel`, `tmux`, `lsof`,
-  and `go` 1.26 or later to build the shim from source.
+  and `go` 1.27 or later to build the shim from source.
 - A harness that speaks MCP over stdio: Claude Code, codex, or another MCP client.
 
 On macOS: `brew install python@3.12 jq nats-server nats-io/nats-tools/nats`. The list of

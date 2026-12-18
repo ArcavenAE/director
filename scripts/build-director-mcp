@@ -16,7 +16,12 @@
 # not a clock, so two builds of one commit report one string.
 set -euo pipefail
 
-TOOLCHAIN="go1.26.5"
+# Keep equal to the `go` line of cmd/director-mcp/go.mod: a lower pin fails the
+# build with "go.mod requires go >= X". The renovate comment lets the shared
+# preset's shell-script rule bump it with the module.
+# renovate: datasource=golang-version depName=go
+GO_VERSION="1.27.0"
+TOOLCHAIN="go${GO_VERSION}"
 die() { echo "build-director-mcp: $*" >&2; exit 1; }
 
 gitdir="" sha="" out="" chan="alpha"
