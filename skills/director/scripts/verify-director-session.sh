@@ -295,7 +295,7 @@ names_keystroke_tool "$work/keystroke-probe" || miss "the keystroke scan does no
 if [[ -f "$twin/dismiss-devch" ]]; then
   grep -q 'send-keys' "$twin/dismiss-devch" || miss "dismiss-devch does not send its key with tmux send-keys"
   if grep -q -E 'xdotool|osascript|expect |yes \|' "$twin/dismiss-devch"; then miss "dismiss-devch names a keystroke tool other than tmux send-keys"; fi
-  # The dialog is answered with Enter alone: the one key is PRESS_KEY = "Enter", and no other key name or digit appears.
+  # The dialog is answered with Enter alone: the one key is PRESS_KEY = "Enter", and no double-quoted C-m, C-j, KPEnter or the digit 1 appears.
   devch_key_rule_holds() { grep -q -E '^PRESS_KEY = "Enter"$' "$1" && ! grep -q -E '"(C-m|C-j|KPEnter|1)"' "$1"; }
   devch_key_rule_holds "$twin/dismiss-devch" || miss "dismiss-devch does not name Enter as its one key, or it names another key"
   # The check itself fires: a copy that names the digit, or C-m, is caught.
@@ -303,6 +303,9 @@ if [[ -f "$twin/dismiss-devch" ]]; then
     sed "s/^PRESS_KEY = .*/PRESS_KEY = $badkey/" "$twin/dismiss-devch" > "$work/devch-badkey"
     if devch_key_rule_holds "$work/devch-badkey"; then miss "the dismiss-devch key check does not catch PRESS_KEY = $badkey"; fi
   done
+  # The refusal clause fires alone: PRESS_KEY stays "Enter" and another line presses C-m.
+  { cat "$twin/dismiss-devch"; printf '%s\n' 'pane.press("C-m")'; } > "$work/devch-extrakey"
+  if devch_key_rule_holds "$work/devch-extrakey"; then miss "the dismiss-devch key check does not catch a second key line pane.press(\"C-m\")"; fi
 fi
 
 # ---- marvel-role mode (director#461): a marvel role's own command, no role library ----
