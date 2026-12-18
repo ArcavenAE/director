@@ -655,8 +655,13 @@ fi
 # someone answers it. This script ends in exec, so it cannot press a key afterwards: it
 # starts dismiss-devch, a separate file so this launcher names no keystroke tool, in the
 # background first. The helper presses option 1 only on the exact prompt, once, and
-# reports into a log beside the spawn log. A seat with no cue starts no helper, and its
-# launch and spawn lines are unchanged.
+# reports into a log beside the spawn log. Every give-up the helper reports (exit 1 to 4)
+# also appends one line to devch-failed.log there (director#856): a log of helper give-ups whose
+# panes need a look. It is not a list of every seat left on the prompt: a helper that was killed,
+# a helper never armed, a failed write and a line nobody cleared are not in it. A bad
+# DIRECTOR_DEVCH_* value (traceback, exit 1) and a bad argument (usage error, exit 2) reuse
+# codes the helper documents and are not written. Exit 1 also covers a trust or login screen. A seat with no cue starts no
+# helper, and its launch and spawn lines are unchanged.
 devch_note=""
 if [[ -n "$cue_how" ]]; then
   # An installed launcher is a symlink into lib/cast-launch/<sha>/, where the helper sits beside it.
@@ -669,13 +674,18 @@ if [[ -n "$cue_how" ]]; then
   if [[ -x "$devch" && -n "${TMUX_PANE:-}" && -n "${TMUX:-}" ]] && command -v tmux >/dev/null 2>&1; then
     devch_log="$(dirname "$spawn_log")/devch-$DIRECTOR_AGENT_ID.log"
     mkdir -p "$(dirname "$devch_log")" 2>/dev/null || true
-    ( "$devch" --pane "$TMUX_PANE" --tmux-arg=-S "--tmux-arg=${TMUX%%,*}" >>"$devch_log" 2>&1 </dev/null & )
+    ( "$devch" --pane "$TMUX_PANE" --tmux-arg=-S "--tmux-arg=${TMUX%%,*}" \
+        --failed-file "$(dirname "$spawn_log")/devch-failed.log" --seat "${MARVEL_SESSION:-$DIRECTOR_AGENT_ID}" \
+        >>"$devch_log" 2>&1 </dev/null & )
     devch_note=", devch helper armed"
   else
     devch_note=", devch helper not armed (it needs dismiss-devch beside this launcher, a tmux pane and tmux on PATH)"
   fi
 fi
 
+# These two banners are the last line this script prints before the exec, and dismiss-devch
+# reads them as the end of the launcher's output (its BANNER pattern: "cast-launch: <session> ->
+# role/"). Keep that start of the line, and print nothing after it.
 if [[ -n "$CR_DIR" ]]; then
   echo "cast-launch: $MARVEL_SESSION -> role/$WROLE CLEAN ROOM, no director shim, CLAUDE_CONFIG_DIR $CR_DIR, cwd $TWIN_CWD$bedrock_note" >&2
 else
