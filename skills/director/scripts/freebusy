@@ -57,9 +57,12 @@
 #                  and only for a seat that is running in the cluster marvel config list marks with "*". A seat
 #                  counts as held at the dev-channels prompt (class devch-give-up, source devch-log) when its
 #                  latest line, by time, is a give-up and the unread read above (no new bus read) shows no
-#                  presence row for it newer than that line; the helper writes nothing on success. A seat of
+#                  presence row for it newer than that line; the helper writes nothing on success. The
+#                  row's reason carries the line's own time ("exit 3 at 2026-10-21T000000Z", colons
+#                  dropped), so an old give-up does not read as a hold now: its "since" is only when
+#                  freebusy first saw the row. A seat of
 #                  another cluster is not judged from it, so no line there is not a clear. A missing or
-#                  unreadable file is a GAP, never "none held"; a malformed line is skipped and counted. The
+#                  unreadable file is a GAP, never "none held"; a malformed line, or one whose time is not a real time, is skipped and counted. The
 #                  file is not read without marvel on PATH, and nothing in it is written or changed.
 #
 # Writes, under $DIRECTOR_STATE/freebusy/ (directory mode 700, files mode 600, and
@@ -774,17 +777,21 @@ else
   elif [[ ! -f "$tmp/$devch_cluster.blk" ]]; then
     gap "devch: this host's cluster $devch_cluster was not read, so $devch_file is not matched to any seat"
   else
-    : >"$tmp/devch.valid"
+    : >"$tmp/devch.shaped"
     devch_bad=0
     devch_re='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) seat=([A-Za-z0-9._-]+) exit=([0-9]+)( .*)?$'
     while IFS= read -r line || [[ -n "$line" ]]; do
       [[ -n "${line//[[:space:]]/}" ]] || continue
       if [[ "$line" =~ $devch_re ]]; then
-        printf '%s\t%s\t%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" >>"$tmp/devch.valid"
+        printf '%s\t%s\t%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" >>"$tmp/devch.shaped"
       else
         devch_bad=$((devch_bad + 1))
       fi
     done <"$devch_file"
+    # a time of the right shape that is no time (month 99, Feb 30) is a malformed line: it must parse, and read back as written
+    devch_shaped="$(wc -l <"$tmp/devch.shaped" | tr -d ' ')"
+    jq -R -r 'split("\t") | select((try (.[0] | fromdateiso8601 | todate) catch null) == .[0]) | @tsv' "$tmp/devch.shaped" >"$tmp/devch.valid" 2>/dev/null || : >"$tmp/devch.valid"
+    devch_bad=$((devch_bad + devch_shaped - $(wc -l <"$tmp/devch.valid" | tr -d ' ')))
     if [[ -s "$tmp/devch.valid" || "$devch_bad" -gt 0 ]]; then
       note "devch: $devch_file is read on this host only (cluster $devch_cluster); a seat of another cluster is not judged from it, so no line there is not a clear"
     fi
@@ -811,9 +818,11 @@ else
           newer="$(jq -r --arg s "$dseat" --arg t "$dt" '
             def e: sub("\\.[0-9]+"; "") | fromdateiso8601;
             ($t | e) as $line
-            | [.durables[]? | select(.agent_id == $s and (.presence.ts | type) == "string") | (try (.presence.ts | e) catch null) | select(. != null and . > $line)] | length' "$tmp/unread.out" 2>/dev/null || echo 0)"
-          if [[ "$newer" == 0 ]] && ! awk -F'\t' -v c="$devch_cluster" -v s="$dseat" '$1 == c && $3 == s { f = 1 } END { exit !f }' "$tmp/seat.tsv"; then
-            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$devch_cluster" "$dws" "$dseat" "devch-give-up" "exit $dexit" "devch-log" >>"$tmp/seat.tsv"
+            | [.durables[]? | select(.agent_id == $s and (.presence.ts | type) == "string") | (try (.presence.ts | e) catch null) | select(. != null and . > $line)] | length' "$tmp/unread.out" 2>/dev/null)" || newer=""
+          if [[ ! "$newer" =~ ^[0-9]+$ ]]; then
+            gap "devch: the presence rows could not be compared with the give-up of $dseat in $devch_file, so it is not judged held or clear"
+          elif [[ "$newer" == 0 ]] && ! awk -F'\t' -v c="$devch_cluster" -v s="$dseat" '$1 == c && $3 == s { f = 1 } END { exit !f }' "$tmp/seat.tsv"; then
+            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$devch_cluster" "$dws" "$dseat" "devch-give-up" "exit $dexit at ${dt//:/}" "devch-log" >>"$tmp/seat.tsv"
           fi
         done <"$tmp/devch.cand"
       fi
