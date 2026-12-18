@@ -953,6 +953,7 @@ dv_presence() { # dv_presence AGENT TS: the seat's presence row in the unread re
 dv_class() { hval seat ".seat==\"$1\"" .class; }
 case_devch() {
   local base=(FREEBUSY_DIRECTOR_MCP="$root/bin/director-mcp") out sha T1=2026-10-20T23:50:00Z T2=2026-10-20T23:55:00Z T3=2026-10-21T00:00:00Z T4=2026-10-21T00:03:00Z
+  local R3="exit 3 at 2026-10-21T000000Z"
   local row='[{"agent_id":"crew-builder-2","state":"live","age":0,"over":false}]'
   # D1 a give-up line and no presence row at all: held, class devch-give-up, source devch-log
   fixtures; new_state; conf3; unread "$row"
@@ -961,7 +962,7 @@ case_devch() {
   out="$(run "${base[@]}")"
   [[ "$(cat "$root/rc")" == 0 ]] && ok "D1 exits 0" || bad "D1 exits 0"
   [[ "$(dv_class crew-builder-2)" == devch-give-up ]] && ok "D1 a give-up with no later presence reads held at the dev-channels prompt" || bad "D1 held" "$(hrows seat)"
-  [[ "$(hval seat '.seat=="crew-builder-2"' .source)" == devch-log && "$(hval seat '.seat=="crew-builder-2"' .reason)" == "exit 3" ]] && ok "D1 its source is devch-log and its reason names the exit" || bad "D1 source" "$(hrows seat)"
+  [[ "$(hval seat '.seat=="crew-builder-2"' .source)" == devch-log && "$(hval seat '.seat=="crew-builder-2"' .reason)" == "$R3" ]] && ok "D1 its source is devch-log and its reason names the exit and the time of the give-up line" || bad "D1 source" "$(hrows seat)"
   grep -q '1 blocked' <<<"$out" && ok "D1 the count line counts it as blocked" || bad "D1 count" "$out"
   grep -q 'devch.*this host' <<<"$out" && ok "D1 the output says the file is read on this host only" || bad "D1 scope note" "$out"
   [[ "$(shasum -a 256 "$FIX/devch-failed.log" | cut -d' ' -f1)" == "$sha" ]] && ok "D1 the log is left as it was" || bad "D1 log changed"
@@ -977,7 +978,7 @@ case_devch() {
   unread "$row"; dv_presence crew-builder-2 "$T2"
   { dv_line "$T3" crew-builder-2 3; dv_line "$T1" crew-builder-2 2; } >"$FIX/devch-failed.log"
   out="$(run "${base[@]}")"
-  [[ "$(dv_class crew-builder-2)" == devch-give-up && "$(hval seat '.seat=="crew-builder-2"' .reason)" == "exit 3" ]] && ok "D3 the later line decides when it is first in the file" || bad "D3 order" "$(hrows seat)"
+  [[ "$(dv_class crew-builder-2)" == devch-give-up && "$(hval seat '.seat=="crew-builder-2"' .reason)" == "$R3" ]] && ok "D3 the later line decides when it is first in the file" || bad "D3 order" "$(hrows seat)"
   unread "$row"; dv_presence crew-builder-2 "$T4"
   { dv_line "$T1" crew-builder-2 2; dv_line "$T3" crew-builder-2 3; } >"$FIX/devch-failed.log"
   out="$(run "${base[@]}")"
@@ -985,7 +986,7 @@ case_devch() {
   unread "$row"; dv_presence crew-builder-2 "$T2"
   { dv_line "$T1" crew-builder-2 2; dv_line "$T3" crew-builder-2 3; } >"$FIX/devch-failed.log"
   out="$(run "${base[@]}")"
-  [[ "$(dv_class crew-builder-2)" == devch-give-up && "$(hval seat '.seat=="crew-builder-2"' .reason)" == "exit 3" ]] && ok "D3 the later line decides when it is last in the file" || bad "D3 later last" "$(hrows seat)"
+  [[ "$(dv_class crew-builder-2)" == devch-give-up && "$(hval seat '.seat=="crew-builder-2"' .reason)" == "$R3" ]] && ok "D3 the later line decides when it is last in the file" || bad "D3 later last" "$(hrows seat)"
   # D4 a missing file is a GAP, never none held
   rm -f "$FIX/devch-failed.log"; unread "$row"
   out="$(run "${base[@]}")"
@@ -1008,6 +1009,39 @@ case_devch() {
   dv_line "$T3" crew-builder-2 3 >"$FIX/devch-failed.log"; touch "$FIX/unread.fail"
   out="$(run "${base[@]}")"; rm -f "$FIX/unread.fail"
   grep -q 'GAP devch: .*presence' <<<"$out" && [[ -z "$(dv_class crew-builder-2)" ]] && ok "D8 with presence unread the give-up is a GAP, not a hold" || bad "D8 presence gap" "$out"
+  # D11 a timestamp of the right shape that is no time (month 99, or Feb 30) is a malformed line, never a hold
+  fixtures; new_state; conf3; unread "$row"
+  { dv_line 2026-99-99T99:99:99Z crew-builder-2 3; } >"$FIX/devch-failed.log"
+  out="$(run "${base[@]}")"
+  [[ -z "$(dv_class crew-builder-2)" ]] && ! grep -q 'GAP devch' <<<"$out" && grep -q 'devch: 1 malformed line skipped' <<<"$out" && ok "D11 an impossible timestamp is a malformed line, not a hold" || bad "D11 impossible" "$out | $(hrows seat)"
+  { dv_line "$T1" crew-builder-2 2; dv_line 2026-02-30T00:00:00Z crew-builder-2 3; } >"$FIX/devch-failed.log"
+  out="$(run "${base[@]}")"
+  [[ "$(dv_class crew-builder-2)" == devch-give-up && "$(hval seat '.seat=="crew-builder-2"' .reason)" == "exit 2 at 2026-10-20T235000Z" ]] && grep -q 'devch: 1 malformed line skipped' <<<"$out" && ok "D11 a Feb 30 line is skipped and the valid line beside it decides" || bad "D11 feb30" "$out | $(hrows seat)"
+  # D12 a log that exists but cannot be read is a GAP, never none held (made unreadable on the scratch copy)
+  dv_line "$T3" crew-builder-2 3 >"$FIX/devch-failed.log"; chmod 000 "$FIX/devch-failed.log"
+  if [[ -r "$FIX/devch-failed.log" ]]; then
+    echo "SKIP D12 the file is still readable after chmod 000 (running as root?)"
+  else
+    out="$(run "${base[@]}")"
+    grep -q 'GAP devch: .*not readable' <<<"$out" && [[ -z "$(dv_class crew-builder-2)" ]] && ok "D12 an unreadable log is a GAP and lists no seat" || bad "D12 unreadable" "$out | $(hrows seat)"
+  fi
+  chmod 600 "$FIX/devch-failed.log"
+  # D13 presence that exits 0 with nothing on stdout (the bus down) is a GAP, never none held; and a read that cannot be compared is a GAP
+  touch "$FIX/unread.down"
+  out="$(run "${base[@]}")"; rm -f "$FIX/unread.down"
+  grep -q 'GAP devch: the presence rows were not read' <<<"$out" && [[ -z "$(dv_class crew-builder-2)" ]] && ok "D13 presence empty with exit 0 is a GAP, not a hold and not a clear" || bad "D13 down" "$out | $(hrows seat)"
+  echo '{"durables":["not an object"]}' >"$FIX/unread.json"
+  out="$(run "${base[@]}")"
+  grep -q 'GAP devch: .*could not be compared' <<<"$out" && [[ -z "$(dv_class crew-builder-2)" ]] && ok "D13 a presence read that cannot be compared is a GAP, never a hold" || bad "D13 compare" "$out | $(hrows seat)"
+  # D14 only the seat's own presence clears it: a newer row on another seat, or on a seat whose name starts with it, does not
+  local row2='[{"agent_id":"crew-builder-2","state":"live","age":0,"over":false},{"agent_id":"crew-builder-20","state":"live","age":0,"over":false},{"agent_id":"crew-builder-1","state":"live","age":0,"over":false}]'
+  unread "$row2"; dv_presence crew-builder-20 "$T4"; dv_presence crew-builder-1 "$T4"
+  dv_line "$T3" crew-builder-2 3 >"$FIX/devch-failed.log"
+  out="$(run "${base[@]}")"
+  [[ "$(dv_class crew-builder-2)" == devch-give-up ]] && ok "D14 newer presence on crew-builder-20 and crew-builder-1 does not clear crew-builder-2" || bad "D14 other seat" "$(hrows seat)"
+  dv_presence crew-builder-2 "$T4"
+  out="$(run "${base[@]}")"
+  [[ -z "$(dv_class crew-builder-2)" ]] && ok "D14 its own newer presence clears it" || bad "D14 own" "$(hrows seat)"
   # D9 the seat must be running on this host's cluster
   fixtures; new_state; conf3
   sess alpha.sessions 'wsa crew builder crew-builder-2 4m 0% stopped healthy'
