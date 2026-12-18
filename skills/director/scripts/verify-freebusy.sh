@@ -982,6 +982,10 @@ case_devch() {
   { dv_line "$T1" crew-builder-2 2; dv_line "$T3" crew-builder-2 3; } >"$FIX/devch-failed.log"
   out="$(run "${base[@]}")"
   [[ -z "$(dv_class crew-builder-2)" ]] && ok "D3 presence newer than the latest line clears the seat" || bad "D3 cleared" "$(hrows seat)"
+  unread "$row"; dv_presence crew-builder-2 "$T2"
+  { dv_line "$T1" crew-builder-2 2; dv_line "$T3" crew-builder-2 3; } >"$FIX/devch-failed.log"
+  out="$(run "${base[@]}")"
+  [[ "$(dv_class crew-builder-2)" == devch-give-up && "$(hval seat '.seat=="crew-builder-2"' .reason)" == "exit 3" ]] && ok "D3 the later line decides when it is last in the file" || bad "D3 later last" "$(hrows seat)"
   # D4 a missing file is a GAP, never none held
   rm -f "$FIX/devch-failed.log"; unread "$row"
   out="$(run "${base[@]}")"
