@@ -216,7 +216,9 @@ for variant in noexit noexitfail; do
 p=sys.argv[1]+"/verify-cast-launch.sh"; s=open(p).read()
 old="""  [[ "${VERIFY_ALLOW_SKIP:-}" == 1 ]] || { echo "verify-cast-launch: a skipped case fails the run unless VERIFY_ALLOW_SKIP=1 is set" >&2; exit 1; }"""
 assert s.count(old)==1
-s=s.replace(old,"  true")
+new=old.replace("; exit 1; }","; }")
+assert new!=old
+s=s.replace(old,new)
 if sys.argv[2]=="noexitfail":
     a="# The summary fails closed"
     assert s.count(a)==1
