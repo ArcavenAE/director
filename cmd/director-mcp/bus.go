@@ -82,6 +82,11 @@ type Bus struct {
 	stateMu sync.Mutex
 	state   string
 
+	// hbBeforeWrite is a test seam: when set, the heartbeat calls it once per
+	// tick after its slow work and before it writes presence, so a test can hold
+	// a tick at that point. It is nil outside tests.
+	hbBeforeWrite func()
+
 	// globalFirst is which tier a call takes waiting mail from first. It
 	// flips on every call, so a backlog on one tier cannot starve the other.
 	turnMu      sync.Mutex
@@ -2255,6 +2260,9 @@ func (b *Bus) heartbeat(ctx context.Context, every time.Duration, logf func(stri
 			// Mail the FOR filter proves foreign is acked here, so an idle seat
 			// that never pulls does not hold it (director#843).
 			b.sweepForeignTick(ctx, logf)
+			if h := b.hbBeforeWrite; h != nil {
+				h()
+			}
 			view := b.presenceView(ctx)
 			// The bus beat to marvel rides this tick, and only a tick whose
 			// local presence Put succeeded sends it (aae-orc-z63a4).
