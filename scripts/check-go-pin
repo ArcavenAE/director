@@ -4,5 +4,26 @@
 #   scripts/check-go-pin [BUILD_SCRIPT GO_MOD]
 #
 # Defaults: scripts/build-director-mcp and cmd/director-mcp/go.mod in this checkout.
-# Not yet implemented: this stub passes everything.
-exit 0
+# scripts/build-director-mcp pins GOTOOLCHAIN to go${GO_VERSION}. A go.mod whose
+# go line is higher makes the release build stop with "go.mod requires go >= X",
+# and a dependency update can raise that line without touching the pin (#845),
+# so CI runs this on every pull request. Exit 0 when they are equal.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+build="${1:-$here/scripts/build-director-mcp}"
+gomod="${2:-$here/cmd/director-mcp/go.mod}"
+die() { echo "check-go-pin: $*" >&2; exit 1; }
+
+[[ -r "$build" ]] || die "cannot read $build"
+[[ -r "$gomod" ]] || die "cannot read $gomod"
+
+pin="$(sed -n 's/^GO_VERSION="\([^"]*\)"$/\1/p' "$build" | head -n 1)"
+want="$(sed -n 's/^go \([0-9][0-9.]*\)$/\1/p' "$gomod" | head -n 1)"
+[[ -n "$pin" ]] || die "no GO_VERSION=\"x.y.z\" line in $build"
+[[ -n "$want" ]] || die "no go line in $gomod"
+
+if [[ "$pin" != "$want" ]]; then
+  die "GO_VERSION is $pin in $build but the go line of $gomod is $want; set GO_VERSION=\"$want\" so the release build can use that toolchain"
+fi
+echo "check-go-pin: GO_VERSION $pin equals the go line of $gomod"
