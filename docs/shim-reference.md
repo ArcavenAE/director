@@ -981,7 +981,7 @@ recreated and the original error, if any, is the warning.
 ## Envelope v1
 
 The wire format is the director envelope from
-`example-orc/docs/design/director-envelope-and-adapter-events.md` section 2,
+`docs/design/director-envelope-and-adapter-events.md` section 2 in the orchestrator repository,
 validated in the shim with `sender.principal` null (the identity plane
 attaches it later). The JSON Schema marvel generates its Go types from is
 the same contract (`schema.arcaven.com`).
