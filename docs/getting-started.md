@@ -498,8 +498,12 @@ team, copy the `ops` user, substitute the team name, and give it its own
 password variable. `probe/nats-phase-0/verify-auth.sh` proves the block on a
 throwaway broker on port 4223 without touching the live one, 7 of 7.
 
-The probe configs under `probe/` keep their own workspace value and are not
-changed by this guide.
+The `ops` user is confined to `agent.<workspace>.ops.>` for the workspace
+written in `probe/nats-phase-0/authorization.conf`. Before you start the
+broker, set that name in the config's three permission lines to your own
+`DIRECTOR_WORKSPACE`. The shim builds its subjects from `DIRECTOR_WORKSPACE`,
+so with a mismatch the broker refuses the send. This guide changes nothing
+under `probe/`.
 
 Two residuals are known and owned elsewhere: one credential per team rather
 than per session (per-session minting is marvel's, R-85), and JetStream's
