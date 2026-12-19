@@ -498,6 +498,9 @@ team, copy the `ops` user, substitute the team name, and give it its own
 password variable. `probe/nats-phase-0/verify-auth.sh` proves the block on a
 throwaway broker on port 4223 without touching the live one, 7 of 7.
 
+The probe configs under `probe/` keep their own workspace value and are not
+changed by this guide.
+
 Two residuals are known and owned elsewhere: one credential per team rather
 than per session (per-session minting is marvel's, R-85), and JetStream's
 account-scoped API, which real per-team isolation closes with per-team
