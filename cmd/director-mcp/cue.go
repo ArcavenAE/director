@@ -795,7 +795,9 @@ type busCueSource struct{ b *Bus }
 // remaining(). The same read marks the seat's pending tracker, so with the cue
 // on the age is sampled every poll.
 func (s busCueSource) count(ctx context.Context) (uint64, error) {
-	c, err := s.b.pendingTiers(ctx)
+	// The tier read counts: it peeks first and stores the slot, so it is the read that
+	// meets the doubts. The read below then hits the slot it stored and counts nothing.
+	c, err := s.b.pendingTiersFor(ctx, true)
 	if err != nil {
 		return 0, err
 	}
@@ -913,6 +915,11 @@ type cueCounts struct {
 	BySender       map[string]uint64 `json:"by_sender"`
 	ByPerformative map[string]uint64 `json:"by_performative"`
 	ByRole         map[string]uint64 `json:"by_role"`
+	// Doubts is how often the cue's poll (busCueSource.count) met each doubt reason in
+	// the FOR-filter subtraction (cue_filter.go); the presence beat's reads are not
+	// counted, though a poll that hits a count the beat stored counts as cached_doubt.
+	// Empty with no global tier.
+	Doubts map[string]uint64 `json:"doubts,omitempty"`
 }
 
 func (c *cue) counts() cueCounts {
