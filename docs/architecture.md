@@ -2,7 +2,7 @@
 
 How the pieces fit, in diagrams. The prose that governs each shape lives in
 `../sim/requirements.md` (the R-numbers cited below) and the envelope design
-in `aae-orc/docs/design/director-envelope-and-adapter-events.md`. This file is
+in `example-orc/docs/design/director-envelope-and-adapter-events.md`. This file is
 the picture; those files are the contract.
 
 Status: the transport is proven (NATS Phase 0 probe, `../probe/nats-phase-0/`),
@@ -357,4 +357,4 @@ director degrades per capability rather than assuming a session can be reached.
 - The global tier, hub side: `../probe/nats-global-tier/`
 - The fleet as a manifest: `../sim/twin/`
 - The envelope and adapter-event co-design:
-  `aae-orc/docs/design/director-envelope-and-adapter-events.md`
+  `example-orc/docs/design/director-envelope-and-adapter-events.md`
