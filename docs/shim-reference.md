@@ -503,10 +503,10 @@ The field never carries the variable's value.
 {
   "summary": {
     "total": 31,
-    "by_sender": { "seat-a@aae-orc": 12, "director@aae-orc": 1 },
+    "by_sender": { "seat-a@example-orc": 12, "director@example-orc": 1 },
     "by_performative": { "INFORM": 28, "REQUEST": 2, "QUERY": 1 },
     "flagged": [
-      { "tier": "local", "sequence": 433, "message_id": "01M3...", "sender": "seat-b@aae-orc",
+      { "tier": "local", "sequence": 433, "message_id": "01M3...", "sender": "seat-b@example-orc",
         "performative": "INFORM", "reasons": ["awaits a reply"],
         "excerpt": "New seat up, holding for director instructions." }
     ],
@@ -539,7 +539,7 @@ No arguments. Result:
   "count": 2,
   "present": [
     { "agent_id": "operator", "instance": "01M2JJ8R...", "pid": 42657,
-      "state": "busy", "team": "ops", "workspace": "aae-orc", "ts": "2026-09-15T19:50:00Z" }
+      "state": "busy", "team": "ops", "workspace": "example-orc", "ts": "2026-09-15T19:50:00Z" }
   ]
 }
 ```
@@ -980,8 +980,8 @@ recreated and the original error, if any, is the warning.
 
 ## Envelope v1
 
-The wire format is the director envelope from
-`aae-orc/docs/design/director-envelope-and-adapter-events.md` section 2,
+The wire format is the director envelope from the envelope design, section 2,
+which is not published in this repository,
 validated in the shim with `sender.principal` null (the identity plane
 attaches it later). The JSON Schema marvel generates its Go types from is
 the same contract (`schema.arcaven.com`).
@@ -993,7 +993,7 @@ the same contract (`schema.arcaven.com`).
   "correlation_id": "task:aae-orc-spbc",
   "conversation_id": "cid-01JZWIRE0001TESTMSGREQUEST01",
   "in_reply_to": null,
-  "sender": { "agent_id": "reviewer-a", "role": "reviewer", "workspace": "aae-orc",
+  "sender": { "agent_id": "reviewer-a", "role": "reviewer", "workspace": "example-orc",
               "session": "uuid-abc", "principal": null },
   "recipient": { "address": "agent://ops/operator", "team": "ops" },
   "performative": "REQUEST",

@@ -217,7 +217,7 @@ cd -
 Check the preflight against the broker you just provisioned:
 
 ```sh
-DIRECTOR_AGENT_ID=probe DIRECTOR_TEAM=ops DIRECTOR_WORKSPACE=aae-orc \
+DIRECTOR_AGENT_ID=probe DIRECTOR_TEAM=ops DIRECTOR_WORKSPACE=example-orc \
   cmd/director-mcp/director-mcp --preflight
 # director-mcp preflight: ok
 ```
@@ -253,7 +253,7 @@ line so the id belongs to exactly this process:
 
 ```sh
 SHIM="$PWD/cmd/director-mcp/director-mcp"
-claude --strict-mcp-config --mcp-config "$(printf '{"mcpServers":{"director":{"command":"%s","env":{"DIRECTOR_AGENT_ID":"%s","DIRECTOR_TEAM":"ops","DIRECTOR_WORKSPACE":"aae-orc","NATS_URL":"nats://127.0.0.1:4222"}}}}' "$SHIM" reviewer-a)"
+claude --strict-mcp-config --mcp-config "$(printf '{"mcpServers":{"director":{"command":"%s","env":{"DIRECTOR_AGENT_ID":"%s","DIRECTOR_TEAM":"ops","DIRECTOR_WORKSPACE":"example-orc","NATS_URL":"nats://127.0.0.1:4222"}}}}' "$SHIM" reviewer-a)"
 ```
 
 `--strict-mcp-config` keeps any project-scoped director entry with a baked
@@ -266,7 +266,7 @@ writes the server into Claude Code's local-scope config for this project:
 
 ```sh
 claude mcp add --scope local director-mcp \
-  -e DIRECTOR_AGENT_ID=operator -e DIRECTOR_TEAM=ops -e DIRECTOR_WORKSPACE=aae-orc \
+  -e DIRECTOR_AGENT_ID=operator -e DIRECTOR_TEAM=ops -e DIRECTOR_WORKSPACE=example-orc \
   -e NATS_URL=nats://127.0.0.1:4222 \
   -- "$PWD/cmd/director-mcp/director-mcp"
 claude mcp list                    # director-mcp ... Connected
@@ -319,7 +319,7 @@ The per-invocation form above, with both added:
 
 ```sh
 claude --strict-mcp-config --dangerously-load-development-channels server:director \
-  --mcp-config "$(printf '{"mcpServers":{"director":{"command":"%s","env":{"DIRECTOR_AGENT_ID":"%s","DIRECTOR_TEAM":"ops","DIRECTOR_WORKSPACE":"aae-orc","NATS_URL":"nats://127.0.0.1:4222","DIRECTOR_CUE":"1"}}}}' "$SHIM" reviewer-a)"
+  --mcp-config "$(printf '{"mcpServers":{"director":{"command":"%s","env":{"DIRECTOR_AGENT_ID":"%s","DIRECTOR_TEAM":"ops","DIRECTOR_WORKSPACE":"example-orc","NATS_URL":"nats://127.0.0.1:4222","DIRECTOR_CUE":"1"}}}}' "$SHIM" reviewer-a)"
 ```
 
 The flag brings a one-time startup prompt, "WARNING: Loading development
@@ -345,7 +345,7 @@ codex exec \
   -c 'mcp_servers.director.command="'"$SHIM"'"' \
   -c 'mcp_servers.director.env.DIRECTOR_AGENT_ID="codex-a"' \
   -c 'mcp_servers.director.env.DIRECTOR_TEAM="ops"' \
-  -c 'mcp_servers.director.env.DIRECTOR_WORKSPACE="aae-orc"' \
+  -c 'mcp_servers.director.env.DIRECTOR_WORKSPACE="example-orc"' \
   -c 'mcp_servers.director.env.NATS_URL="nats://127.0.0.1:4222"' \
   --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox \
   -C "$PWD" "call set_presence with state busy, then list_roster" < /dev/null
@@ -360,7 +360,7 @@ A headless Claude Code run joins the same way, with an allowlist so the
 non-interactive run can call the tools without a permission prompt:
 
 ```sh
-claude -p --mcp-config "$(printf '{"mcpServers":{"director":{"command":"%s","env":{"DIRECTOR_AGENT_ID":"cc-planner","DIRECTOR_TEAM":"ops","DIRECTOR_WORKSPACE":"aae-orc","NATS_URL":"nats://127.0.0.1:4222"}}}}' "$SHIM")" \
+claude -p --mcp-config "$(printf '{"mcpServers":{"director":{"command":"%s","env":{"DIRECTOR_AGENT_ID":"cc-planner","DIRECTOR_TEAM":"ops","DIRECTOR_WORKSPACE":"example-orc","NATS_URL":"nats://127.0.0.1:4222"}}}}' "$SHIM")" \
   --allowedTools "mcp__director__set_presence,mcp__director__wait_for_message,mcp__director__send_message,mcp__director__list_roster" \
   --output-format text "list the roster and report who is present"
 ```
@@ -376,7 +376,7 @@ model calls them:
 
 ```
 list_roster
-  -> present: [ {agent_id: operator, team: ops, workspace: aae-orc, state: idle, ...},
+  -> present: [ {agent_id: operator, team: ops, workspace: example-orc, state: idle, ...},
                 {agent_id: reviewer-a, ...} ]
 
 send_message  to: agent://ops/operator  performative: REQUEST
@@ -452,7 +452,7 @@ The bus is inspectable without a client of your own:
 nats kv ls AGENT_STATE                            # who is present
 nats stream view AGENT_AUDIT                      # every envelope, append-only, 30 days
 nats stream info AGENT_INBOX                      # messages waiting
-nats sub 'agent.aae-orc.ops.>'                    # live traffic for one team
+nats sub 'agent.example-orc.ops.>'                    # live traffic for one team
 nats consumer ls AGENT_INBOX                      # one durable per shim instance
 ```
 
@@ -491,12 +491,19 @@ The shim reads its credential from the environment:
 | `DIRECTOR_NATS_CREDS` | a `.creds` file (NKey or JWT), the forward path |
 
 Two users ship in the block: `director_admin` (provisioning and break-glass,
-never handed to a session) and `ops`, confined to `agent.aae-orc.ops.>`, the
+never handed to a session) and `ops`, confined to `agent.example-orc.ops.>`, the
 audit stream, its own presence keys, and the JetStream plumbing the shim
 needs. It cannot publish or subscribe in another team's subtree. To add a
 team, copy the `ops` user, substitute the team name, and give it its own
 password variable. `probe/nats-phase-0/verify-auth.sh` proves the block on a
 throwaway broker on port 4223 without touching the live one, 7 of 7.
+
+The `ops` user is confined to `agent.<workspace>.ops.>` for the workspace
+written in `probe/nats-phase-0/authorization.conf`. Before you start the
+broker, set that name in the config's three permission lines to your own
+`DIRECTOR_WORKSPACE`. The shim builds its subjects from `DIRECTOR_WORKSPACE`,
+so with a mismatch the broker refuses the send. This guide changes nothing
+under `probe/`.
 
 Two residuals are known and owned elsewhere: one credential per team rather
 than per session (per-session minting is marvel's, R-85), and JetStream's
