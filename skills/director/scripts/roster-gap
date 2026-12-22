@@ -17,7 +17,7 @@ a session with no readable CreatedAt is listed with "age unknown", never dropped
 
 Why a seat has no row. A seat launched with no director MCP configured never joins, so it is classed apart from a
 missed join. The class needs evidence of the seat's own pane: $ROSTER_GAP_PANE names a program that is called with
-the cluster, the session name and, when the session has a workspace, its key (workspace/name), and prints the pane
+the cluster and the session name (its key, workspace/name, is in $ROSTER_GAP_PANE_KEY) and prints the pane
 text. A pane that ends in the development-channels consent screen for "Channels: server:director" gives "at the
 startup prompt"; the same words higher in a pane, quoted in a transcript, do not. The text "no MCP server configured with that name"
 (as seen on a bootstrap seat) gives "no director MCP configured". A pane read without that text gives plain
