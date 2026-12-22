@@ -42,7 +42,8 @@ const (
 	classifyMemoCap = 16384
 	// classifyAskCap bounds the record of sent ids. Past it the oldest are
 	// dropped, and a reply to a dropped id is unmatched, so it is act: an
-	// eviction costs a turn and never loses a wake.
+	// eviction costs a turn and never loses a wake. An AGREE that only
+	// confirms is the exception: it is routine whatever it replies to.
 	classifyAskCap = 4096
 )
 
@@ -88,7 +89,8 @@ func newClassifier() *classifier {
 
 // noteSent records every message this seat sends. The first reply to a
 // REQUEST, QUERY, PROPOSE or CFP is act; a reply to any other recorded message falls through
-// to the ordinary rules, and a reply to an id never recorded is act.
+// to the ordinary rules, and a reply to an id never recorded is act, except an
+// AGREE that only confirms (see confirms).
 func (c *classifier) noteSent(id, perf string) {
 	if id == "" {
 		return
