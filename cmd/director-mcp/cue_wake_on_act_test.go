@@ -125,47 +125,96 @@ func TestClassAwareConfirmingAgreeWaitsAndTheAnswerCues(t *testing.T) {
 	}
 }
 
+// datedRig is a class rig whose seat does not drain, so what stays held can
+// still be seen. dated adds held mail whose reply_by is due seconds after t0.
+func datedRig(t *testing.T) (r *classRig, dated func(perf, id string, due int), tickTo func(int)) {
+	t.Helper()
+	r = newClassRig(t, true)
+	r.c.cls.noteSent("ASK", "REQUEST")
+	dated = func(perf, id string, due int) {
+		r.arrive(perf, id)
+		it := r.src.items[len(r.src.items)-1]
+		// A confirming AGREE answers the ask and is still held; the INFORM
+		// replies to nothing, since a first reply would be act at once.
+		if perf == "AGREE" {
+			it.Env.InReplyTo = "ASK"
+		}
+		it.Env.ReplyBy = r.t0.Add(time.Duration(due) * time.Second).Format(time.RFC3339)
+	}
+	tickTo = func(offset int) {
+		for int(r.now.Sub(r.t0)/time.Second) < offset {
+			r.step(time.Second)
+		}
+	}
+	return r, dated, tickTo
+}
+
+// wantNamedCues checks that the mail cues so far name ids in order, each
+// counting one message.
+func wantNamedCues(t *testing.T, r *classRig, when string, ids ...string) {
+	t.Helper()
+	cues := r.mailCues()
+	if len(cues) != len(ids) {
+		t.Fatalf("%s: %d cues, want %d %v", when, len(cues), len(ids), ids)
+	}
+	for i, id := range ids {
+		if m := meta(t, cues[i]); m["message_id"] != id || m["count"] != "1" {
+			t.Fatalf("%s: cue %d is %v, want %s with count 1", when, i, m, id)
+		}
+	}
+}
+
 // Held mail with a reply_by inside the window is act once that time passes, so
-// it must cue on the next poll and not at the window's end. Mail held beside it
-// keeps waiting for the window.
+// it is cued on the next poll, once. Mail held beside it keeps waiting for the
+// window.
 func TestClassAwareHeldMailIsCuedWhenItsReplyByPasses(t *testing.T) {
 	for _, perf := range []string{"AGREE", "INFORM"} {
 		t.Run(perf, func(t *testing.T) {
-			r := newClassRig(t, true)
-			r.c.cls.noteSent("ASK", "REQUEST")
-			const due = 60
+			r, dated, tickTo := datedRig(t)
 			r.arrive("INFORM", "plain")
 			r.step(time.Second)
-			r.arrive(perf, "dated")
-			it := r.src.items[len(r.src.items)-1]
-			// A confirming AGREE answers the ask and is still held; the INFORM
-			// replies to nothing, since a first reply would be act at once.
-			if perf == "AGREE" {
-				it.Env.InReplyTo = "ASK"
-			}
-			it.Env.ReplyBy = r.t0.Add(due * time.Second).Format(time.RFC3339)
+			dated(perf, "dated", 60)
 
-			// The seat does not drain, so what stays held can still be seen.
-			tickTo := func(offset int) {
-				for int(r.now.Sub(r.t0)/time.Second) < offset {
-					r.step(time.Second)
-				}
-			}
-			tickTo(due)
-			if n := len(r.mailCues()); n != 0 {
-				t.Fatalf("held mail cued %d times before its reply_by passed", n)
-			}
-			tickTo(due + 2)
-			cues := r.mailCues()
-			if len(cues) != 1 {
-				t.Fatalf("held %s with a passed reply_by: want one cue on the next poll, got %d", perf, len(cues))
-			}
-			if m := meta(t, cues[0]); m["message_id"] != "dated" {
-				t.Fatalf("the cue names %v, want the message whose reply_by passed", m)
-			}
-			if _, ok := r.c.cs.held[classKey{"local", 1}]; !ok || len(r.c.cs.held) != 1 {
-				t.Fatalf("held after the raise = %v, want only the undated INFORM", r.c.cs.order)
-			}
+			tickTo(60)
+			wantNamedCues(t, r, "at reply_by")
+			tickTo(61)
+			wantNamedCues(t, r, "next poll", "dated")
+			tickTo(300)
+			wantNamedCues(t, r, "before the window ends", "dated")
+			tickTo(301)
+			wantNamedCues(t, r, "window end", "dated", "plain")
+			tickTo(320)
+			wantNamedCues(t, r, "after the window", "dated", "plain")
 		})
 	}
+}
+
+func TestClassAwareRaisedMailHeldFirstLeavesTheRestForTheWindow(t *testing.T) {
+	r, dated, tickTo := datedRig(t)
+	dated("AGREE", "dated", 60)
+	r.step(time.Second)
+	r.arrive("INFORM", "plain")
+
+	tickTo(61)
+	wantNamedCues(t, r, "next poll", "dated")
+	tickTo(300)
+	wantNamedCues(t, r, "before the window ends", "dated")
+	tickTo(301)
+	wantNamedCues(t, r, "window end", "dated", "plain")
+}
+
+// With nothing left held after a raise, the next routine message gets a full
+// window of its own.
+func TestClassAwareMailHeldAfterARaiseGetsItsOwnWindow(t *testing.T) {
+	r, dated, tickTo := datedRig(t)
+	dated("AGREE", "dated", 60)
+	tickTo(61)
+	wantNamedCues(t, r, "next poll", "dated")
+	r.c.answered()
+	tickTo(199)
+	r.arrive("INFORM", "later")
+	tickTo(499)
+	wantNamedCues(t, r, "inside the new window", "dated")
+	tickTo(500)
+	wantNamedCues(t, r, "new window end", "dated", "later")
 }
