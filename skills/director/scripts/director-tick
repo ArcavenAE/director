@@ -23,10 +23,12 @@ appears only when a [loop] value is refused.
 
 ask_alarms reads `director-mcp asks --json --all` and carries each alarm of the ask ledger into
 overdue.requests; "why" is the ledger's own alarm text. --all is needed so that a request with no message
-for 72 hours, the oldest stall, stays listed. It does not run the ask-reader, which is its own
+for 72 hours, the oldest stall, stays listed. It also adds requests: after 72 silent hours an
+acknowledged, working or blocked request is listed too, though it is not past its sell-by time. The
+ledger drops an open request after 33 days with no message. It does not run the ask-reader, which is its own
 long-running loop. A reader_down entry is a gap carrying the last entry, the current outage when there is
 one. A partial report (a stream the reader could not read) is a gap carrying the first streams_not_read
-entry. In both, any alarms are still carried, and with none overdue.requests is left out, so it never
+entry, after the reader_down entry when there are both. In both, any alarms are still carried, and with none overdue.requests is left out, so it never
 reads as zero alarms. The ledger drops a past outage 72 hours after it ends, so the step stays a gap
 that long.
 
@@ -239,11 +241,12 @@ def read_ask_alarms(steps):
         down = report["gaps"]["reader_down"]
         unread = report["gaps"]["streams_not_read"]
         partial = report["partial"] or bool(unread)
-        reason = ""
+        reasons = []
         if down:
-            reason = first_line(down[-1]) or "the ask reader is down"
-        elif partial:
-            reason = first_line(unread[0] if unread else "") or "the asks report is partial"
+            reasons.append(first_line(down[-1]) or "the ask reader is down")
+        if partial:
+            reasons.append(first_line(unread[0] if unread else "") or "the asks report is partial")
+        reason = "; ".join(reasons)
     except (ValueError, KeyError, TypeError, AttributeError):
         steps["ask_alarms"] = {"status": "gap", "reason": "the asks output is not the expected JSON"}
         return None
