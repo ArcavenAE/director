@@ -303,3 +303,37 @@ func TestClassAwareHeldMailCuedAfterAReconnectIsNotCuedAgain(t *testing.T) {
 		t.Fatalf("new window end: cue is %v, want later with count 1", m)
 	}
 }
+
+// A reply_by that passes while the broker is away is seen on the same poll as
+// the reconnect. The message is counted once.
+func TestClassAwareReconnectAndRaiseOnOnePollCountsOnce(t *testing.T) {
+	r, dated, tickTo := datedRig(t)
+	dated("INFORM", "dated", 60)
+	tickTo(10)
+	wantNamedCues(t, r, "held")
+
+	r.now = r.t0.Add(70 * time.Second) // no poll while the broker is away
+	r.c.reconnected()
+	r.step(0)
+	wantNamedCues(t, r, "after the reconnect", "dated")
+	r.c.answered()
+	tickTo(400)
+	wantNamedCues(t, r, "past the old window", "dated")
+}
+
+// A wait open across a reply_by that ends without delivering the message
+// leaves one cue for it.
+func TestClassAwareReplyByPassingUnderAnOpenWaitCuesOnce(t *testing.T) {
+	r, dated, tickTo := datedRig(t)
+	dated("INFORM", "dated", 60)
+	tickTo(10)
+	r.c.waitBegin()
+	tickTo(70)
+	wantNamedCues(t, r, "while the wait is open")
+	r.c.waitEnd()
+	tickTo(71)
+	wantNamedCues(t, r, "after the wait", "dated")
+	r.c.answered()
+	tickTo(400)
+	wantNamedCues(t, r, "past the old window", "dated")
+}
