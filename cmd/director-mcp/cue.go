@@ -577,6 +577,11 @@ func (c *cue) tick(ctx context.Context) {
 		c.reconnect = false
 		if n > 0 && c.openWaits == 0 {
 			c.lastSeen = 0
+			// Everything waiting is counted again, held mail included, so the
+			// hold ends here, before this tick's arrivals are classified.
+			if c.cs != nil {
+				c.cs.clearHeld()
+			}
 		}
 	}
 	if c.out != nil && n < c.out.pending {
@@ -607,6 +612,11 @@ func (c *cue) tick(ctx context.Context) {
 	if c.rearm && c.openWaits == 0 {
 		c.rearm = false
 		c.fold = max(c.fold, n)
+		// n covers everything waiting, held mail included, so none of it is
+		// cued again at its reply_by or the window's end.
+		if c.cs != nil {
+			c.cs.clearHeld()
+		}
 	}
 	sendNew := c.fold > 0 && (c.lastCueAt.IsZero() || now.Sub(c.lastCueAt) >= c.cfg.Floor)
 	var recue, warnOut, gaveUp *pendingCue
