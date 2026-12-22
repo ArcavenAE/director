@@ -76,7 +76,7 @@ temporary name and renamed, with this shape:
 
 The steps, in order: `desk_refresh` (`dws refresh --local`), `waiting_write`
 (`dws waiting write`), `stalled_ideas` (`dbi --json`), `presence`
-(`director-mcp roster --json`, whose rows give `seats`), `ask_alarms` (below) and `decided_not_built`
+(`director-mcp roster --json`, whose rows give `seats`), `ask_alarms` (below), `reviewed_unmerged` (below) and `decided_not_built`
 (the rows of `desk/decided-not-built.seed.jsonl`, director's file, which the tick
 reads and never writes). That step is skipped when the file is absent. When it
 exists the status gains `"decided_not_built": {"count": N, "rows": [...]}`, each
@@ -105,6 +105,12 @@ days. After a clean read with nothing overdue, `overdue.requests` is an empty
 list. A `reader_down` entry, a partial report or a failed run is a gap; alarms
 that were read are still carried, and with none the key is left out, which
 means the step cannot tell.
+
+`reviewed_unmerged` (slice 1) asks GitHub for open, non-draft PRs by a
+`watch_authors` login in a repo matching `watch_repos` that passed review at the
+current head more than 24 hours ago, and writes them to
+`overdue.reviewed_unmerged`. A change request stands until its reviewer approves
+or it is dismissed. With either key absent the step is skipped.
 
 What is due comes from the stamps the loop already keeps, never from mail:
 
@@ -176,7 +182,10 @@ the profile today and no hook wiring). This design adds to it:
   `ticket_pattern` (a regex) and `workspace` are strings, `idea_roots` is a list
   of strings, `tick_interval` is whole minutes, `digest_max_age` is whole hours,
   and `scheduler` is `"none"`, `"launchd"` or `"cron"` (slice 16; `director init
-  --schedule --yes` writes it). An unknown key is refused as `loop.<key>`.
+  --schedule --yes` writes it). `watch_authors`, `watch_repos` and
+  `reviewer_identities` are lists of one-line strings for the tick's
+  `reviewed_unmerged` step, and a `watch_repos` entry needs a `/` or a wildcard.
+  An unknown key is refused as `loop.<key>`.
 
 Five defaults today fit only the first install: the shipped idea roots, the
 session's default workspace, the ticket id pattern the stalled-ideas scan and

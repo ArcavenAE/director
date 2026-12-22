@@ -36,9 +36,10 @@ that long.
 reviewed_unmerged asks GitHub, not the ledger, for PRs that passed review and still wait on a merge.
 It lists an open, non-draft PR by a [loop] watch_authors login, in a repo matching a [loop] watch_repos
 pattern, with a review at the current head by someone other than the author, or by a [loop]
-reviewer_identities login, and whose latest such review is more than 24 hours old. Each reviewer
-counts by their latest review at the head; dismissed and pending reviews do not count, and if any
-counted reviewer's latest asks for changes the PR is not listed. A COMMENT that was a fail is listed
+reviewer_identities login, and whose latest such review is more than 24 hours old. Dismissed and
+pending reviews do not count. A change request stands until that reviewer approves or it is
+dismissed, so a later COMMENT does not clear it, and while one stands the PR is not listed. gh output
+of another shape is a gap, and a timeout or a rate limit ends the step's calls. A COMMENT that was a fail is listed
 too, since no verdict field exists. With watch_authors or watch_repos absent the step is skipped.
 
 decided_not_built reads $DIRECTOR_STATE/desk/decided-not-built.seed.jsonl, director's file, and
@@ -275,32 +276,64 @@ def read_ask_alarms(steps):
 
 
 def gh_json(args):
-    """(value, "") from one gh read, or (None, why)."""
+    """(value, why, stop). stop means a timeout or a rate limit, after which more calls would not help."""
     rc, out, err = run(["gh"] + args)
+    what = "gh %s" % " ".join(args[:2])
     if rc != 0:
-        return None, first_line(err) or "gh %s failed (exit %s)" % (" ".join(args[:2]), rc)
+        why = first_line(err) or "%s failed (exit %s)" % (what, rc)
+        return None, why, rc is None or "rate limit" in why.lower()
     try:
-        return json.loads(out), ""
+        value = json.loads(out)
     except ValueError:
-        return None, "gh %s did not print JSON" % " ".join(args[:2])
+        return None, "%s did not print JSON" % what, False
+    if value is None:
+        return None, "%s printed null" % what, False
+    return value, "", False
+
+
+def expect(value, kind):
+    """value when it is a kind, else ValueError: valid JSON of another shape must not pass as data."""
+    if not isinstance(value, kind):
+        raise ValueError("unexpected JSON from gh")
+    return value
+
+
+def search_hits(value):
+    """[(repo, number)] from gh search prs."""
+    return [(expect(expect(expect(hit, dict).get("repository"), dict).get("nameWithOwner"), str),
+             expect(hit.get("number"), int)) for hit in expect(value, list)]
 
 
 def waiting_since(pr, identities):
     """The time of the latest counted review at the head, or None when the PR is not waiting on a merge."""
-    author = ((pr.get("author") or {}).get("login") or "").lower()
-    head = pr.get("headRefOid")
-    latest = {}
-    for review in sorted(pr.get("reviews") or [], key=lambda r: r.get("submittedAt") or ""):
-        who = ((review.get("author") or {}).get("login") or "").lower()
-        if not who or (who == author and who not in identities):
+    author = expect(expect(pr.get("author"), dict).get("login"), str).lower()
+    head = expect(pr.get("headRefOid"), str)
+    reviews = []
+    for review in expect(pr.get("reviews"), list):
+        state = expect(expect(review, dict).get("state"), str)
+        if state == "PENDING":
             continue
-        if not head or (review.get("commit") or {}).get("oid") != head or review.get("state") == "PENDING":
+        # a deleted account has no author, and a review of a commit that is gone has no commit
+        who = expect(review.get("author") or {}, dict).get("login") or ""
+        oid = expect(review.get("commit") or {}, dict).get("oid")
+        who = expect(who, str).lower()
+        if not who or (who == author and who not in identities) or not head or oid != head:
             continue
-        latest[who] = (review.get("state"), review.get("submittedAt") or "")
-    counted = [v for v in latest.values() if v[0] != "DISMISSED"]
-    if not counted or any(state == "CHANGES_REQUESTED" for state, _ in counted):
+        at = parse_utc(review.get("submittedAt"))
+        if at is None:
+            raise ValueError("a review with no readable submittedAt")
+        reviews.append((at, who, state))
+    latest, decision = {}, {}
+    for at, who, state in sorted(reviews, key=lambda r: r[0]):
+        if state in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            decision[who] = state  # a COMMENT changes no decision, as in dws waiting
+        if state == "DISMISSED":
+            latest.pop(who, None)
+        else:
+            latest[who] = at
+    if not latest or "CHANGES_REQUESTED" in decision.values():
         return None
-    return parse_utc(max(at for _, at in counted))
+    return max(latest.values())
 
 
 def read_reviewed_unmerged(steps, lists, now):
@@ -319,28 +352,39 @@ def read_reviewed_unmerged(steps, lists, now):
     identities = {who.lower() for who in lists["reviewer_identities"]}
     authors = {who.lower() for who in lists["watch_authors"]}
     patterns = [p.lower() for p in lists["watch_repos"]]
-    rows, problems, found = [], [], {}
+    rows, problems, found, stop = [], [], set(), False
     for author in lists["watch_authors"]:
-        hits, why = gh_json(["search", "prs", "--author", author, "--state", "open", "--draft=false",
-                             "--limit", str(SEARCH_LIMIT), "--json", "repository,number"])
+        value, why, stop = gh_json(["search", "prs", "--author", author, "--state", "open", "--draft=false",
+                                    "--limit", str(SEARCH_LIMIT), "--json", "repository,number"])
+        try:
+            hits = None if why else search_hits(value)
+        except ValueError:
+            hits, why = None, "unexpected JSON from gh search prs"
         if hits is None:
             problems.append(why)
+            if stop:
+                break
             continue
         if len(hits) >= SEARCH_LIMIT:
             problems.append("the search for %s reached %d results and may be cut" % (author, SEARCH_LIMIT))
-        for hit in hits:
-            repo = hit["repository"]["nameWithOwner"]
-            if any(fnmatch.fnmatchcase(repo.lower(), p) for p in patterns):
-                found[(repo, hit["number"])] = True
-    for repo, number in sorted(found):
-        pr, why = gh_json(["pr", "view", str(number), "-R", repo, "--json", "state,isDraft,author,headRefOid,reviews"])
-        if pr is None:
+        found.update((repo, number) for repo, number in hits
+                     if any(fnmatch.fnmatchcase(repo.lower(), p) for p in patterns))
+    for repo, number in [] if stop else sorted(found):
+        pr, why, stop = gh_json(["pr", "view", str(number), "-R", repo, "--json", "state,isDraft,author,headRefOid,reviews"])
+        if not why:
+            try:
+                state, draft = expect(expect(pr, dict).get("state"), str), expect(pr.get("isDraft"), bool)
+                since = waiting_since(pr, identities)
+                author = pr["author"]["login"]
+            except ValueError as e:
+                why = str(e)
+        if why:
             problems.append("%s#%s: %s" % (repo, number, why))
+            if stop:
+                break
             continue
-        author = (pr.get("author") or {}).get("login") or ""
-        if pr.get("state") != "OPEN" or pr.get("isDraft") or author.lower() not in authors:
+        if state != "OPEN" or draft or author.lower() not in authors:
             continue
-        since = waiting_since(pr, identities)
         if since is not None and older_than(since, now, REVIEW_WAIT_HOURS * 3600):
             rows.append({"pr": "%s#%s" % (repo, number), "author": author,
                          "reviewed_at": since.strftime("%Y-%m-%dT%H:%M:%SZ")})
