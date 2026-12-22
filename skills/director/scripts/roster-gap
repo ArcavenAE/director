@@ -126,8 +126,9 @@ def pane_state(cluster, name, workspace):
         return "unknown"
     started = time.monotonic()
     try:
-        key = ["%s/%s" % (workspace, name)] if workspace else []
-        p = subprocess.run([prog, cluster, name] + key, capture_output=True, timeout=30)
+        # the session key rides in the environment, so a reader that takes two arguments keeps working
+        env = dict(os.environ, ROSTER_GAP_PANE_KEY="%s/%s" % (workspace, name) if workspace else name)
+        p = subprocess.run([prog, cluster, name], env=env, capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return "unknown"
     finally:
