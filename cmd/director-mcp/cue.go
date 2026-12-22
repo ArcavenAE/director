@@ -795,8 +795,10 @@ type busCueSource struct{ b *Bus }
 // remaining(). The same read marks the seat's pending tracker, so with the cue
 // on the age is sampled every poll.
 func (s busCueSource) count(ctx context.Context) (uint64, error) {
-	// The tier read counts: it peeks first and stores the slot, so it is the read that
-	// meets the doubts. The read below then hits the slot it stored and counts nothing.
+	// The tier read counts: it peeks first, so it is the read that meets the doubts. After a
+	// clean or full-limit peek it stores the slot, and the read below hits that entry and
+	// counts nothing. After a peek error or a roster doubt nothing is stored, so the read
+	// below peeks again, uncounted.
 	c, err := s.b.pendingTiersFor(ctx, true)
 	if err != nil {
 		return 0, err

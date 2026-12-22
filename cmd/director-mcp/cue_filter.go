@@ -56,43 +56,60 @@ type cueFilterCache struct {
 	key   cueFilterKey
 	at    time.Time
 	drops uint64
-	// doubt marks an entry stored for a peek that met a doubt (a full-limit peek). It
-	// only feeds the cachedDoubt counter; nothing reads it to decide a count.
-	doubt bool
+	// reason is the branch that stored the entry: "peek_full" (a full-limit peek, a
+	// doubt), "maybe_consumed" (a clean peek whose maybeConsumed lowering cancelled a
+	// drop), or "" (clean). counted says the cue poll has already counted that reason
+	// for this entry. Both only feed the cueDoubts counters; nothing reads them to
+	// decide a count, a cue or an expiry.
+	reason  string
+	counted bool
 }
+
+const (
+	reasonPeekFull      = "peek_full"
+	reasonMaybeConsumed = "maybe_consumed"
+)
 
 func (c *cueFilterCache) get(k cueFilterKey, now time.Time) (uint64, bool) {
-	drops, ok, _ := c.getDoubt(k, now)
-	return drops, ok
-}
-
-// getDoubt is get, and says whether the entry it returned was stored for a doubt.
-func (c *cueFilterCache) getDoubt(k cueFilterKey, now time.Time) (drops uint64, ok, doubt bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.ok && c.key == k && now.Sub(c.at) < cueFilterReuse {
-		return c.drops, true, c.doubt
+		return c.drops, true
 	}
-	return 0, false, false
+	return 0, false
 }
 
-// putDoubt is put for an answer a doubt produced.
-func (c *cueFilterCache) putDoubt(k cueFilterKey, now time.Time, drops uint64) {
+// hit is get for the cue's counted read. It returns the entry's stored reason, and
+// first is true for the one counted hit that finds the reason not yet counted: a
+// later counted hit on the same entry gets first false.
+func (c *cueFilterCache) hit(k cueFilterKey, now time.Time) (drops uint64, ok bool, reason string, first bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.ok, c.key, c.at, c.drops, c.doubt = true, k, now, drops, true
+	if c.ok && c.key == k && now.Sub(c.at) < cueFilterReuse {
+		first = !c.counted
+		c.counted = true
+		return c.drops, true, c.reason, first
+	}
+	return 0, false, "", false
+}
+
+// putReason is put for an answer with a reason; counted is true when the cue poll
+// that stored it counted the reason itself.
+func (c *cueFilterCache) putReason(k cueFilterKey, now time.Time, drops uint64, reason string, counted bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ok, c.key, c.at, c.drops, c.reason, c.counted = true, k, now, drops, reason, counted
 }
 
 func (c *cueFilterCache) put(k cueFilterKey, now time.Time, drops uint64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.ok, c.key, c.at, c.drops, c.doubt = true, k, now, drops, false
+	c.putReason(k, now, drops, "", false)
 }
 
 // cueDoubts counts the doubts the cue's poll met, by reason, since this shim
-// started. Reads by the presence beat and by the drain are not counted. It is a diagnostic: nothing reads it to decide a count, a cue or a
-// cache. A reason is counted once per peek the cue made. A read answered from a
-// stored doubt makes no peek, so it counts under cachedDoubt alone.
+// started. Reads by the presence beat and by the drain are not counted, but the
+// reason a beat's entry was stored for is counted once, by the first poll that hits
+// it. It is a diagnostic: nothing reads it to decide a count, a cue or a cache. One
+// key moves per counted read.
 type cueDoubts struct {
 	peekError atomic.Uint64 // the peek failed, so the durable's whole number was counted
 	peekFull  atomic.Uint64 // the peek returned cueFilterPeekMax or more, so the whole number was counted
@@ -167,10 +184,25 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 	var drops uint64
 	ok := false
 	if useSlot {
-		var storedDoubt bool
-		drops, ok, storedDoubt = slot.getDoubt(key, now)
-		if ok && storedDoubt && isCue {
-			g.cueDoubts.cachedDoubt.Add(1)
+		if isCue {
+			var reason string
+			var first bool
+			drops, ok, reason, first = slot.hit(key, now)
+			if ok {
+				// One key per poll. The first counted hit counts the reason the entry was
+				// stored for (a beat's peek, or an earlier read's); a later counted hit
+				// counts cached_doubt for a full-limit entry, and nothing for a clean one.
+				switch {
+				case first && reason == reasonPeekFull:
+					g.cueDoubts.peekFull.Add(1)
+				case first && reason == reasonMaybeConsumed:
+					g.cueDoubts.maybeConsumed.Add(1)
+				case !first && reason == reasonPeekFull:
+					g.cueDoubts.cachedDoubt.Add(1)
+				}
+			}
+		} else {
+			drops, ok = slot.get(key, now)
 		}
 	}
 	if !ok {
@@ -192,7 +224,7 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 				g.cueDoubts.peekFull.Add(1)
 			}
 			if useSlot {
-				slot.putDoubt(key, now, 0)
+				slot.putReason(key, now, 0, reasonPeekFull, isCue)
 			}
 			return c.global
 		}
@@ -231,8 +263,9 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 				}
 			}
 		}
-		if isCue && uncertain > 0 && maybeConsumed > 0 {
-			g.cueDoubts.maybeConsumed.Add(1) // the lowering below cancels listed drops
+		lowered := uncertain > 0 && maybeConsumed > 0 // the lowering below cancels listed drops
+		if isCue && lowered {
+			g.cueDoubts.maybeConsumed.Add(1)
 		}
 		if uncertain > uint64(maybeConsumed) {
 			uncertain -= uint64(maybeConsumed)
@@ -252,7 +285,11 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 			// place the message by the next one, and the drain then drops it, so
 			// keeping the count would hold the cue up for mail it will not hand
 			// over (director#731).
-			slot.put(key, now, drops)
+			reason := ""
+			if lowered {
+				reason = reasonMaybeConsumed
+			}
+			slot.putReason(key, now, drops, reason, isCue)
 		}
 	}
 	if drops >= c.global {

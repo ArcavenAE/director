@@ -108,9 +108,9 @@ func TestCueDoubtLeavesThePresenceBeatsReadsUncounted(t *testing.T) {
 	}
 }
 
-// A cue poll that meets the doubt the beat stored counts as cached_doubt: it is the
-// poll's own read, answered without a peek.
-func TestCueDoubtCountsAPollThatHitsADoubtTheBeatStored(t *testing.T) {
+// A cue poll that meets the doubt the beat stored counts the stored reason on its
+// first hit, and then cached_doubt on later hits: one key per poll.
+func TestCueDoubtCountsTheReasonAFullLimitBeatStoredOnTheFirstHitOnly(t *testing.T) {
 	setCuePeekLimit(t, summaryDefault)
 	r, _ := forPathRig(t)
 	sub := r.bus.global.cfg.inboxSubject()
@@ -120,12 +120,66 @@ func TestCueDoubtCountsAPollThatHitsADoubtTheBeatStored(t *testing.T) {
 	if _, err := r.bus.pendingTiers(r.ctx); err != nil { // the beat peeks and stores the doubt
 		t.Fatal(err)
 	}
-	if n := cueCountOf(t, r); n != uint64(summaryDefault) { // the poll hits it
+	if n := cueCountOf(t, r); n != uint64(summaryDefault) { // the first counted hit
 		t.Fatalf("cue count = %d, want %d", n, summaryDefault)
 	}
-	got := doubtsOf(r)
-	if got["cached_doubt"] != 1 || got["peek_full"] != 0 || got["peek_error"] != 0 || got["roster_unread"] != 0 || got["roster_deadline"] != 0 || got["maybe_consumed"] != 0 {
-		t.Fatalf("doubts = %v, want cached_doubt=1 and the rest 0", got)
+	if got := doubtsOf(r); got["peek_full"] != 1 || got["cached_doubt"] != 0 || got["peek_error"] != 0 || got["maybe_consumed"] != 0 {
+		t.Fatalf("first hit: doubts = %v, want peek_full=1 and cached_doubt=0", got)
+	}
+	cueCountOf(t, r) // a later counted hit on the same entry
+	if got := doubtsOf(r); got["peek_full"] != 1 || got["cached_doubt"] != 1 {
+		t.Fatalf("second hit: doubts = %v, want peek_full=1 and cached_doubt=1", got)
+	}
+}
+
+// A clean peek the beat stored whose maybeConsumed lowering cancelled a drop counts
+// maybe_consumed on the poll's first hit, and nothing on a later hit.
+func TestCueDoubtCountsTheLoweringABeatStoredOnTheFirstHitOnly(t *testing.T) {
+	r, _ := forPathRig(t)
+	ackedDropBehindAnUnackedMessage(t, r)
+	if _, err := r.bus.pendingTiers(r.ctx); err != nil { // the beat peeks and stores the clean entry
+		t.Fatal(err)
+	}
+	if n := cueCountOf(t, r); n != 1 {
+		t.Fatalf("cue count = %d, want 1", n)
+	}
+	if got := doubtsOf(r); got["maybe_consumed"] != 1 || got["cached_doubt"] != 0 || got["peek_full"] != 0 {
+		t.Fatalf("first hit: doubts = %v, want maybe_consumed=1 alone", got)
+	}
+	before := doubtsOf(r)
+	cueCountOf(t, r)
+	after := doubtsOf(r)
+	for _, k := range allDoubtKeys {
+		if after[k] != before[k] {
+			t.Fatalf("second hit moved %s: %v -> %v", k, before, after)
+		}
+	}
+}
+
+// ackedDropBehindAnUnackedMessage leaves plain0 unacked and drop1 acked above the
+// floor, so the peek lists both and the durable counts one.
+func ackedDropBehindAnUnackedMessage(t *testing.T, r *pipeRig) {
+	t.Helper()
+	sub := r.bus.global.cfg.inboxSubject()
+	pubEnv(t, r.ctx, r.gjs, sub, "plain0", "INFORM", "no FOR line")
+	pubEnv(t, r.ctx, r.gjs, sub, "drop1", "INFORM", "FOR alpha-supervisor\nnot for you")
+	batch, err := r.bus.global.cons().FetchNoWait(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for m := range batch.Messages() {
+		var e Envelope
+		if err := json.Unmarshal(m.Data(), &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.MessageID == "drop1" {
+			if err := m.DoubleAck(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := batch.Error(); err != nil {
+		t.Fatal(err)
 	}
 }
 
