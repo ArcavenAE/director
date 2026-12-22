@@ -205,6 +205,14 @@ run -- check "$work/since.toml"
 [[ $rc -eq 0 && "$out" == *"loop.intakes_since: 2026-11-10T00:00:00Z"* ]] || miss "intakes-since-accepted: check must accept and print loop.intakes_since: rc=$rc out=$out"
 refuse "intakes-since-accepted: intakes_since must be a string" "loop.intakes_since must be a string" 'schema_version = 1' '[loop]' 'intakes_since = 7'
 
+# ---- what the tick cannot use or cannot read back is refused at profile read ----
+refuse "watch-repos-unmatchable: an entry with no / or wildcard" "loop.watch_repos entry needs a / or a wildcard: app" 'schema_version = 1' '[loop]' 'watch_repos = ["app"]'
+refuse "watch-one-line: an entry with a newline" "loop.watch_authors entries must be one line with no edge spaces" 'schema_version = 1' '[loop]' 'watch_authors = ["a\nb"]'
+refuse "watch-one-line: an entry with edge spaces" "loop.reviewer_identities entries must be one line with no edge spaces" 'schema_version = 1' '[loop]' 'reviewer_identities = [" bot"]'
+wprof "$work/star.toml" 'schema_version = 1' '[loop]' 'watch_repos = ["acme/*", "*"]'
+run -- check "$work/star.toml"
+[[ $rc -eq 0 ]] || miss "watch-repos-wildcard: a wildcard entry must be accepted: rc=$rc out=$out"
+
 # ---- P20 and P21: the python rule ----
 # The script is run by a python3 whose version reads 3.9.6, through runpy, so a
 # host with a newer python3 can still prove the refusal.
