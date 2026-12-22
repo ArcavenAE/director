@@ -7,7 +7,8 @@ package main
 //
 // Inputs only raise. A message is act when it is a CANCEL, FAILURE, REFUSE,
 // REQUEST, QUERY, PROPOSE, CFP or NOT-UNDERSTOOD; the first reply to a
-// REQUEST, QUERY, PROPOSE or CFP this seat sent; a body with a GATE, Pre-GATE
+// REQUEST, QUERY, PROPOSE or CFP this seat sent, unless that reply is an AGREE
+// that only confirms (see confirms); a body with a GATE, Pre-GATE
 // or WORD line (the same test look.go uses, gateLine); one whose
 // reply_by has passed; or anything the classifier cannot read, which fails
 // open. Everything else is routine. A body never lowers a class, so a
@@ -172,7 +173,12 @@ func (c *classifier) decide(k classKey, data []byte, now time.Time) classEntry {
 	// another reason (a passed reply_by, an unknown performative) still
 	// consumes its ask.
 	signal := env.Content.Type == "signal"
-	act := c.replyToOpenAsk(k, env.InReplyTo, signal)
+	// An AGREE that only confirms is not the answer: it is not act for being a
+	// reply, and it leaves the ask open for the answer that follows.
+	act := false
+	if !confirms(&env, now) {
+		act = c.replyToOpenAsk(k, env.InReplyTo, signal)
+	}
 	if !performatives[env.Performative] {
 		return classEntry{class: classAct, why: "unknown performative"}
 	}
@@ -217,6 +223,19 @@ func (c *classifier) decide(k classKey, data []byte, now time.Time) classEntry {
 		return classEntry{class: classAct, why: why, replyBy: replyBy}
 	}
 	return classEntry{class: classRoutine, why: "nothing asks for a turn", replyBy: replyBy}
+}
+
+// confirms reports an AGREE that asks for nothing: no GATE, Pre-GATE or WORD
+// line, no wake now, and no reply_by that has passed or cannot be read.
+func confirms(env *Envelope, now time.Time) bool {
+	if env.Performative != "AGREE" || env.Wake == wakeNow || gateLine.MatchString(env.Content.Data) {
+		return false
+	}
+	if env.ReplyBy == "" {
+		return true
+	}
+	t, err := time.Parse(time.RFC3339, env.ReplyBy)
+	return err == nil && !t.Before(now)
 }
 
 // replyToOpenAsk reports whether a message with this in_reply_to is act on

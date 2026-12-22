@@ -1,8 +1,8 @@
 package main
 
-// The class-aware cue (aae-orc-bykbv, T3 of the director-cue plan). With
-// DIRECTOR_CUE_CLASS=1 the cue reads each new waiting message's class from the
-// receiver classifier (classify.go): act mail cues at once, under the usual
+// The class-aware cue (aae-orc-bykbv, T3 of the director-cue plan). When on
+// (loadCueConfig: by default for the global director seat) the cue reads each
+// new waiting message's class from the receiver classifier (classify.go): act mail cues at once, under the usual
 // Floor, and the cue names the waking message; routine mail is held, and one
 // cue covers it when a fixed window D (the cue's Window) from the first held
 // message ends. A seat that reads its mail before then gets no cue for it.
