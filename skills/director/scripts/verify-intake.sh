@@ -193,6 +193,9 @@ P
 tab="$("$DWS" asks)"
 [[ "$(printf '%s\n' "$tab" | sed -n 1p | awk '{print NF}')" == 7 && "$(printf '%s\n' "$tab" | sed -n 3p | tr -s ' ')" == "I-2 2026-10-19T09:00:00Z none none none none none" ]] && ok "the table prints seven columns and none for a blank" || bad "the table" "$tab"
 "$DWS" asks >"$root/t2"; [[ "$tab" == "$(cat "$root/t2")" ]] && ok "the table gives the same bytes twice" || bad "table bytes"
+mkdir -p "$root/torn-state"; printf '{"ask_id":"I-1","received_at":"2026-10-19T08:00:00Z","text":"a","source":"operator"}\n{"ask_id":\n' >"$root/torn-state/asks.jsonl"
+DIRECTOR_STATE="$root/torn-state" "$DWS" asks --json >"$root/torn.out" 2>"$root/torn.err"
+grep -q 'asks.jsonl: 1 unreadable line' "$root/torn.err" && grep -q '"ask_id": "I-1"' "$root/torn.out" && ok "a damaged asks.jsonl line is counted on stderr and the rest still join" || bad "a damaged asks line is reported" "$(cat "$root/torn.err")"
 mkdir -p "$root/empty-state"
 [[ "$(DIRECTOR_STATE="$root/empty-state" "$DWS" asks --json)" == "[]" ]] && ok "with no asks the join is an empty list" || bad "empty join"
 
