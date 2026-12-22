@@ -108,8 +108,9 @@ func (c *cueFilterCache) put(k cueFilterKey, now time.Time, drops uint64) {
 // cueDoubts counts the doubts the cue's poll met, by reason, since this shim
 // started. Reads by the presence beat and by the drain are not counted, but the
 // reason a beat's entry was stored for is counted once, by the first poll that hits
-// it. It is a diagnostic: nothing reads it to decide a count, a cue or a cache. One
-// key moves per counted read.
+// it. It is a diagnostic: nothing reads it to decide a count, a cue or a cache. A
+// counted hit on a stored entry moves at most one key; one peek can move
+// maybe_consumed and a roster key together.
 type cueDoubts struct {
 	peekError atomic.Uint64 // the peek failed, so the durable's whole number was counted
 	peekFull  atomic.Uint64 // the peek returned cueFilterPeekMax or more, so the whole number was counted
@@ -176,8 +177,10 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 	useSlot := len(held) == 0
 	// The doubt counters are the cue poll's: counted is set by that caller alone. The
 	// drain (its own slot) and the presence beat (the cue's slot, through
-	// pendingTiers) do not count, so a doubt they meet never reads as the poll's. A
-	// poll that hits an entry either of them stored still counts as cached_doubt.
+	// pendingTiers) do not count, so a doubt they meet never reads as the poll's. On
+	// an entry the beat stored, the poll's first hit counts the stored reason and a
+	// later hit on a full-limit entry counts cached_doubt. The drain's entries are in
+	// its own slot, which the poll never reads.
 	isCue := counted && slot == &g.cueDrop
 	key := cueFilterKey{waiting: c.global, ackFloor: c.ginfo.AckFloor.Stream, delivered: c.ginfo.Delivered.Stream}
 	now := cueFilterNow()
@@ -189,7 +192,7 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 			var first bool
 			drops, ok, reason, first = slot.hit(key, now)
 			if ok {
-				// One key per poll. The first counted hit counts the reason the entry was
+				// At most one key per counted hit. The first counted hit counts the reason the entry was
 				// stored for (a beat's peek, or an earlier read's); a later counted hit
 				// counts cached_doubt for a full-limit entry, and nothing for a clean one.
 				switch {
@@ -236,7 +239,8 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 		// the count is never too low and a dropped message that is plainly still
 		// waiting is no longer cancelled by an unrelated acked one.
 		var certain, uncertain uint64
-		doubted := false // a message was delivered only because the roster could not place it
+		doubted := false       // a doubt of either kind below: the count is not stored
+		rosterDoubted := false // a message was delivered only because the roster could not place it
 		doubtedAtDeadline := false
 		// One roster read for the whole list: a burst of N messages is one scan of
 		// the presence rows, not N inside the one read deadline (I-685 item 8).
@@ -254,11 +258,11 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 				// notice. Send it here (once per message); a notice that cannot be
 				// sent leaves the mail counted, as the drain keeps it.
 				if err := g.noticeOnce(pctx, it.Env, text, noticeCueBudget); err != nil {
-					drop, doubt = false, true
+					drop, doubted = false, true // not a roster doubt: no roster_* count
 				}
 			}
 			if doubt {
-				doubted = true
+				doubted, rosterDoubted = true, true
 				if pctx.Err() != nil {
 					doubtedAtDeadline = true // the shared read deadline had passed when the doubt was taken
 				}
@@ -281,7 +285,7 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 			uncertain = 0
 		}
 		drops = certain + uncertain
-		if doubted && isCue {
+		if rosterDoubted && isCue {
 			if doubtedAtDeadline {
 				g.cueDoubts.rosterDeadline.Add(1)
 			} else {

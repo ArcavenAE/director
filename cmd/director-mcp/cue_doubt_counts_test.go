@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 )
@@ -109,7 +110,7 @@ func TestCueDoubtLeavesThePresenceBeatsReadsUncounted(t *testing.T) {
 }
 
 // A cue poll that meets the doubt the beat stored counts the stored reason on its
-// first hit, and then cached_doubt on later hits: one key per poll.
+// first hit, and then cached_doubt on later hits: at most one key per counted hit.
 func TestCueDoubtCountsTheReasonAFullLimitBeatStoredOnTheFirstHitOnly(t *testing.T) {
 	setCuePeekLimit(t, summaryDefault)
 	r, _ := forPathRig(t)
@@ -506,8 +507,77 @@ func TestCueDoubtCountsMaybeConsumedOnALivePoll(t *testing.T) {
 	if n := cueCountOf(t, r); n != 1 {
 		t.Fatalf("cue count = %d, want 1", n)
 	}
-	if v := doubtsOf(r)["maybe_consumed"]; v != 1 {
+	first := doubtsOf(r)
+	if v := first["maybe_consumed"]; v != 1 {
 		t.Fatalf("maybe_consumed = %d, want 1 from one live poll", v)
+	}
+	// The poll counted its own peek's reason, so a hit on that entry counts nothing.
+	if n := cueCountOf(t, r); n != 1 {
+		t.Fatalf("second cue count = %d, want 1", n)
+	}
+	if got := doubtsOf(r); !maps.Equal(got, first) {
+		t.Fatalf("second poll: doubts %v -> %v, want no key moved", first, got)
+	}
+}
+
+// One peek can meet both: a listed drop acked above the floor (maybe_consumed)
+// and a FOR line the roster does not place (roster_unread). Both keys move.
+func TestCueDoubtCountsALoweringAndARosterDoubtFromOnePeek(t *testing.T) {
+	r, _ := forPathRig(t)
+	r.bus.global.forFilter.role = supervisorOfRecordRole // an unplaced name is its doubt
+	sub := r.bus.global.cfg.inboxSubject()
+	pubEnv(t, r.ctx, r.gjs, sub, "plain0", "INFORM", "no FOR line")
+	pubEnv(t, r.ctx, r.gjs, sub, "drop1", "INFORM", "FOR alpha-supervisor\nnot for you")
+	pubEnv(t, r.ctx, r.gjs, sub, "doubt1", "INFORM", "FOR nobody-here\nunplaced")
+	batch, err := r.bus.global.cons().FetchNoWait(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for m := range batch.Messages() {
+		var e Envelope
+		if err := json.Unmarshal(m.Data(), &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.MessageID == "drop1" {
+			if err := m.DoubleAck(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := batch.Error(); err != nil {
+		t.Fatal(err)
+	}
+	if n := cueCountOf(t, r); n != 2 {
+		t.Fatalf("cue count = %d, want 2 (plain0 and doubt1)", n)
+	}
+	if got := doubtsOf(r); got["maybe_consumed"] != 1 || got["roster_unread"] != 1 || got["peek_full"] != 0 || got["peek_error"] != 0 || got["cached_doubt"] != 0 || got["roster_deadline"] != 0 {
+		t.Fatalf("doubts = %v, want maybe_consumed=1 and roster_unread=1 from one peek", got)
+	}
+}
+
+// A notice that cannot be sent keeps the mail counted and the count unstored, but
+// it is not a roster doubt.
+func TestCueDoubtDoesNotCountAFailedNoticeAsARosterDoubt(t *testing.T) {
+	r := newNoticeRig(t)
+	g := r.supervisor(t, "operator-g3-0").global
+	if err := r.gjs.DeleteStream(r.ctx, globalDirectorStream); err != nil {
+		t.Fatal(err)
+	}
+	pubEnv(t, r.ctx, r.gjs, clusterSubject, "m1", "REQUEST", "FOR ops-supervisor-g9-0\nthe old seat's mail")
+	info, err := g.cons().Info(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := leaveOutDroppedCounting(r.ctx, tierCounts{global: info.NumPending + uint64(info.NumAckPending), g: g, ginfo: info}); n != 1 {
+		t.Fatalf("cue count = %d, want 1: a notice that was not sent leaves the mail counted", n)
+	}
+	for _, k := range allDoubtKeys {
+		if v := g.cueDoubts.snapshot()[k]; v != 0 {
+			t.Fatalf("%s = %d, want 0 for a failed notice", k, v)
+		}
+	}
+	if g.cueDrop.ok {
+		t.Fatal("the count was stored after a failed notice")
 	}
 }
 
