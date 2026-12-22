@@ -14,11 +14,11 @@ printed, not interpreted. Unknown keys are refused, with the key named.
 
 A [loop] table (the standing loop, slice 4) is checked and printed as loop.<key>:
 value, written as in the file. Every key is optional: state_dir, ticket_pattern and
-workspace are strings, idea_roots, watch_authors, watch_repos and reviewer_identities lists of
+workspace and intakes_since are strings, idea_roots, watch_authors, watch_repos and reviewer_identities lists of
 strings, tick_interval whole minutes,
 digest_max_age whole hours, scheduler one of "none", "launchd" or "cron" (director-init --schedule
 writes it). director-init reads scheduler; director-tick reads tick_interval, digest_max_age and the
-three watch lists.
+three watch lists and intakes_since.
 
 Paths in handoff, rules_text, doc_domain and write_domain expand ~ and
 $DIRECTOR_STATE only; a relative path is relative to the profile file's directory.
@@ -65,7 +65,7 @@ PATH_LISTS = ("rules_text", "doc_domain", "write_domain")
 # [loop], the standing loop's table (sim/design/director-standing-loop.md section 3):
 # every key optional, each with its type. It is checked and printed as written,
 # never expanded.
-LOOP_STRINGS = ("state_dir", "ticket_pattern", "workspace")
+LOOP_STRINGS = ("state_dir", "ticket_pattern", "workspace", "intakes_since")
 LOOP_INTS = ("tick_interval", "digest_max_age")  # minutes, hours
 LOOP_LISTS = ("idea_roots", "watch_authors", "watch_repos", "reviewer_identities")
 LOOP_SCHEDULERS = ("none", "launchd", "cron")  # slice 16

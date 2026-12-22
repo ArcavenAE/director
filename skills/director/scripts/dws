@@ -1513,11 +1513,12 @@ def cmd_asks(a):
     if not relay["ok"]:
         # stdout stays the join; the reader of it (standing-hook) must not take "none" for a fact
         print(f"dws asks: relay log not read ({relay['why']}); every relay column reads none", file=sys.stderr)
-    relays_of = {}
+    relays_of, last_relay = {}, {}
     for n, es in relay["entries"].items():
         for e in es:
             if e.get("intake"):
                 relays_of.setdefault(e["intake"], []).append(n)
+                last_relay[e["intake"]] = max(last_relay.get(e["intake"], ("", 0)), (e["stamp"], n))
     closes = read_closes()
     rows, _ = fold()
     rows_of = {}
@@ -1533,10 +1534,12 @@ def cmd_asks(a):
         i = e["ask_id"]
         cards = sorted(cards_of.get(i, []))
         times = sorted(answered_at[c] for c in cards if isinstance(answered_at.get(c), str))
+        stamp, n = last_relay.get(i, (NONE, None))
         out.append({"ask_id": i, "received_at": e.get("received_at") or NONE, "card": join(cards),
                     "answered_at": ",".join(times) if times else NONE,
                     "relay": join([f"R-{n}" for n in sorted(set(relays_of.get(i, [])))]),
                     "row": join(sorted(rows_of.get(i, []))),
+                    "last_relay": f"R-{n}" if n is not None else NONE, "last_relay_at": stamp,
                     "closed": closes[i]["as"] if i in closes else NONE})
     if a.json:
         json.dump(out, sys.stdout, indent=2, ensure_ascii=False, sort_keys=True)

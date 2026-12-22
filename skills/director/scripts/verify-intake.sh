@@ -181,7 +181,7 @@ DWS_NOW=2026-10-19T13:00:00Z "$SNAP" write --cards "$root/c1.json" --reported 2 
 # --- the join -----------------------------------------------------------------------------------------
 "$DWS" asks --json >"$root/j1"; "$DWS" asks --json >"$root/j2"
 cmp -s "$root/j1" "$root/j2" && ok "the join gives the same bytes twice" || bad "same bytes twice"
-python3 - "$root/j1" "$slug" <<'P' && ok "I-1 joins its card, answer time, relay entry and row; I-2 shows none, never omitted" || bad "the join rows" "$(cat "$root/j1")"
+python3 - "$root/j1" "$slug" <<'P' && ok "I-1 joins its card, answer time, relay entry, last relay time and row; I-2 shows none, never omitted" || bad "the join rows, with last_relay and last_relay_at" "$(cat "$root/j1")"
 import json, sys
 import re, os
 j = json.load(open(sys.argv[1]))
