@@ -270,6 +270,15 @@ type tierCounts struct {
 
 // pendingTiers is pendingByTier's read, with the two tiers kept apart.
 func (b *Bus) pendingTiers(ctx context.Context) (tierCounts, error) {
+	return b.pendingTiersFor(ctx, false)
+}
+
+// pendingTiersFor is pendingTiers, and counted says whether the FOR-filter
+// subtraction inside it counts the doubts it meets (cueDoubts). Only the cue's poll
+// (busCueSource.count) passes true: its own tier read is the one that peeks first
+// and stores the slot, so it is the read that counts. The presence beat and the
+// presence row (samplePending, deliverableNow) pass false through pendingTiers.
+func (b *Bus) pendingTiersFor(ctx context.Context, counted bool) (tierCounts, error) {
 	// Each tier's stream head is read before its consumer, so the sample can
 	// record that the seat is caught up (expiry.go).
 	head, herr := readStreamHeadOnce(ctx, b.js, "AGENT_INBOX")
@@ -298,7 +307,13 @@ func (b *Bus) pendingTiers(ctx context.Context) (tierCounts, error) {
 		// Mail the FOR filter will drop is not mail the seat will be handed, so the
 		// tracker does not age it and the presence row does not count it.
 		raw := info.NumPending + uint64(info.NumAckPending)
-		gdel, gset = leaveOutDropped(ctx, tierCounts{global: raw, g: g, ginfo: info}), true
+		gc := tierCounts{global: raw, g: g, ginfo: info}
+		if counted {
+			gdel = leaveOutDroppedCounting(ctx, gc)
+		} else {
+			gdel = leaveOutDropped(ctx, gc)
+		}
+		gset = true
 		if gdel >= raw {
 			return
 		}

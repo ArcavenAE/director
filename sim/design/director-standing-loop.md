@@ -70,12 +70,13 @@ temporary name and renamed, with this shape:
 {"schema": 1, "ran_at": "<UTC>",
  "steps": {"<step>": {"status": "ok|skipped|gap", "reason": "<text unless ok>"}},
  "due": {"drain": bool, "desk_read": bool, "dashboard": bool},
- "seats": [{"id": "...", "cue": "...", "cue_reason": "..."}]}
+ "seats": [{"id": "...", "cue": "...", "cue_reason": "..."}],
+ "overdue": {"requests": [{"ask": "...", "owner": "...", "line": "...", "age_seconds": N, "why": "..."}]}}
 ```
 
 The steps, in order: `desk_refresh` (`dws refresh --local`), `waiting_write`
 (`dws waiting write`), `stalled_ideas` (`dbi --json`), `presence`
-(`director-mcp roster --json`, whose rows give `seats`) and `decided_not_built`
+(`director-mcp roster --json`, whose rows give `seats`), `ask_alarms` (below) and `decided_not_built`
 (the rows of `desk/decided-not-built.seed.jsonl`, director's file, which the tick
 reads and never writes). That step is skipped when the file is absent. When it
 exists the status gains `"decided_not_built": {"count": N, "rows": [...]}`, each
@@ -84,16 +85,26 @@ row an object with a non-empty string `card` and optional `ruled_at` and
 verbatim and keys sorted within a row. A
 line that is not valid UTF-8, not a JSON object or without a `card` makes the
 step a gap with one `line <n>: <why>` entry per bad line, and the good lines are
-still carried. A sixth step, `digest` (slice 17, ruled by the operator on
-card i652r-1), runs `dws digest` when `digest.md` is absent or older than
+still carried. The `digest` step (slice 17, ruled by the operator on
+card i652r-1) runs `dws digest` when `digest.md` is absent or older than
 `digest_max_age` hours, and is skipped as current otherwise. A step that fails is a
 gap carrying the first line of its error, and never fails the tick. A step whose
-tool is not installed is skipped, with that reason. A seventh step, `profile`,
+tool is not installed is skipped, with that reason. A `profile` step
 appears only when the profile is refused. When `director-profile check` refuses
 it, the step is a gap carrying the first error line, both defaults apply, and
 the tick exits 0. When the tick itself refuses a `[loop]` value that is not a
 positive integer, the gap names `loop.<key>` and that key's default applies. No
 profile file at the default path, or one with no `[loop]`, stays clean.
+
+`ask_alarms` (slice 1 of `stall-without-prompt.md`) runs after `presence`. It
+reads `director-mcp asks --json --all` and writes each ledger alarm to
+`overdue.requests`. It does not run `ask-reader`. `--all` keeps a request with
+no message for 72 hours listed, and so also lists an acknowledged, working or
+blocked one after that long; the ledger drops an open request after 33 silent
+days. After a clean read with nothing overdue, `overdue.requests` is an empty
+list. A `reader_down` entry, a partial report or a failed run is a gap; alarms
+that were read are still carried, and with none the key is left out, which
+means the step cannot tell.
 
 What is due comes from the stamps the loop already keeps, never from mail:
 
