@@ -6,6 +6,9 @@
   shelf-row seed FILE [--start N]
                        FILE is {"rows":[{ask, asked_by, asked_of, summary, source[, sha256]}, ...]}, at most 50 rows;
                        print {"ops":[...]}, one set op per row, numbered from N (default 1); all rows or none
+  shelf-row applied I-n
+                       after a session applies the row's write, record it in $DIRECTOR_STATE/shelf-rows.jsonl
+                       (the one write this script makes), so standing-hook stops counting that ask as unshelved
   shelf-row --help
 
 A script cannot write artifact data (finding-director-glst), so this one prints and a session applies the output with
@@ -290,6 +293,18 @@ def cmd_seed(args):
     return 0
 
 
+def cmd_applied(argv):
+    """Record that a session applied the row for an ask, so standing-hook can count answers with no row."""
+    if len(argv) != 1 or not ASK_RE.match(argv[0]):
+        return usage("applied takes one ask id, I-<n>")
+    os.makedirs(STATE, exist_ok=True)
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with open(os.path.join(STATE, "shelf-rows.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"ask": argv[0], "applied_at": now}) + "\n")
+    print(f"shelf-row: recorded the row for {argv[0]}")
+    return 0
+
+
 def main(argv):
     if not argv:
         return usage()
@@ -300,6 +315,8 @@ def main(argv):
         return cmd_new(argv[1:])
     if argv[0] == "seed":
         return cmd_seed(argv[1:])
+    if argv[0] == "applied":
+        return cmd_applied(argv[1:])
     return usage(f"unknown command {argv[0]!r}"[:60])
 
 

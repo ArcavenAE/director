@@ -15,6 +15,7 @@
 #
 # Usage: skills/director/scripts/verify-standing-hook.sh   Exit nonzero on any miss.
 set -euo pipefail
+export DIRECTOR_HOOK_SESSION=1  # the hook speaks only in the director session (standing-hook guard)
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 H="${STANDING_HOOK_BIN:-$here/standing-hook}"
@@ -76,7 +77,7 @@ first="$(unset DIRECTOR_STATE; hook | sed -n 1p)"
 # --- the stalled-ideas cue (ld16k): a read of one file, never a scan ----------------------
 # The waiting line (item A) comes after it when present, so the stalled-ideas line is last
 # otherwise: the waiting line, when present, is last; else the stalled-ideas line is.
-tail1() { hook | grep -v '^waiting: ' | tail -n 1; }
+tail1() { hook | grep -v '^waiting: \|^due: \|^shelf: ' | tail -n 1; }
 out="$(hook)"
 if printf '%s\n' "$out" | grep -q '^waiting: '; then
   [[ "$(printf '%s\n' "$out" | tail -n 1)" == "waiting: "* ]] && ok "the waiting line, when present, is last" || bad "the waiting line is not last"
@@ -183,7 +184,7 @@ printf '{"read_at": "%s", "answered_not_relayed": []}\n' "$nowz" >"$DIRECTOR_STA
 printf '{"written_at": "%s", "checked": 1, "approved_not_merged": [{"pr": "o/r#1", "approved_at": "%s"}]}\n' "$nowz" "$nowz" >"$DIRECTOR_STATE/waiting-prs.json"
 out="$(hook)"
 [[ "$(printf '%s\n' "$out" | tail -n 1)" == "waiting: "* ]] && ok "with both lines present the waiting line is last" || bad "the waiting line is not last" "$(printf '%s\n' "$out" | tail -n 1)"
-[[ "$(printf '%s\n' "$out" | tail -n 2 | head -n 1)" == "asks in the last 24 h with no relay or row: 1 (oldest I-1)" ]] && ok "and the asks line is the line just before it" || bad "the asks line is not just before the waiting line"
+[[ "$(printf '%s\n' "$out" | grep -v '^due: ' | tail -n 2 | head -n 1)" == "asks in the last 24 h with no relay or row: 1 (oldest I-1)" ]] && ok "and the asks line is the line just before it" || bad "the asks line is not just before the waiting line"
 rm -f "$DIRECTOR_STATE/desk-reads.jsonl" "$DIRECTOR_STATE/waiting-prs.json"
 
 # --- the inbox alarm: director's own oldest unread age against the pending-age bound ---------------------
@@ -279,8 +280,12 @@ mv "$root/digest.hold" "$DIRECTOR_STATE/digest.md"; mv "$root/ledger.hold" "$DIR
 # made with: env -i HOME=<scratch> PATH=/opt/homebrew/bin:/usr/bin:/bin LANG=C DIRECTOR_STATE=<scratch state>
 # DWS_TEST_CLOCK=1 DWS_NOW=2026-11-18T12:00:00Z <main's skills/director/scripts>/standing-hook
 DWS_TEST_CLOCK=1 DWS_NOW=2026-11-18T12:00:00Z "$H" >"$root/no-status.out"
-cmp -s "$root/no-status.out" "$here/fixtures/standing-hook-no-loop-status.golden" \
-  && ok "no status file: the output is byte-identical to main's (golden from f054f5d1)" || bad "no status file: the output differs from main's golden"
+# The due line now says the status file is missing, and the shelf line reads UNKNOWN with no relay log path
+# (ask 01M9XGCJ9M-B); every other byte is main's.
+grep -qx 'due: UNKNOWN (loop-status.json missing)' "$root/no-status.out" && ok "no status file: the due line says so" || bad "no status file: no due line"
+grep -Ev '^due: UNKNOWN \(loop-status.json missing\)$|^shelf: UNKNOWN \(no relay log path' "$root/no-status.out" >"$root/no-status.old"
+{ diff "$root/no-status.old" "$here/fixtures/standing-hook-no-loop-status.golden" >&2 || true; cmp -s "$root/no-status.old" "$here/fixtures/standing-hook-no-loop-status.golden"; } \
+  && ok "no status file: apart from the two new lines the output is byte-identical to main's (golden from f054f5d1)" || bad "no status file: the output differs from main's golden"
 
 # tick age: fresh, stale, the env bound, unreadable
 status 5 "$NODUE" '[]'
@@ -573,6 +578,68 @@ printf 'not a log line\n' >"$DL"
 hook | grep -q "${UNKLINE}" && ok "beat_broken_reads_unknown_when_the_newest_line_does_not_parse" || bad "beat_broken_reads_unknown_when_the_newest_line_does_not_parse" "got: [$(hook | grep '^beat')]"
 mv "$DL" "$DL.off"; mkdir "$DL"
 hook | grep -q "${UNKLINE}" && ok "beat_broken_reads_unknown_when_the_log_is_unreadable" || bad "beat_broken_reads_unknown_when_the_log_is_unreadable" "got: [$(hook | grep '^beat')]"
+
+# --- the guard: only the director's session speaks (marker DIRECTOR_HOOK_SESSION=1 or DIRECTOR_PRESENCE_WATCH=1) ---
+# Each case gets its own state directory, with a fresh loop-status.json so --loop-line has a line to print. The verifier
+# exports DIRECTOR_HOOK_SESSION=1 at the top, so every case names which markers it unsets.
+gnew() { gstate="$root/guard-$1"; rm -rf "$gstate"; mkdir -p "$gstate"
+  printf '{"schema": 1, "ran_at": "%s", "steps": {}, "due": {"drain": false, "desk_read": false, "dashboard": false}, "seats": []}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$gstate/loop-status.json"; }
+nomark() { env -u DIRECTOR_HOOK_SESSION -u DIRECTOR_PRESENCE_WATCH DIRECTOR_STATE="$gstate" "$@"; }
+gnew seat
+seat_out="$(nomark "$H" --seen)"
+[[ -z "$seat_out" ]] && ok "a seat env (no marker) gets no output" || bad "a seat env gets no output" "$seat_out"
+[[ ! -e "$gstate/hook-seen" ]] && ok "a seat env leaves no hook-seen stamp" || bad "a seat env stamped hook-seen"
+seat_out="$(nomark "$H")"
+[[ -z "$seat_out" ]] && ok "a seat env: the plain hook prints nothing" || bad "a seat env: the plain hook spoke" "$seat_out"
+seat_out="$(nomark "$H" --loop-line)"
+[[ -z "$seat_out" ]] && ok "a seat env: --loop-line prints nothing even with a loop-status.json" || bad "a seat env: --loop-line spoke" "$seat_out"
+seat_out="$(nomark "$H" --loop-line --seen)"
+[[ -z "$seat_out" && ! -e "$gstate/hook-seen" ]] && ok "a seat env: --loop-line --seen prints nothing and leaves no stamp" || bad "a seat env: --loop-line --seen spoke or stamped" "$seat_out"
+seat_out="$(nomark DIRECTOR_ROLE_MARK=4242 "$H")"
+[[ -z "$seat_out" ]] && ok "DIRECTOR_ROLE_MARK alone is no guard: still no output" || bad "role mark alone spoke" "$seat_out"
+for marker in DIRECTOR_HOOK_SESSION DIRECTOR_PRESENCE_WATCH; do
+  gnew "$marker"
+  out="$(nomark env "$marker=1" "$H")"
+  [[ -n "$out" ]] && ok "$marker=1 alone opens the hook: it prints" || bad "$marker=1 alone printed nothing"
+  nomark env "$marker=1" "$H" --seen >/dev/null
+  [[ -s "$gstate/hook-seen" ]] && ok "$marker=1 alone opens the hook: --seen stamps hook-seen" || bad "$marker=1 alone did not stamp"
+  out="$(nomark env "$marker=1" "$H" --loop-line)"
+  [[ "$out" == loop:* ]] && ok "$marker=1 alone opens the hook: --loop-line prints the loop line" || bad "$marker=1 alone: --loop-line" "$out"
+done
+gnew value
+out="$(nomark DIRECTOR_PRESENCE_WATCH=0 DIRECTOR_HOOK_SESSION=0 "$H")"
+[[ -z "$out" ]] && ok "a marker set to anything but 1 is no guard" || bad "a marker of 0 opened the hook" "$out"
+env -u DIRECTOR_HOOK_SESSION DIRECTOR_STATE="$gstate" "$H" beat && [[ -s "$gstate/last-drain" ]] && ok "beat is not guarded: the director sweep still records a drain" || bad "beat was guarded"
+
+# --- shelf: relayed answers with no shelf row ----------------------------------------------------------
+sstate="$root/shelf-state"; mkdir -p "$sstate"; srl="$root/shelf-relay.md"
+stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+printf '%s\n' "## R-1 ($stamp) -> operator" '**Intake:** I-7' '**Kind:** answer' '' "## R-2 ($stamp) -> operator" '**Intake:** I-8' '**Kind:** answer' '' "## R-3 ($stamp) -> operator" '**Kind:** question' >"$srl"
+sh() { RELAY_LOG="$srl" DIRECTOR_STATE="$sstate" "$H"; }
+sh | grep -qx 'shelf: 2 relayed answers with no shelf row' && ok "shelf: two answers with no row are counted" || bad "shelf count" "$(sh | grep '^shelf')"
+RELAY_LOG="$srl" DIRECTOR_STATE="$sstate" "$here/shelf-row" applied I-7 >/dev/null
+sh | grep -qx 'shelf: 1 relayed answer with no shelf row' && ok "shelf: a recorded row takes its answer off the count" || bad "shelf after applied" "$(sh | grep '^shelf')"
+RELAY_LOG="$srl" DIRECTOR_STATE="$sstate" "$here/shelf-row" applied I-8 >/dev/null
+sh | grep -q '^shelf:' && bad "shelf: silent at 0" || ok "shelf: silent at 0"
+RELAY_LOG="$root/no-such-relay.md" DIRECTOR_STATE="$sstate" "$H" | grep -q '^shelf: UNKNOWN (relay log unreadable' && ok "shelf: an unreadable relay log reads UNKNOWN" || bad "shelf unknown"
+
+# --- due: overdue artifact-write steps, read through the tick's loop-status.json ------------------------
+dstate="$root/due-state"; mkdir -p "$dstate"
+dh() { RELAY_LOG="$srl" DIRECTOR_STATE="$dstate" "$H" | grep '^due:' || true; }
+[[ "$(dh)" == "due: UNKNOWN (loop-status.json missing)" ]] && ok "due: a missing status file is named, not a crash" || bad "due missing" "$(dh)"
+printf '{ not json' >"$dstate/loop-status.json"
+[[ "$(dh)" == "due: UNKNOWN (loop-status.json unreadable)" ]] && ok "due: an unreadable status file is named" || bad "due unreadable" "$(dh)"
+old="$(python3 -c 'import datetime as d;print((d.datetime.now(d.timezone.utc)-d.timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+printf '{"schema":1,"ran_at":"%s","steps":{},"due":{},"seats":[]}' "$old" >"$dstate/loop-status.json"
+dh | grep -q '^due: UNKNOWN (loop-status.json is 5h old, over 90m)' && ok "due: an old status file reads UNKNOWN with its age" || bad "due old" "$(dh)"
+printf '{"schema":1,"ran_at":"%s","steps":{},"due":{},"seats":[]}' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$dstate/loop-status.json"
+dh | grep -q '^due: Desk read overdue (never read' && dh | grep -q '^due: dash write overdue (never written' && ok "due: no stamps means both steps are overdue" || bad "due no stamps" "$(dh)"
+: >"$dstate/desk-reads.jsonl"
+printf '{"last_run":"%s"}' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$dstate/dash-writer.json"
+[[ -z "$(dh)" ]] && ok "due: fresh stamps print no due line" || bad "due fresh" "$(dh)"
+touch -t 202001010000 "$dstate/desk-reads.jsonl"
+printf '{"last_run":"%s"}' "$(python3 -c 'import datetime as d;print((d.datetime.now(d.timezone.utc)-d.timedelta(minutes=45)).strftime("%Y-%m-%dT%H:%M:%SZ"))')" >"$dstate/dash-writer.json"
+dh | grep -q '^due: Desk read overdue (last ' && dh | grep -q '^due: dash write overdue (last 45m ago, over 30m)' && ok "due: a Desk read over 24h and a dash write over 30m are each named" || bad "due overdue" "$(dh)"
 
 export DIRECTOR_STATE="$saved_state"
 

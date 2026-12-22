@@ -170,13 +170,23 @@ func selfReportedReports(reads []keyRead, now time.Time) []unreadReport {
 		}
 		seat := selfReportedSeat{AgentID: agent, Instance: inst}
 		seat.PresenceTS, _ = rec["ts"].(string)
-		if v, ok := rec["oldest_pending_s"]; ok {
-			if age, ok := ageSeconds(v); ok {
-				n := int64(age)
-				seat.Reported = true
-				seat.OldestPendingS = &n
-				seat.OverBound = age > pendingAgeBound.Seconds()
-			}
+		var self selfReport
+		self.readSelfReport(rec)
+		if self.age != nil {
+			n := int64(*self.age)
+			seat.Reported = true
+			seat.OldestPendingS = &n
+		}
+		d, haveD := self.deliverableAll()
+		switch {
+		case haveD && !presenceFresh(seat.PresenceTS, now):
+			// a row that carries a count: the count is not trusted once the row stopped being written.
+			// A row with no count (an older shim) keeps the raw judgement below, stale or not.
+			seat.AgeState = ageStateStale
+		case self.age == nil:
+			seat.AgeState = ageStateAgeUnreadable
+		default:
+			seat.OverBound = *self.age > pendingAgeBound.Seconds() && (!haveD || d > 0)
 		}
 		byCluster[cluster] = append(byCluster[cluster], seat)
 	}
@@ -234,8 +244,10 @@ func printSelfReportedUnread(w io.Writer, r unreadReport) {
 	_, _ = fmt.Fprintf(w, "%s SELF-REPORTED by presence, not read from the stream, read %s\n", r.Stream, r.ReadAt)
 	for _, s := range r.Seats {
 		switch {
+		case s.AgeState == ageStateStale:
+			_, _ = fmt.Fprintf(w, "%s  stale (the presence row is older than %d s; its age is not read)\n", s.AgentID, int64(presenceTTL.Seconds()))
 		case !s.Reported:
-			_, _ = fmt.Fprintf(w, "%s  not reported (the presence row carries no age)\n", s.AgentID)
+			_, _ = fmt.Fprintf(w, "%s  not reported, age-unreadable (the presence row carries no usable age)\n", s.AgentID)
 		case s.OverBound:
 			_, _ = fmt.Fprintf(w, "%s  oldest pending %ds (self-reported)  OVER BOUND\n", s.AgentID, *s.OldestPendingS)
 		default:

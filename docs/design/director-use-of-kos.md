@@ -144,7 +144,7 @@ Re-check on 2026-12-10, against kos main cb9a123 and director main 647601a, afte
 
 ## 9. Party record and dissent
 
-The record is at `_bmad-output/party-mode/director-kos-i897-4ptdd-2026-11-30/` in the aae-orc checkout on kinu (gitignored): premises with commands, each round's brief, replies and tally, and the architect's checks on panelist claims.
+The record is at `_bmad-output/party-mode/director-kos-i897-4ptdd-2026-11-30/` in the orchestrator checkout on kinu (gitignored): premises with commands, each round's brief, replies and tally, and the architect's checks on panelist claims.
 
 - **Panel:** Marta (records and placement), Remy (context and memory), Orla (team topology), Evalyn (measurement). Remy and Evalyn sat on the code graph design party (kos#244, #245, #247). Seats were picked from the pool descriptions without the casting ceremony, to keep the time band; that is a degrade from that party's method.
 - **Rounds:** round 1 positions; round 2 forced vote on eight items; round 3 on the owner map, which had split 2-2; round 4 on one item found after round 3 (the contract conflict). All four rounds ran. Every item closed, and no split is open.

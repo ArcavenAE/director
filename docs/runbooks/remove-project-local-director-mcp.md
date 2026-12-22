@@ -3,7 +3,7 @@
 A runbook for a machine set up before the launcher existed. It is not part of a first install: a new machine has no such entry. It was the README's "Prove the launcher" step until this file took it over.
 
 Earlier setups left a
-project-local `director-mcp` entry for the aae-orc folder in
+project-local `director-mcp` entry for the orchestrator folder in
 `$HOME/.claude.json`, which makes every Claude session started there join the
 bus as the director. Do not remove it first: it is the only way left to start a
 director until the launcher is proven. In order:

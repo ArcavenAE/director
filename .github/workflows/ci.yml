@@ -1,10 +1,13 @@
 # What this workflow does not cover, so a green check is read for what it is:
-#   - scripts/: its verifiers (verify-install.sh and director-install) are not run here;
+#   - scripts/: its install and release verifiers run in the install-verifiers job (six scripts that touch only a
+#     temp dir); the other scripts/ verifiers are not run here, except
 #     verify-skill-ledger.sh is, in the skill-verifiers job, and verify-director-tape-bus.sh is,
 #     in the hub-verifiers job (it runs in CI only, never on a fleet host). draft-sweep and its verifier live in skills/director/scripts/.
 #   - sim/twin/verify-cast-roles-test.sh runs in the cast-roles job over fixtures only; the real
 #     manifests are in a private repository, so run sim/twin/verify-cast-roles.sh on them by hand.
-#   - sim/twin/verify-cast-launch.sh runs in full in the cast-launch job, on stubs only; the recipes
+#   - sim/twin/verify-cast-launch.sh runs in full in the cast-launch job: stubs for claude, the shim,
+#     the wardrobe root and slice.sh, and a real tmux on a private server for the pane-wrap cases (the job
+#     installs tmux, and a skipped case fails the run); the recipes
 #     job also runs its cases 4 and 6 as a data table (sim/twin/parity-table.sh) against cast-launch.sh.
 #   - probe/: 23 shell scripts, 8 of them verify-*.sh, most of which need a live broker or
 #     hub and the nats CLI, and a second Go module (probe/leaf-fabric/fabtool)
@@ -73,6 +76,18 @@ jobs:
           echo "${RUNNER_TEMP}/nats-bin" >> "${GITHUB_PATH}"
           "${RUNNER_TEMP}/nats-bin/nats-server" --version
 
+      - name: Check the release build's Go pin against go.mod
+        # The job's default working directory is cmd/director-mcp; the scripts
+        # live at the repository root.
+        working-directory: ${{ github.workspace }}
+        # scripts/build-director-mcp pins the toolchain; a dependency update can
+        # raise the go line of go.mod past it and stop the release build (#845).
+        # The verifier runs first, so a broken checker is not mistaken for a pass.
+        run: |
+          set -euo pipefail
+          bash scripts/verify-go-pin.sh
+          scripts/check-go-pin
+
       - name: Run go vet
         run: go vet ./...
 
@@ -134,6 +149,8 @@ jobs:
         run: bash scripts/verify-recipes.sh
 
   cast-launch:
+    # The name says stubs, but the job also runs the real-tmux cases (tmux is installed below). It is
+    # left as it is: if this name is a required status check, renaming it moves branch protection.
     name: Cast launcher cases (stubs)
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -147,10 +164,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install tmux
+        # The real-tmux cases check that a wrapped launcher line is read joined (capture-pane -J),
+        # which the fake tmux cannot show. Without tmux those cases skip, and a skip fails the run.
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends tmux
+
       - name: Run every cast-launch case against cast-launch.sh
-        # Claude, the shim, tmux, the wardrobe root and slice.sh are all stubs, and the
-        # script runs under env -i with its own scratch home, so nothing connects and
-        # no session is cast. It exits nonzero on any miss.
+        # Claude, the shim, the wardrobe root and slice.sh are stubs, and the pane-wrap cases use a
+        # real tmux on a private server and socket in scratch. The script runs under env -i with its own
+        # scratch home, so nothing connects to a live host and no session is cast. It exits nonzero on
+        # any miss and on any skipped case.
         run: bash sim/twin/verify-cast-launch.sh
 
   cast-roles:
@@ -225,6 +248,47 @@ jobs:
           for f in probe/nats-global-tier/hub/verify-provision-raise.sh probe/nats-global-tier/hub/verify-start-provision.sh scripts/verify-director-tape-bus.sh; do
             echo "::group::${f}"
             if bash "$f"; then echo "ok ${f}"; else echo "::error file=${f}::${f} failed"; failed+=("$f"); fi
+            echo "::endgroup::"
+          done
+          if (( ${#failed[@]} )); then
+            printf 'failed: %s\n' "${failed[@]}"
+            exit 1
+          fi
+
+  install-verifiers:
+    name: Install and release verifiers (scratch only)
+    # First run is the first run: these nine were tried and six pass; they were chosen by reading each header ("touches only a temp
+    # dir", "network-free"), and none was run before this job existed. The three that failed on the first run
+    # (verify-install, verify-director-install, verify-director-install-release) are left out and fixed in
+    # their own changes.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Run each install verifier with bash
+        # One at a time, all of them even after a failure, each named before it runs, stopped after
+        # 120 seconds, with an empty stdin, so a hang names its script.
+        run: |
+          set -uo pipefail
+          failed=()
+          for f in \
+            scripts/verify-install-preflight.sh \
+            scripts/verify-install-fresh-home.sh \
+            scripts/verify-install-bin-links.sh \
+            scripts/director-install/verify-director-install-plugin.sh \
+            scripts/director-install/verify-director-install-skills.sh \
+            scripts/verify-publish-director-mcp-release.sh; do
+            echo "::group::${f}"
+            if timeout 120 bash "$f" < /dev/null; then echo "ok ${f}"; else echo "::error file=${f}::${f} failed"; failed+=("$f"); fi
             echo "::endgroup::"
           done
           if (( ${#failed[@]} )); then

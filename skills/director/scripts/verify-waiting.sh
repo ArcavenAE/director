@@ -13,6 +13,7 @@
 #
 # Usage: skills/director/scripts/verify-waiting.sh   Exit nonzero on any miss.
 set -euo pipefail
+export DIRECTOR_HOOK_SESSION=1  # the hook speaks only in the director session (standing-hook guard)
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 H="${STANDING_HOOK_BIN:-$here/standing-hook}"
@@ -45,15 +46,15 @@ noclock() { sed '1{/^now /d;}'; }
 count() { "$H" | grep -c '^waiting: ' || true; }
 
 # --- no input at all: UNKNOWN naming both, the other lines as they were ------------------------------
-full="$("$H")"
-before="$(printf '%s\n' "$full" | sed '$d' | noclock)"
+full="$("$H" | grep -Ev '^(due|shelf): ')"
+before="$(printf '%s\n' "$full" | sed '$d' | grep -Ev '^(due|shelf): ' | noclock)"
 [[ "$(printf '%s\n' "$full" | tail -n 1)" == "waiting: UNKNOWN (desk-reads.jsonl missing"*"; waiting-prs.json missing"* && "$(count)" == 1 ]] && ok "with neither input the hook prints UNKNOWN naming both" || bad "no inputs" "$full"
 [[ "$(printf '%s\n' "$before" | tail -n 1)" == "stalled ideas: "* ]] && ok "and the stalled-ideas line is the last of the rest" || bad "the rest" "$before"
 
 # --- nothing waiting ----------------------------------------------------------------------------------
 reads_row 1 '[]'; prs_file 1 '[]'
 out="$("$H")"
-[[ "$(count)" == 0 && "$out" == "$(printf '%s\n' "$out" | sed '/^waiting: /d')" && "$(printf '%s\n' "$out" | tail -n 1)" == "stalled ideas: "* ]] && ok "nothing waiting prints no line" || bad "nothing waiting" "$out"
+[[ "$(count)" == 0 && "$out" == "$(printf '%s\n' "$out" | sed '/^waiting: /d')" && "$(printf '%s\n' "$out" | grep -Ev '^(due|shelf): ' | tail -n 1)" == "stalled ideas: "* ]] && ok "nothing waiting prints no line" || bad "nothing waiting" "$out"
 [[ -z "$(printf '%s\n' "$out" | tail -n 1 | tr -d '[:space:]')" ]] && bad "no trailing empty line" || ok "and no empty line or zero count"
 
 # --- answers waiting ----------------------------------------------------------------------------------
@@ -92,7 +93,7 @@ printf '{"read_at":"2999-01-01T00:00:00Z","cards":1,"answered":[],"answered_not_
 
 # --- the line is last, the rest is as it was -------------------------------------------------------------------
 reads_row 1 '[{"card":"ca-1"}]'; prs_file 1 '[]'
-out="$("$H")"
+out="$("$H" | grep -Ev '^(due|shelf): ')"
 [[ "$(printf '%s\n' "$out" | tail -n 1)" == "waiting: "* && "$(printf '%s\n' "$out" | sed -n 3p)" == "Before you answer:" && "$(printf '%s\n' "$out" | grep -c '^[123]\. ')" == 3 ]] && ok "the waiting line is last and the checklist is as it was" || bad "line order" "$out"
 [[ "$(printf '%s\n' "$out" | sed '$d' | noclock)" == "$before" ]] && ok "every other line matches the output with no inputs" || bad "the other lines changed"
 # The clock line moves with the minute; a faked clock across a minute boundary shows the compare ignores it.
@@ -118,7 +119,7 @@ t1="$(python3 -c 'import time;print(time.monotonic())')"
 [[ ! -s "$GH_LOG" ]] && ok "the hook never calls gh" || bad "the hook called gh" "$(cat "$GH_LOG")"
 python3 -c 'import sys;sys.exit(0 if float(sys.argv[2])-float(sys.argv[1])<1.0 else 1)' "$t0" "$t1" && ok "the hook finishes inside a second" || bad "the hook took too long"
 sans="$(mktemp -d "${TMPDIR:-/tmp}/nogh.XXXXXX")"; ln -s "$(command -v python3)" "$sans/python3"
-[[ "$(env -i HOME="$HOME" DIRECTOR_STATE="$DIRECTOR_STATE" PATH="$sans" "$(command -v python3)" "$H" | tail -n 1)" == "waiting: "* ]] && ok "the hook runs with gh off PATH" || bad "no gh on PATH"
+[[ "$(env -i HOME="$HOME" DIRECTOR_STATE="$DIRECTOR_STATE" DIRECTOR_HOOK_SESSION=1 PATH="$sans" "$(command -v python3)" "$H" | tail -n 1)" == "waiting: "* ]] && ok "the hook runs with gh off PATH" || bad "no gh on PATH"
 rm -rf "$sans"
 
 # --- dws waiting write: the step that calls gh ------------------------------------------------------------------

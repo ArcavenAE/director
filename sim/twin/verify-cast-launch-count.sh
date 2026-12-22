@@ -23,6 +23,9 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 verifier="$here/verify-cast-launch.sh"
+# The copies in B and C carry a stub in place of the helper; the case that classifies the real captured
+# dialog reads the real helper from here.
+export DISMISS_DEVCH_SOURCE="$here/dismiss-devch"
 [[ -f "$verifier" ]] || { echo "verify-cast-launch.sh not found at $verifier"; exit 2; }
 
 fail=0
@@ -170,6 +173,65 @@ if grep -qi 'tally' "$logC"; then
 else
   bad "lost tally: the verifier prints a message naming the tally" "no line mentions the tally; last line: $(tail -1 "$logC")"
 fi
+
+# --- D. a skipped case fails the run unless VERIFY_ALLOW_SKIP=1 (director#858 review M1) ------
+# VERIFY_NO_TMUX=1 makes the real-tmux cases skip, as on a host with no tmux. D-1 and D-2 run the
+# devch-only exit (VERIFY_ONLY=devch); D-3 runs the full suite, which CI runs and which leaves
+# through the summary at the end of verify-cast-launch.sh (review M4).
+logD="$scratch/skip.log"; vrc=0
+VERIFY_ONLY=devch VERIFY_NO_TMUX=1 bash "$verifier" > "$logD" 2>&1 || vrc=$?
+if grep -q '^SKIP devch: real tmux cases' "$logD" && (( vrc != 0 )) && grep -q 'VERIFY_ALLOW_SKIP=1' "$logD"; then
+  ok "skip: a skipped case fails the devch-only run and says how to opt in (exit $vrc)"
+else
+  bad "skip: a skipped case fails the run" "exit $vrc; skip line: $(grep -c '^SKIP' "$logD" || true); last line: $(tail -1 "$logD")"
+fi
+logD2="$scratch/skip-allowed.log"; vrc=0
+VERIFY_ONLY=devch VERIFY_NO_TMUX=1 VERIFY_ALLOW_SKIP=1 bash "$verifier" > "$logD2" 2>&1 || vrc=$?
+if grep -q '^SKIP devch: real tmux cases' "$logD2" && (( vrc == 0 )); then
+  ok "skip: with VERIFY_ALLOW_SKIP=1 the same skip is allowed (exit 0)"
+else
+  bad "skip: VERIFY_ALLOW_SKIP=1 allows a skip" "exit $vrc; last line: $(tail -1 "$logD2")"
+fi
+# skip_run_ok LOG RC: the full run's skip rule holds. The run printed the SKIP line and the skip count,
+# named the opt-in, exited nonzero, and counted no failed case, so the skip rule is the only route to
+# that exit status (director#858 round 4, M5): with another case failing, the nonzero exit alone proves
+# nothing about the skip rule.
+skip_run_ok() {
+  grep -q '^SKIP devch: real tmux cases' "$1" && grep -qE '^[0-9]+ case\(s\) skipped' "$1" && (( $2 != 0 )) \
+    && grep -q 'VERIFY_ALLOW_SKIP=1' "$1" && summary_of "$1" && [[ "$sfail" == 0 ]]
+}
+logD3="$scratch/skip-full.log"; vrc=0
+VERIFY_NO_TMUX=1 bash "$verifier" > "$logD3" 2>&1 || vrc=$?
+if skip_run_ok "$logD3" "$vrc"; then
+  ok "skip: a skipped case fails the full run, with no failed case, and says how to opt in (exit $vrc)"
+else
+  bad "skip: a skipped case fails the full run" "exit $vrc; skip lines: $(grep -c '^SKIP' "$logD3" || true); summary: $(grep -E '^[0-9]+ passed, ' "$logD3" | tail -1); last line: $(tail -1 "$logD3")"
+fi
+# Controls, on scratch copies of the twin (as in B and C), so the check keeps running every time. D-3a: the
+# copy's summary has lost its skip exit; the full run must then read as not honouring the skip rule.
+# D-3b: the same copy with one case forced to fail, whose nonzero exit would hide the missing skip exit.
+for variant in noexit noexitfail; do
+  twinD="$scratch/twinD-$variant"; mkdir -p "$twinD"; cp -R "$here/." "$twinD/"
+  python3 -I -c 'import sys
+p=sys.argv[1]+"/verify-cast-launch.sh"; s=open(p).read()
+old="""  [[ "${VERIFY_ALLOW_SKIP:-}" == 1 ]] || { echo "verify-cast-launch: a skipped case fails the run unless VERIFY_ALLOW_SKIP=1 is set" >&2; exit 1; }"""
+assert s.count(old)==1
+new=old.replace("; exit 1; }","; }")
+assert new!=old
+s=s.replace(old,new)
+if sys.argv[2]=="noexitfail":
+    a="# The summary fails closed"
+    assert s.count(a)==1
+    s=s.replace(a,"bad \"forced failure for the control\"\n"+a)
+open(p,"w").write(s)' "$twinD" "$variant"
+  logDm="$scratch/skip-full-$variant.log"; vrc=0
+  VERIFY_NO_TMUX=1 bash "$twinD/verify-cast-launch.sh" > "$logDm" 2>&1 || vrc=$?
+  if grep -q '^SKIP devch: real tmux cases' "$logDm" && ! skip_run_ok "$logDm" "$vrc"; then
+    ok "skip: control ($variant): a verifier whose summary has lost the skip exit does not satisfy the skip check (exit $vrc)"
+  else
+    bad "skip: control ($variant)" "exit $vrc; summary: $(grep -E '^[0-9]+ passed, ' "$logDm" | tail -1)"
+  fi
+done
 
 if (( fail > 0 )); then
   echo "$fail failed"

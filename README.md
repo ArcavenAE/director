@@ -134,7 +134,7 @@ stops when it exits 1.
 - Required: `python3` 3.11 or later, `jq`, `git`, `nats-server` 2.11 or later and the
   `nats` CLI.
 - Optional, each needed by only some scripts: `gh`, `claude`, `marvel`, `tmux`, `lsof`,
-  and `go` 1.26 or later to build the shim from source.
+  and `go` 1.27 or later to build the shim from source.
 - A harness that speaks MCP over stdio: Claude Code, codex, or another MCP client.
 
 On macOS: `brew install python@3.12 jq nats-server nats-io/nats-tools/nats`. The list of
@@ -217,7 +217,7 @@ Into `~/.director/bin`, one line each. Each is a script under `skills/director/s
 | `dash-writer` | shapes the operations dashboard's documents for the Desk's second tab |
 | `introspect` | the runtime fact check director runs at the sweep and at harvest |
 | `composer-check` | looks at a pane before an inject that ends in Enter |
-| `standing-hook` | prints the drain age and the standing checklist before each answer |
+| `standing-hook` | prints the drain age and the standing checklist before each answer, in the director's own session only (`DIRECTOR_HOOK_SESSION=1` or `DIRECTOR_PRESENCE_WATCH=1`) |
 | `director-doctor` | checks the standing loop: `director-init --check`, then the hook wiring, the ages and the seats not live (`director doctor`) |
 | `director-session` | starts one director session by hand, with the channel cue bound when asked |
 | `director-install` | installs components from a commit (above) |
@@ -393,7 +393,7 @@ prints.
 `standing-hook --loop-line --seen` at session start (the loop line alone, and nothing when there is no
 tick, so a start adds no context). `scripts/standing-hook` in the tree is a link to the real script.
 `--seen` stamps `$DIRECTOR_STATE/hook-seen`; a plain run of the hook writes nothing, so a hook wired
-through settings behaves exactly as it did. Load the tree for one session with
+through settings behaves exactly as it did. The hook speaks only in the director's own session: it is a no-op, with no output and no `hook-seen` stamp, unless `DIRECTOR_HOOK_SESSION=1` (exported by `director-session` for the director's launch) or `DIRECTOR_PRESENCE_WATCH=1` (set by the director's own session) is in its environment, and either marker alone opens it. `DIRECTOR_ROLE_MARK` is not a marker, because a seat launcher sets it too. Load the tree for one session with
 `scripts/director start --plugin-dir plugin/director`. `claude plugin validate plugin/director` checks it with no model call; set
 `DISABLE_TELEMETRY=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1` for it
 (measured with all three set), or it tries first-party telemetry. `skills/director/scripts/verify-plugin-hooks.sh` runs it when claude is on PATH
