@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -336,4 +337,80 @@ func TestClassAwareReplyByPassingUnderAnOpenWaitCuesOnce(t *testing.T) {
 	r.c.answered()
 	tickTo(400)
 	wantNamedCues(t, r, "past the old window", "dated")
+}
+
+// cueTotals is how many mail cues went out, what their counts add to, and the
+// message the first one names.
+func cueTotals(t *testing.T, r *classRig) (cues, total int, first string) {
+	t.Helper()
+	for i, c := range r.mailCues() {
+		m := meta(t, c)
+		n, _ := strconv.Atoi(m["count"].(string))
+		total += n
+		if i == 0 {
+			first, _ = m["message_id"].(string)
+		}
+		cues++
+	}
+	return
+}
+
+// wantCovered checks the totals; cues 0 or first "" leaves that one unchecked.
+func wantCovered(t *testing.T, r *classRig, when string, cues, total int, first string) {
+	t.Helper()
+	gc, gt, gf := cueTotals(t, r)
+	if (cues > 0 && gc != cues) || gt != total || (first != "" && gf != first) {
+		t.Fatalf("%s: %d cues covering %d, first %q; want %d covering %d, first %q", when, gc, gt, gf, cues, total, first)
+	}
+}
+
+// twoHeld is a dated rig holding two routine messages, one with a reply_by.
+func twoHeld(t *testing.T) (*classRig, func(int)) {
+	r, dated, to := datedRig(t)
+	r.arrive("INFORM", "plain")
+	dated("INFORM", "dated", 60)
+	to(10)
+	return r, to
+}
+
+// takeFirst is a wait that delivers only the oldest waiting message.
+func takeFirst(r *classRig) {
+	r.src.items = r.src.items[1:]
+	r.src.n = uint64(len(r.src.items))
+	r.src.oldest = metaOf(r.src.items[0].Env)
+}
+
+func TestClassAwareRoutineMailOnTheReconnectPollIsCovered(t *testing.T) {
+	r, to := twoHeld(t)
+	r.c.reconnected()
+	r.arrive("INFORM", "new")
+	to(11)
+	r.c.answered()
+	to(320)
+	wantCovered(t, r, "every message covered once", 0, 3, "")
+}
+
+func TestClassAwareActMailOnTheReconnectPollIsNamed(t *testing.T) {
+	r, to := twoHeld(t)
+	r.c.reconnected()
+	r.arrive("REQUEST", "act")
+	to(11)
+	wantCovered(t, r, "next poll", 1, 3, "act")
+	r.c.answered()
+	to(320)
+	wantCovered(t, r, "later", 1, 3, "act")
+}
+
+func TestClassAwareActMailOnTheRearmPollIsNamed(t *testing.T) {
+	r, to := twoHeld(t)
+	r.c.waitBegin()
+	takeFirst(r)
+	to(12)
+	r.c.waitEnd()
+	r.arrive("REQUEST", "act")
+	to(13)
+	wantCovered(t, r, "next poll", 1, 2, "act")
+	r.c.answered()
+	to(320)
+	wantCovered(t, r, "later", 1, 2, "act")
 }
