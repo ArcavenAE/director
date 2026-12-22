@@ -54,8 +54,8 @@ printf 'director-mcp %s\n' "$*" >>"$CALLS_LOG"
 if [ "$1" = asks ]; then
   case "${FAKE_ASKS:-none}" in
     one) cat <<'JSON'
-{"generated_at":"2026-11-18T12:00:00Z","alarms":[{"ask":"01ASK","text":"supervisor -> builder: build the thing (sent 20m ago, unacked)","age_seconds":1200}],
- "gaps":{"reader_down":[]},
+{"generated_at":"2026-11-18T12:00:00Z","partial":false,"alarms":[{"ask":"01ASK","text":"supervisor -> builder: build the thing (sent 20m ago, unacked)","age_seconds":1200}],
+ "gaps":{"reader_down":[],"streams_not_read":[]},
  "rows":[{"ask":"01OTHER","owner":{"address":"agent://t/other"},"line":"not alarmed"},
          {"ask":"01ASK","owner":{"address":"agent://t/beta-2"},"line":"build the thing"}]}
 JSON
@@ -65,11 +65,12 @@ JSON
     downone) echo '{"partial":false,"alarms":[{"ask":"01ASK","text":"why","age_seconds":1200}],"rows":[],"gaps":{"reader_down":["reader down 2026-11-18T11:00:00Z to now"],"streams_not_read":[]}}' ;;
     partial) echo '{"partial":true,"alarms":[],"rows":[],"gaps":{"reader_down":[],"streams_not_read":["AGENT_AUDIT: timeout","OTHER: timeout"]}}' ;;
     partialone) echo '{"partial":true,"alarms":[{"ask":"01ASK","text":"why","age_seconds":1200}],"rows":[],"gaps":{"reader_down":[],"streams_not_read":["AGENT_AUDIT: timeout"]}}' ;;
-    exit1) echo "director-mcp asks: boom" >&2; exit 1 ;;
+    # a clean-looking report with a nonzero exit, so only the exit status says it failed
+    exit1) echo '{"partial":false,"alarms":[],"rows":[],"gaps":{"reader_down":[],"streams_not_read":[]}}'; echo "director-mcp asks: boom" >&2; exit 1 ;;
     badjson) echo 'not json' ;;
     # the real reader prints a connect failure to stderr and exits 0 with no output
     fail) echo "director-mcp asks: connect nats://x: refused" >&2 ;;
-    *) echo '{"alarms":[],"rows":[],"gaps":{"reader_down":[]}}' ;;
+    *) echo '{"partial":false,"alarms":[],"rows":[],"gaps":{"reader_down":[],"streams_not_read":[]}}' ;;
   esac
   exit 0
 fi
@@ -180,7 +181,7 @@ d="$(fresh_state asks_one)"; : >"$calls"; tick "$d" FAKE_ASKS=one; s="$(status "
   && okay "ask_alarms_reach_status: the asks are read and the reader is not run" || miss "ask_alarms_reach_status: the step should call 'director-mcp asks --json --all' and never ask-reader"
 
 d="$(fresh_state asks_down)"; tick "$d" FAKE_ASKS=down; s="$(status "$d")"
-[[ "$(pyq "$s" 'd["steps"]["ask_alarms"]')" == "{'status': 'gap', 'reason': 'reader down 2026-11-18T11:00:00Z to now'}" ]] \
+[[ "$(pyq "$s" 'd["steps"]["ask_alarms"]["status"] + "|" + d["steps"]["ask_alarms"]["reason"]')" == "gap|reader down 2026-11-18T11:00:00Z to now" ]] \
   && okay "ask_alarms_reader_down_is_gap: a stopped reader is a gap naming the current outage" || miss "ask_alarms_reader_down_is_gap: the gap should carry the last reader_down entry, the current outage"
 [[ "$(pyq "$s" '"requests" in d.get("overdue", {})')" == False && -f "$s" && "$(pyq "$s" '"ask_alarms" in d["steps"]')" == True ]] \
   && okay "ask_alarms_reader_down_is_gap: a stopped reader with no alarms is not reported as an empty list" || miss "ask_alarms_reader_down_is_gap: with the reader down and no alarms, overdue.requests should be absent"

@@ -70,12 +70,13 @@ temporary name and renamed, with this shape:
 {"schema": 1, "ran_at": "<UTC>",
  "steps": {"<step>": {"status": "ok|skipped|gap", "reason": "<text unless ok>"}},
  "due": {"drain": bool, "desk_read": bool, "dashboard": bool},
- "seats": [{"id": "...", "cue": "...", "cue_reason": "..."}]}
+ "seats": [{"id": "...", "cue": "...", "cue_reason": "..."}],
+ "overdue": {"requests": [{"ask": "...", "owner": "...", "line": "...", "age_seconds": N, "why": "..."}]}}
 ```
 
 The steps, in order: `desk_refresh` (`dws refresh --local`), `waiting_write`
 (`dws waiting write`), `stalled_ideas` (`dbi --json`), `presence`
-(`director-mcp roster --json`, whose rows give `seats`) and `decided_not_built`
+(`director-mcp roster --json`, whose rows give `seats`), `ask_alarms` (below) and `decided_not_built`
 (the rows of `desk/decided-not-built.seed.jsonl`, director's file, which the tick
 reads and never writes). That step is skipped when the file is absent. When it
 exists the status gains `"decided_not_built": {"count": N, "rows": [...]}`, each
@@ -94,6 +95,12 @@ it, the step is a gap carrying the first error line, both defaults apply, and
 the tick exits 0. When the tick itself refuses a `[loop]` value that is not a
 positive integer, the gap names `loop.<key>` and that key's default applies. No
 profile file at the default path, or one with no `[loop]`, stays clean.
+
+`ask_alarms` (slice 1 of `stall-without-prompt.md`) runs after `presence`. It
+reads `director-mcp asks --json --all` and writes each ledger alarm to
+`overdue.requests`. It does not run `ask-reader`. A `reader_down` entry, a
+partial report or a failed run is a gap, never an empty list; alarms that were
+read are still carried. `overdue` is absent when there is nothing to say.
 
 What is due comes from the stamps the loop already keeps, never from mail:
 
