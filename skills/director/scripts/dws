@@ -1540,8 +1540,9 @@ def unreadable_ask_lines(path=None):
                 continue
             if not (isinstance(e, dict) and isinstance(e.get("ask_id"), str) and INTAKE_ID.match(e["ask_id"])):
                 bad += 1
-            elif "event" in e and not (e["event"] == "close" and e.get("as") in CLOSE_KINDS):
-                # neither read_asks nor read_closes takes such a row, so the ask it holds would vanish
+            elif "event" in e and (e["event"] != "close" or ("received_at" in e and e.get("as") not in CLOSE_KINDS)):
+                # neither reader takes such a row, so an ask it holds would vanish. A close row of an
+                # unknown kind holds no ask: its ask stays open and listed, so it is not counted
                 bad += 1
     return bad
 

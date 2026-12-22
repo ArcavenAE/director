@@ -595,6 +595,13 @@ d="$(fresh_state oi_event)"; intakes "$d"; printf '{"event":"reopen","ask_id":"I
 [[ "$(ost "$d")" == gap\|*unreadable* && ! -e "$d/state/intakes-triage.json" ]] \
   && okay "open_intakes_unknown_event_is_gap" || miss "open_intakes_unknown_event_is_gap: a row with an unknown event should be a gap with no triage file"
 
+d="$(fresh_state oi_closekind)"; intakes "$d"; printf '{"event":"close","ask_id":"I-1","closed_at":"2026-11-13T00:00:00Z","as":"done"}\n' >>"$d/state/asks.jsonl"; itick "$d"
+[[ "$(ost "$d")" == "ok|" && "$(due_ids "$d")" == "['I-1', 'I-5']" ]] \
+  && okay "open_intakes_unknown_close_kind_keeps_the_ask" || miss "open_intakes_unknown_close_kind_keeps_the_ask: a close of an unknown kind leaves the ask open and listed; it is not a damaged line"
+d="$(fresh_state oi_askclose)"; intakes "$d"; printf '{"event":"close","ask_id":"I-8","received_at":"2026-11-12T08:00:00Z","text":"x","source":"operator"}\n' >>"$d/state/asks.jsonl"; itick "$d"
+[[ "$(ost "$d")" == gap\|*unreadable* ]] \
+  && okay "open_intakes_ask_row_with_a_close_event_is_gap" || miss "open_intakes_ask_row_with_a_close_event_is_gap: an ask row that no reader takes should be a gap"
+
 # --- due-flags-from-stamps ------------------------------------------------------------------------------------
 due() { pyq "$(status "$1")" "d[\"due\"][\"$2\"]"; }
 d="$(fresh_state due0)"; tick "$d"
