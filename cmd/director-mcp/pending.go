@@ -268,11 +268,29 @@ type tierCounts struct {
 	ginfo         *jetstream.ConsumerInfo
 }
 
+// sampleHead is the stream head for a sample: one STREAM.INFO, since this runs
+// on every cue poll, under the tracker's read bound. A failed read leaves the caught-up position where it was and does not fail the sample.
+func (b *Bus) sampleHead(ctx context.Context, js jetstream.JetStream, stream string) (streamHead, error) {
+	rctx, cancel := context.WithTimeout(ctx, streamReadTimeout)
+	defer cancel()
+	st, err := js.Stream(rctx, stream)
+	if err != nil {
+		return streamHead{}, err
+	}
+	return headOf(st.CachedInfo()), nil
+}
+
 // pendingTiers is pendingByTier's read, with the two tiers kept apart.
 func (b *Bus) pendingTiers(ctx context.Context) (tierCounts, error) {
+	// Each tier's stream head is read before its consumer, so the sample can
+	// record that the seat is caught up (expiry.go).
+	head, herr := b.sampleHead(ctx, b.js, "AGENT_INBOX")
 	info, err := b.readLocalTier(ctx)
 	if err != nil {
 		return tierCounts{}, err
+	}
+	if herr == nil {
+		b.expiry.seen(head, info)
 	}
 	c := tierCounts{local: info.NumPending + uint64(info.NumAckPending)}
 	if b.globalCfg == nil {
@@ -287,6 +305,7 @@ func (b *Bus) pendingTiers(ctx context.Context) (tierCounts, error) {
 	var gdel uint64
 	gset := false
 	filtered := g.forFilter != nil
+	ghead, gherr := b.sampleHead(ctx, g.js, g.cfg.streamName())
 	gi, err := b.readTierWith(ctx, "global", g.js, g.cfg.streamName(), g.cons(), func(info *jetstream.ConsumerInfo, s *pendingSample) {
 		// Mail the FOR filter will drop is not mail the seat will be handed, so the
 		// tracker does not age it and the presence row does not count it.
@@ -311,6 +330,9 @@ func (b *Bus) pendingTiers(ctx context.Context) (tierCounts, error) {
 	})
 	if err != nil {
 		return tierCounts{}, err
+	}
+	if gherr == nil {
+		g.expiry.seen(ghead, gi)
 	}
 	if !gset {
 		gdel = gi.NumPending + uint64(gi.NumAckPending)
