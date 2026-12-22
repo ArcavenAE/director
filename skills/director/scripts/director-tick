@@ -47,8 +47,8 @@ open_intakes reads `dws asks --json`, which joins asks.jsonl and the relay log, 
 intake received at or after [loop] intakes_since (a UTC time, 2026-01-31T00:00:00Z) that has no close
 event and is more than 24 hours past the later of its receipt and its last relay entry. A card, a relay
 or a ledger row does not excuse one. Open intakes received before intakes_since are written once to
-$DIRECTOR_STATE/intakes-triage.json and never listed as overdue. An unread relay log or an absent
-asks.jsonl is a gap with no list; so is a relay entry naming an intake whose heading or stamp cannot be read. A damaged asks.jsonl
+$DIRECTOR_STATE/intakes-triage.json and never listed as overdue. An unread relay log, or an absent or empty
+asks.jsonl, is a gap with no list; so is a relay entry naming an intake whose heading or stamp cannot be read. A damaged asks.jsonl
 line, or a triage file that cannot be read or written, is a gap that keeps the rows, and the triage file
 is written only from a pass with no such fault. An open
 older intake that the triage file does not hold (intakes_since moved later, for one) is a gap naming
@@ -430,8 +430,13 @@ def read_open_intakes(state, steps, since_values, now):
     if exe is None:
         steps[name] = {"status": "skipped", "reason": "dws is not installed beside director-tick"}
         return None
-    if not os.path.exists(os.path.join(state, "asks.jsonl")):
-        steps[name] = {"status": "gap", "reason": "asks.jsonl is not in the state directory"}
+    try:
+        with open(os.path.join(state, "asks.jsonl"), "rb") as f:
+            empty = not any(line.strip() for line in f)
+    except OSError:
+        empty = True
+    if empty:  # no ledger to read is not zero open asks
+        steps[name] = {"status": "gap", "reason": "asks.jsonl is missing, empty or unreadable in the state directory"}
         return None
     rc, out, err = run([exe, "asks", "--json"])
     # dws asks exits 0 with every relay column "none" when it cannot read the relay log, and says so on stderr

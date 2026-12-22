@@ -116,7 +116,7 @@ or it is dismissed. With either key absent the step is skipped.
 each intake received at or after `intakes_since` with no close event, 24 hours
 past the later of its receipt and its last relay entry. Older open intakes are
 written once to `intakes-triage.json`, by the first pass with no fault. An
-absent or damaged `asks.jsonl`, an unread or partly read relay log, or an older open intake the triage file does not hold is a gap.
+absent, empty or damaged `asks.jsonl`, an unread or partly read relay log, or an older open intake the triage file does not hold is a gap.
 With no `intakes_since` the step is skipped.
 
 What is due comes from the stamps the loop already keeps, never from mail:
