@@ -1029,6 +1029,30 @@ WS_FIELD = re.compile(r"^\*\*Workstream:\*\* (.+)$")
 INTAKE_FIELD = re.compile(r"^\*\*Intake:\*\* (I-[0-9]+)$")
 
 
+def lost_intake_entries(lines):
+    """The R- ids of entries that name an intake but cannot be trusted: a heading not in writer form, whose intake
+    read_relay drops, or a stamp that is no calendar time."""
+    lost = []
+    for i, line in enumerate(lines):
+        if not line.startswith("## R-"):
+            continue
+        intake = False
+        for nxt in lines[i + 1:i + 4]:
+            if nxt.startswith(("**Text, verbatim:**", "## ")):
+                break
+            intake = intake or bool(INTAKE_FIELD.match(nxt))
+        if not intake:
+            continue
+        m = RELAY_HEAD.match(line)
+        try:
+            if not m:
+                raise ValueError
+            time.strptime(m.group(2), "%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            lost.append(line[3:].split()[0])
+    return lost
+
+
 def configured_primary():
     """The primary checkout the install is configured with: $DIRECTOR_PRIMARY_CHECKOUT, else the first line of
     $DIRECTOR_HOME/primary-checkout. The installed copies live under lib/skill-scripts/<id>/, with no checkout above
@@ -1066,7 +1090,7 @@ def read_relay():
     form), outcomes, legacy (headings that begin '## R-' and are not in writer form) and
     newest. The read is under a shared flock on relay-log's own lock file, with a timeout:
     a writer holds it exclusively while it numbers and appends."""
-    out = {"ok": False, "why": "", "entries": {}, "outcomes": [], "legacy": 0, "newest": None}
+    out = {"ok": False, "why": "", "entries": {}, "outcomes": [], "legacy": 0, "newest": None, "lost_intakes": []}
     path = relay_path()
     if not path:
         out["why"] = "no relay log path (set RELAY_LOG, DIRECTOR_PRIMARY_CHECKOUT or $DIRECTOR_HOME/primary-checkout)"
@@ -1102,6 +1126,7 @@ def read_relay():
         if lock is not None:
             lock.close()
     lines = text.split("\n")
+    out["lost_intakes"] = lost_intake_entries(lines)
     for i, line in enumerate(lines):
         m = RELAY_HEAD.match(line)
         if m:
@@ -1535,6 +1560,9 @@ def cmd_asks(a):
     if not relay["ok"]:
         # stdout stays the join; the reader of it (standing-hook) must not take "none" for a fact
         print(f"dws asks: relay log not read ({relay['why']}); every relay column reads none", file=sys.stderr)
+    elif relay["lost_intakes"]:
+        print(f"dws asks: relay log partly read: cannot trust the intake entries {', '.join(relay['lost_intakes'])}",
+              file=sys.stderr)
     relays_of, last_relay = {}, {}
     for n, es in relay["entries"].items():
         for e in es:
