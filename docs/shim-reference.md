@@ -374,16 +374,21 @@ an error, not that the hub answered: across a leaf link an unanswered pull also
 looks empty.
 
 An empty poll also carries `expired_unread` when the local inbox stream has
-aged past this seat's last read position: mail for the seat inside that gap may
-have expired unread, so the quiet is not proof of no mail. It is a window of
-stream sequences and not a count, because the gap also holds other seats'
-mail, and it is reported once per gap. An idle seat in a busy fleet sees it
-whether or not any of its own mail was lost. A sender whose ask went
+aged past this seat's position: mail for the seat inside that gap may have
+expired unread, so the quiet is not proof of no mail. The position is the later
+of the last message the seat read and the end of the stream when its durable was
+last seen with nothing waiting, which the shim records on empty polls and on its
+inbox samples (the cue watcher's, or the heartbeat's). A caught-up seat is
+therefore not warned when only other seats' mail ages out. The position never
+moves past a gap that has not been reported. It is a window of stream sequences
+and not a count, because the gap also holds other seats' mail, and it is
+reported once per gap. It is kept in memory, so after a shim restart an idle
+seat can see one warning although it lost nothing. A sender whose ask went
 unanswered resends.
 
 With global mode on, an empty poll also carries `global_expired_unread` when
 the hub stream this seat reads (`GLOBAL_TO_<cluster>`, or `GLOBAL_TO_DIRECTOR`
-for the director) has aged past the seat's last read position there. It reads
+for the director) has aged past the seat's position there. It reads
 the same way: a window of stream sequences, not a count, reported once per
 gap, with the stream's max age in the text. It uses only the seat's own
 consumer info and the stream's info, so it needs no consumer listing, and a
