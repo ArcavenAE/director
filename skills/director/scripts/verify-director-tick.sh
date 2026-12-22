@@ -7,8 +7,10 @@
 #   {"schema":1,"ran_at":"<UTC>","steps":{"<step>":{"status":"ok|skipped|gap","reason":"..."}},
 #    "due":{"drain":bool,"desk_read":bool,"dashboard":bool},
 #    "seats":[{"id","cue","cue_reason"}],
-#    "overdue":{"requests":[{"ask","owner","line","age_seconds","why"}]}}
-# steps: desk_refresh, waiting_write, stalled_ideas, presence, ask_alarms, decided_not_built (and profile, only when a [loop] value
+#    "overdue":{"requests":[{"ask","owner","line","age_seconds","why"}],
+#               "reviewed_unmerged":[{"pr","author","reviewed_at"}]}}
+# steps: desk_refresh, waiting_write, stalled_ideas, presence, ask_alarms, reviewed_unmerged,
+# decided_not_built (and profile, only when a [loop] value
 # is refused). It never types into a pane, never sends or acks on the bus, never writes the Desk, and
 # never runs the dashboard writer.
 #
@@ -47,7 +49,16 @@ for t in tmux nats nats-server gh dash-writer; do
   printf '#!/bin/sh\nprintf "%s %%s\\n" "$*" >>"$CALLS_LOG"\nexit 0\n' "$t" >"$bin/$t"
 done
 # gh answers an empty list, so waiting_write has nothing to ask about even if it does call it
-printf '#!/bin/sh\nprintf "gh %%s\\n" "$*" >>"$CALLS_LOG"\necho "[]"\nexit 0\n' >"$bin/gh"
+cat >"$bin/gh" <<'EOF'
+#!/bin/sh
+printf 'gh %s\n' "$*" >>"$CALLS_LOG"
+case "${FAKE_GH:-ok}:$1 $2" in
+  fail:*) echo "gh: HTTP 502 from api.github.com" >&2; exit 1 ;;
+  "ok:search prs") if [ -n "${FAKE_GH_DIR:-}" ]; then cat "$FAKE_GH_DIR/search.json"; else echo "[]"; fi ;;
+  "ok:pr view") if [ -n "${FAKE_GH_DIR:-}" ]; then cat "$FAKE_GH_DIR/view-$3.json"; else echo "[]"; fi ;;
+  *) echo "[]" ;;
+esac
+EOF
 cat >"$bin/director-mcp" <<'EOF'
 #!/bin/sh
 printf 'director-mcp %s\n' "$*" >>"$CALLS_LOG"
@@ -118,8 +129,8 @@ s="$(status "$d")"
 [[ "$(cat "$d/rc" 2>/dev/null || echo none)" == 0 ]] && okay "tick exits 0" || miss "tick exits 0 (rc $(cat "$d/rc" 2>/dev/null || echo none): $(head -c 200 "$d/err" 2>/dev/null))"
 [[ "$(pyq "$s" 'd["schema"]')" == 1 ]] && okay "schema is 1" || miss "status-written-and-valid-json: schema 1 in $s"
 [[ "$(pyq "$s" 'd["ran_at"]')" == "$NOW" ]] && okay "ran_at is the tick clock" || miss "ran_at equals TICK_NOW"
-[[ "$(pyq "$s" 'sorted(d["steps"])')" == "['ask_alarms', 'decided_not_built', 'desk_refresh', 'digest', 'presence', 'stalled_ideas', 'waiting_write']" ]] \
-  && okay "the seven steps are named" || miss "steps should be ask_alarms, decided_not_built, desk_refresh, digest, presence, stalled_ideas, waiting_write"
+[[ "$(pyq "$s" 'sorted(d["steps"])')" == "['ask_alarms', 'decided_not_built', 'desk_refresh', 'digest', 'presence', 'reviewed_unmerged', 'stalled_ideas', 'waiting_write']" ]] \
+  && okay "the eight steps are named" || miss "steps should be ask_alarms, decided_not_built, desk_refresh, digest, presence, reviewed_unmerged, stalled_ideas, waiting_write"
 [[ "$(pyq "$s" 'all(v["status"] in ("ok","skipped","gap") for v in d["steps"].values())')" == True ]] \
   && okay "every step is ok, skipped or gap" || miss "step statuses are ok, skipped or gap"
 [[ "$(pyq "$s" 'sorted(d["due"])')" == "['dashboard', 'desk_read', 'drain']" && "$(pyq "$s" 'all(isinstance(v,bool) for v in d["due"].values())')" == True ]] \
@@ -187,6 +198,61 @@ d="$(fresh_state asks_fail)"; tick "$d" FAKE_ASKS=fail; s="$(status "$d")"
 d="$(fresh_state asks_nobin)"; tick "$d" PATH="$pydir:/usr/bin:/bin"; s="$(status "$d")"
 [[ "$(pyq "$s" 'd["steps"]["ask_alarms"]["status"]')" == skipped && "$(pyq "$s" '"requests" in d.get("overdue", {})')" == False ]] \
   && okay "ask_alarms_missing_binary_is_skipped: no director-mcp is a skipped step" || miss "ask_alarms_missing_binary_is_skipped: with no director-mcp on PATH the step should be skipped"
+
+# --- reviewed_unmerged: passed review, still not merged (aae-orc-qdxp9) ---------------------------------------
+# NOW is 2026-11-18T12:00Z, so 2026-11-17T11:00Z is 25 hours old. One fixture, nine PRs:
+#   1 by op, a bot COMMENT at head 25h old: listed        2 by bot, only bot's own COMMENT: listed only when bot is a
+#   3 latest review at head asks for changes              reviewer identity
+#   4 review 23h old    5 draft    6 review at an older head    7 repo outside watch_repos
+#   8 reviewed 30h ago and again 1h ago    9 author not watched
+ghd="$work/ghfix"; mkdir -p "$ghd"
+"$PY" -I -c '
+import json,sys
+out=sys.argv[1]
+def rv(who,state="COMMENTED",at="2026-11-17T11:00:00Z",oid="head"):
+    return {"author":{"login":who},"state":state,"submittedAt":at,"commit":{"oid":oid}}
+prs={1:("acme/app","op",False,[rv("bot")]),
+     2:("acme/app","bot",False,[rv("bot")]),
+     3:("acme/app","op",False,[rv("bot",at="2026-11-16T11:00:00Z"),rv("bot","CHANGES_REQUESTED")]),
+     4:("acme/app","op",False,[rv("bot",at="2026-11-17T13:00:00Z")]),
+     5:("acme/app","op",True,[rv("bot")]),
+     6:("acme/app","op",False,[rv("bot",oid="older")]),
+     7:("other/app","op",False,[rv("bot")]),
+     8:("acme/app","op",False,[rv("bot",at="2026-11-17T06:00:00Z"),rv("bot",at="2026-11-18T11:00:00Z")]),
+     9:("acme/app","stranger",False,[rv("bot")])}
+json.dump([{"number":n,"repository":{"nameWithOwner":r}} for n,(r,a,d,v) in prs.items()],open(out+"/search.json","w"))
+for n,(r,a,d,v) in prs.items():
+    json.dump({"state":"OPEN","isDraft":d,"author":{"login":a},"headRefOid":"head","reviews":v},open(out+"/view-%d.json"%n,"w"))
+' "$ghd"
+watch() { printf 'schema_version = 1\n[loop]\nwatch_authors = ["op", "bot"]\nwatch_repos = ["acme/*"]\n%s\n' "${2:-}" >"$1/profile.toml"; }
+listed() { pyq "$(status "$1")" '[r["pr"] for r in d["overdue"]["reviewed_unmerged"]]'; }
+
+d="$(fresh_state ru_non_author)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_GH_DIR="$ghd"; s="$(status "$d")"
+[[ "$(listed "$d")" == "['acme/app#1']" ]] \
+  && okay "reviewed_unmerged_lists_comment_only_pass: only the COMMENT-only pass by a non-author is listed" \
+  || miss "reviewed_unmerged_lists_comment_only_pass: overdue.reviewed_unmerged should list acme/app#1 alone"
+[[ "$(pyq "$s" '(d["overdue"]["reviewed_unmerged"][0]["author"], d["overdue"]["reviewed_unmerged"][0]["reviewed_at"])')" == "('op', '2026-11-17T11:00:00Z')" ]] \
+  && okay "reviewed_unmerged_lists_comment_only_pass: the row carries its author and review time" || miss "reviewed_unmerged_lists_comment_only_pass: the row should carry author and reviewed_at"
+[[ "$(pyq "$s" 'd["steps"]["reviewed_unmerged"]["status"]')" == ok ]] \
+  && okay "reviewed_unmerged_lists_comment_only_pass: the step is ok" || miss "reviewed_unmerged_lists_comment_only_pass: the step should be ok"
+
+d="$(fresh_state ru_self)"; watch "$d" 'reviewer_identities = ["bot"]'; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_GH_DIR="$ghd"
+[[ "$(listed "$d")" == "['acme/app#1', 'acme/app#2']" ]] \
+  && okay "reviewed_unmerged_counts_listed_self_review: a listed identity counts on its own PR" \
+  || miss "reviewed_unmerged_counts_listed_self_review: with bot a reviewer identity, acme/app#1 and #2 should be listed"
+
+for keys in 'watch_repos = ["acme/*"]' 'watch_authors = ["op"]'; do
+  d="$(fresh_state ru_nokey)"; printf 'schema_version = 1\n[loop]\n%s\n' "$keys" >"$d/profile.toml"
+  : >"$calls"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_GH_DIR="$ghd"; s="$(status "$d")"
+  { [[ "$(pyq "$s" 'd["steps"]["reviewed_unmerged"]["status"]')" == skipped && "$(pyq "$s" '"watch_" in d["steps"]["reviewed_unmerged"]["reason"]')" == True \
+    && "$(pyq "$s" '"reviewed_unmerged" in d.get("overdue", {})')" == False ]] && ! grep -q '^gh search' "$calls"; } \
+    && okay "reviewed_unmerged_skips_without_keys: only '$keys' is a skipped step that says why" || miss "reviewed_unmerged_skips_without_keys: only '$keys' should skip the step, naming the key"
+done
+
+d="$(fresh_state ru_gap)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_GH=fail; s="$(status "$d")"
+{ [[ "$(pyq "$s" 'd["steps"]["reviewed_unmerged"]["status"]')" == gap && "$(pyq "$s" '"HTTP 502" in d["steps"]["reviewed_unmerged"]["reason"]')" == True \
+  && "$(pyq "$s" '"reviewed_unmerged" in d.get("overdue", {})')" == False ]]; } \
+  && okay "reviewed_unmerged_gh_failure_is_gap: a failing gh is a gap and not an empty list" || miss "reviewed_unmerged_gh_failure_is_gap: a failing gh should be a gap with its error line and no list"
 
 # --- due-flags-from-stamps ------------------------------------------------------------------------------------
 due() { pyq "$(status "$1")" "d[\"due\"][\"$2\"]"; }
