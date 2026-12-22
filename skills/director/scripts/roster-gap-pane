@@ -1,0 +1,5 @@
+#!/bin/sh
+# roster-gap-pane CLUSTER NAME [SESSION-KEY]: print one seat's pane, for roster-gap's $ROSTER_GAP_PANE.
+# It runs `marvel capture` on the local cluster, so CLUSTER is not used. A capture that fails exits nonzero,
+# and roster-gap then leaves the seat's class "reason unknown". $ROSTER_GAP_MARVEL names marvel (default marvel).
+exec "${ROSTER_GAP_MARVEL:-marvel}" capture "${3:-$2}"
