@@ -380,7 +380,9 @@ of the last message the seat read and the end of the stream when its durable was
 last seen with nothing waiting, which the shim records on empty polls and on its
 inbox samples (the cue watcher's, or the heartbeat's). A caught-up seat is
 therefore not warned when only other seats' mail ages out. The position never
-moves past a gap that has not been reported. It is a window of stream sequences
+moves past a gap that has not been reported: the stream is read again after the
+seat is seen with nothing waiting, so mail that expires during that look is not
+covered. It is a window of stream sequences
 and not a count, because the gap also holds other seats' mail, and it is
 reported once per gap. It is kept in memory, so after a shim restart an idle
 seat can see one warning although it lost nothing. A sender whose ask went
@@ -392,8 +394,11 @@ for the director) has aged past the seat's position there. It reads
 the same way: a window of stream sequences, not a count, reported once per
 gap, with the stream's max age in the text. It uses only the seat's own
 consumer info and the stream's info, so it needs no consumer listing, and a
-read that fails adds nothing. The sender's side of a global send is not
-covered.
+read that fails adds nothing. With the FOR filter on, an inbox sample where
+all the waiting global mail is mail the filter drops also counts as caught up.
+Deciding that lists the waiting mail, at most once every 30 s. Mail kept for
+the seat because its failure notice could not be sent counts as waiting. The
+sender's side of a global send is not covered.
 
 With global mode on, the poll first takes a message already waiting, from
 the tier whose turn it is and then the other, flipping the turn every call,
