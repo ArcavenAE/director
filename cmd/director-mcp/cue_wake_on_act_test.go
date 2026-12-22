@@ -414,3 +414,24 @@ func TestClassAwareActMailOnTheRearmPollIsNamed(t *testing.T) {
 	to(320)
 	wantCovered(t, r, "later", 1, 2, "act")
 }
+
+// On a reconnect poll the look at what waits can show one message more than
+// the count did. The held mail the count covers must still be cued.
+func TestClassAwareHeldMailKeepsItsCueWhenTheReconnectPollShowsMore(t *testing.T) {
+	r, _, tickTo := datedRig(t)
+	r.arrive("INFORM", "held")
+	tickTo(10)
+	wantNamedCues(t, r, "held")
+
+	r.c.reconnected()
+	r.seq++
+	r.src.items = append(r.src.items, classEnvItem("local", r.seq, "INFORM", "extra"))
+	tickTo(11) // the count is still 1
+	// The extra message is gone by the next poll.
+	r.src.items = r.src.items[:1]
+	tickTo(20)
+	wantNamedCues(t, r, "after the reconnect", "held")
+	r.c.answered()
+	tickTo(400)
+	wantNamedCues(t, r, "past the old window", "held")
+}
