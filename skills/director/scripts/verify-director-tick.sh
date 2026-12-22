@@ -6,8 +6,9 @@
 # The tick is one pass. It reads and computes, and writes $DIRECTOR_STATE/loop-status.json:
 #   {"schema":1,"ran_at":"<UTC>","steps":{"<step>":{"status":"ok|skipped|gap","reason":"..."}},
 #    "due":{"drain":bool,"desk_read":bool,"dashboard":bool},
-#    "seats":[{"id","cue","cue_reason"}]}
-# steps: desk_refresh, waiting_write, stalled_ideas, presence, decided_not_built (and profile, only when a [loop] value
+#    "seats":[{"id","cue","cue_reason"}],
+#    "overdue":{"requests":[{"ask","owner","line","age_seconds","why"}]}}
+# steps: desk_refresh, waiting_write, stalled_ideas, presence, ask_alarms, decided_not_built (and profile, only when a [loop] value
 # is refused). It never types into a pane, never sends or acks on the bus, never writes the Desk, and
 # never runs the dashboard writer.
 #
@@ -50,6 +51,22 @@ printf '#!/bin/sh\nprintf "gh %%s\\n" "$*" >>"$CALLS_LOG"\necho "[]"\nexit 0\n' 
 cat >"$bin/director-mcp" <<'EOF'
 #!/bin/sh
 printf 'director-mcp %s\n' "$*" >>"$CALLS_LOG"
+if [ "$1" = asks ]; then
+  case "${FAKE_ASKS:-none}" in
+    one) cat <<'JSON'
+{"generated_at":"2026-11-18T12:00:00Z","alarms":[{"ask":"01ASK","text":"supervisor -> builder: build the thing (sent 20m ago, unacked)","age_seconds":1200}],
+ "gaps":{"reader_down":[]},
+ "rows":[{"ask":"01OTHER","owner":{"address":"agent://t/other"},"line":"not alarmed"},
+         {"ask":"01ASK","owner":{"address":"agent://t/beta-2"},"line":"build the thing"}]}
+JSON
+    ;;
+    down) echo '{"alarms":[],"rows":[],"gaps":{"reader_down":["reader has not run: no pass is recorded","second entry"]}}' ;;
+    # the real reader prints a connect failure to stderr and exits 0 with no output
+    fail) echo "director-mcp asks: connect nats://x: refused" >&2 ;;
+    *) echo '{"alarms":[],"rows":[],"gaps":{"reader_down":[]}}' ;;
+  esac
+  exit 0
+fi
 case "${FAKE_ROSTER:-ok}" in
   fail) echo "director-mcp roster: connect refused" >&2; exit 1 ;;
   *) cat <<'JSON'
@@ -101,8 +118,8 @@ s="$(status "$d")"
 [[ "$(cat "$d/rc" 2>/dev/null || echo none)" == 0 ]] && okay "tick exits 0" || miss "tick exits 0 (rc $(cat "$d/rc" 2>/dev/null || echo none): $(head -c 200 "$d/err" 2>/dev/null))"
 [[ "$(pyq "$s" 'd["schema"]')" == 1 ]] && okay "schema is 1" || miss "status-written-and-valid-json: schema 1 in $s"
 [[ "$(pyq "$s" 'd["ran_at"]')" == "$NOW" ]] && okay "ran_at is the tick clock" || miss "ran_at equals TICK_NOW"
-[[ "$(pyq "$s" 'sorted(d["steps"])')" == "['decided_not_built', 'desk_refresh', 'digest', 'presence', 'stalled_ideas', 'waiting_write']" ]] \
-  && okay "the six steps are named" || miss "steps are decided_not_built, desk_refresh, digest, presence, stalled_ideas, waiting_write"
+[[ "$(pyq "$s" 'sorted(d["steps"])')" == "['ask_alarms', 'decided_not_built', 'desk_refresh', 'digest', 'presence', 'stalled_ideas', 'waiting_write']" ]] \
+  && okay "the seven steps are named" || miss "steps are ask_alarms, decided_not_built, desk_refresh, digest, presence, stalled_ideas, waiting_write"
 [[ "$(pyq "$s" 'all(v["status"] in ("ok","skipped","gap") for v in d["steps"].values())')" == True ]] \
   && okay "every step is ok, skipped or gap" || miss "step statuses are ok, skipped or gap"
 [[ "$(pyq "$s" 'sorted(d["due"])')" == "['dashboard', 'desk_read', 'drain']" && "$(pyq "$s" 'all(isinstance(v,bool) for v in d["due"].values())')" == True ]] \
@@ -111,8 +128,8 @@ s="$(status "$d")"
   && okay "seats carry id, cue and cue_reason from the roster" || miss "seats carry id, cue and cue_reason from the roster"
 
 # --- no-tmux-or-nats-call ----------------------------------------------------------------------------
-if [[ -f "$s" ]] && ! grep -Eq '^(tmux|nats|nats-server) ' "$calls" && ! grep -E '^director-mcp ' "$calls" | grep -vqx 'director-mcp roster --json' ; then
-  grep -q '^director-mcp roster --json$' "$calls" && okay "no tmux or nats call; presence read once through roster --json" \
+if [[ -f "$s" ]] && ! grep -Eq '^(tmux|nats|nats-server) ' "$calls" && ! grep -E '^director-mcp ' "$calls" | grep -Evqx 'director-mcp (roster|asks) --json' ; then
+  grep -q '^director-mcp roster --json$' "$calls" && okay "no tmux or nats call; director-mcp is called only to read the roster and the asks" \
     || miss "no-tmux-or-nats-call: presence was not read through director-mcp roster --json"
 else
   miss "no-tmux-or-nats-call: a pane, bus or non-roster call was logged, or no status was written ($(tr '\n' ';' <"$calls"))"
@@ -144,6 +161,32 @@ d="$(fresh_state gaps)"; tick "$d" FAKE_ROSTER=fail; s="$(status "$d")"
   && okay "no idea root named is a stalled_ideas gap with a reason, not a failed tick" || miss "each-step-gap-has-reason: stalled_ideas gap with the comment-only roots file"
 [[ "$(pyq "$s" 'all(v["status"]=="ok" or len(v.get("reason",""))>0 for v in d["steps"].values())')" == True && "$(cat "$d/rc" 2>/dev/null || echo none)" == 0 ]] \
   && okay "every non-ok step carries a reason and the tick still exits 0" || miss "each-step-gap-has-reason: a non-ok step has no reason, or the tick failed"
+
+# --- ask_alarms: the ask ledger's alarms reach the status (aae-orc-sz0vg) ------------------------------------
+d="$(fresh_state asks_one)"; : >"$calls"; tick "$d" FAKE_ASKS=one; s="$(status "$d")"
+[[ "$(pyq "$s" 'd["steps"]["ask_alarms"]')" == "{'status': 'ok'}" ]] \
+  && okay "ask_alarms_reach_status: the step is ok" || miss "ask_alarms_reach_status: there should be an ok ask_alarms step"
+[[ "$(pyq "$s" '[(r["ask"], r["owner"], r["line"], r["age_seconds"], r["why"]) for r in d["overdue"]["requests"]]')" \
+  == "[('01ASK', 'agent://t/beta-2', 'build the thing', 1200, 'supervisor -> builder: build the thing (sent 20m ago, unacked)')]" ]] \
+  && okay "ask_alarms_reach_status: the alarm is in overdue.requests with its ask, owner, line, age and why" \
+  || miss "ask_alarms_reach_status: overdue.requests should carry the one alarm with ask, owner, line, age_seconds and why"
+{ grep -qx 'director-mcp asks --json' "$calls" && ! grep -q 'ask-reader' "$calls"; } \
+  && okay "ask_alarms_reach_status: the asks are read and the reader is not run" || miss "ask_alarms_reach_status: the step should call 'director-mcp asks --json' and never ask-reader"
+
+d="$(fresh_state asks_down)"; tick "$d" FAKE_ASKS=down; s="$(status "$d")"
+[[ "$(pyq "$s" 'd["steps"]["ask_alarms"]')" == "{'reason': 'reader has not run: no pass is recorded', 'status': 'gap'}" \
+  || "$(pyq "$s" 'd["steps"]["ask_alarms"]')" == "{'status': 'gap', 'reason': 'reader has not run: no pass is recorded'}" ]] \
+  && okay "ask_alarms_reader_down_is_gap: a stopped reader is a gap carrying its first line" || miss "ask_alarms_reader_down_is_gap: a reader_down entry should be an ask_alarms gap carrying the first entry"
+[[ "$(pyq "$s" '"requests" in d.get("overdue", {})')" == False && -f "$s" && "$(pyq "$s" '"ask_alarms" in d["steps"]')" == True ]] \
+  && okay "ask_alarms_reader_down_is_gap: a stopped reader with no alarms is not reported as an empty list" || miss "ask_alarms_reader_down_is_gap: with the reader down and no alarms, overdue.requests should be absent"
+
+d="$(fresh_state asks_fail)"; tick "$d" FAKE_ASKS=fail; s="$(status "$d")"
+[[ "$(pyq "$s" 'd["steps"]["ask_alarms"]["status"] + "|" + d["steps"]["ask_alarms"]["reason"]')" == "gap|director-mcp asks: connect nats://x: refused" ]] \
+  && okay "ask_alarms_failure_is_gap: no output is a gap carrying the first error line" || miss "ask_alarms_failure_is_gap: an asks run with no output should be a gap carrying its first stderr line"
+
+d="$(fresh_state asks_nobin)"; tick "$d" PATH="$pydir:/usr/bin:/bin"; s="$(status "$d")"
+[[ "$(pyq "$s" 'd["steps"]["ask_alarms"]["status"]')" == skipped && "$(pyq "$s" '"requests" in d.get("overdue", {})')" == False ]] \
+  && okay "ask_alarms_missing_binary_is_skipped: no director-mcp is a skipped step" || miss "ask_alarms_missing_binary_is_skipped: with no director-mcp on PATH the step should be skipped"
 
 # --- due-flags-from-stamps ------------------------------------------------------------------------------------
 due() { pyq "$(status "$1")" "d[\"due\"][\"$2\"]"; }
