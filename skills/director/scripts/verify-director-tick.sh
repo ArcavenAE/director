@@ -454,6 +454,23 @@ cp "$d/good.jsonl" "$d/state/asks.jsonl"; printf '{"ask_id":"I-6","received_at":
 [[ "$first" == gap\|* && $wrote == no && "$(ost "$d")" == "ok|" && "$(pyq "$d/state/intakes-triage.json" '[r["intake"] for r in d["intakes"]]')" == "['I-4', 'I-6']" ]] \
   && okay "open_intakes_triage_waits_for_a_complete_pass" || miss "open_intakes_triage_waits_for_a_complete_pass: an incomplete pass should write no triage file, and the next complete one should hold I-4 and I-6 (wrote=$wrote)"
 
+# --- reviewed_unmerged: a change request made before a push still stands -----------------------------------------
+#   16 changes requested at an older head, then a COMMENT at the head    17 the same, then approved at the head
+ghd3="$work/ghfix3"; mkdir -p "$ghd3"
+"$PY" -I -c '
+import json,sys
+out=sys.argv[1]
+def rv(state,at,oid): return {"author":{"login":"bot"},"state":state,"submittedAt":at,"commit":{"oid":oid}}
+cr=rv("CHANGES_REQUESTED","2026-11-16T11:00:00Z","old")
+prs={16:[cr,rv("COMMENTED","2026-11-17T11:00:00Z","head")],17:[cr,rv("APPROVED","2026-11-17T11:00:00Z","head")]}
+json.dump([{"number":n,"repository":{"nameWithOwner":"acme/app"}} for n in prs],open(out+"/search.json","w"))
+for n,v in prs.items():
+    json.dump({"state":"OPEN","isDraft":False,"author":{"login":"op"},"headRefOid":"head","reviews":v},open(out+"/view-%d.json"%n,"w"))
+' "$ghd3"
+d="$(fresh_state ru_oldhead)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_GH_DIR="$ghd3"
+[[ "$(listed "$d")" == "['acme/app#17']" ]] \
+  && okay "reviewed_unmerged_old_head_change_request_stands: a push does not clear a change request, an approval does" || miss "reviewed_unmerged_old_head_change_request_stands: only acme/app#17 should be listed"
+
 # --- due-flags-from-stamps ------------------------------------------------------------------------------------
 due() { pyq "$(status "$1")" "d[\"due\"][\"$2\"]"; }
 d="$(fresh_state due0)"; tick "$d"

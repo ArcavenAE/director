@@ -335,16 +335,19 @@ def waiting_since(pr, identities):
         who = expect(review.get("author") or {}, dict).get("login") or ""
         oid = expect(review.get("commit") or {}, dict).get("oid")
         who = expect(who, str).lower()
-        if not who or (who == author and who not in identities) or not head or oid != head:
+        if not who or (who == author and who not in identities) or not head:
             continue
         at = parse_utc(review.get("submittedAt"))
         if at is None:
             raise ValueError("a review with no readable submittedAt")
-        reviews.append((at, who, state))
+        reviews.append((at, who, state, oid == head))
     latest, decision = {}, {}
-    for at, who, state in sorted(reviews, key=lambda r: r[0]):
+    for at, who, state, at_head in sorted(reviews, key=lambda r: r[0]):
+        # a decision made before a push still stands; only reviews at the head count as waiting
         if state in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
             decision[who] = state  # a COMMENT changes no decision, as in dws waiting
+        if not at_head:
+            continue
         if state == "DISMISSED":
             latest.pop(who, None)
         else:
