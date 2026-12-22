@@ -65,16 +65,24 @@ printf 'director-mcp %s\n' "$*" >>"$CALLS_LOG"
 if [ "$1" = asks ]; then
   case "${FAKE_ASKS:-none}" in
     one) cat <<'JSON'
-{"generated_at":"2026-11-18T12:00:00Z","alarms":[{"ask":"01ASK","text":"supervisor -> builder: build the thing (sent 20m ago, unacked)","age_seconds":1200}],
- "gaps":{"reader_down":[]},
+{"generated_at":"2026-11-18T12:00:00Z","partial":false,"alarms":[{"ask":"01ASK","text":"supervisor -> builder: build the thing (sent 20m ago, unacked)","age_seconds":1200}],
+ "gaps":{"reader_down":[],"streams_not_read":[]},
  "rows":[{"ask":"01OTHER","owner":{"address":"agent://t/other"},"line":"not alarmed"},
          {"ask":"01ASK","owner":{"address":"agent://t/beta-2"},"line":"build the thing"}]}
 JSON
     ;;
-    down) echo '{"alarms":[],"rows":[],"gaps":{"reader_down":["reader has not run: no pass is recorded","second entry"]}}' ;;
+    # the ledger lists past outages first and the current one last
+    down) echo '{"partial":false,"alarms":[],"rows":[],"gaps":{"reader_down":["reader down 2026-11-17T01:00:00Z to 2026-11-17T02:00:00Z","reader down 2026-11-18T11:00:00Z to now"],"streams_not_read":[]}}' ;;
+    downone) echo '{"partial":false,"alarms":[{"ask":"01ASK","text":"why","age_seconds":1200}],"rows":[],"gaps":{"reader_down":["reader down 2026-11-18T11:00:00Z to now"],"streams_not_read":[]}}' ;;
+    partial) echo '{"partial":true,"alarms":[],"rows":[],"gaps":{"reader_down":[],"streams_not_read":["AGENT_AUDIT: timeout","OTHER: timeout"]}}' ;;
+    partialone) echo '{"partial":true,"alarms":[{"ask":"01ASK","text":"why","age_seconds":1200}],"rows":[],"gaps":{"reader_down":[],"streams_not_read":["AGENT_AUDIT: timeout"]}}' ;;
+    # a clean-looking report with a nonzero exit, so only the exit status says it failed
+    downpartial) echo '{"partial":true,"alarms":[],"rows":[],"gaps":{"reader_down":["reader down 2026-11-17T01:00:00Z to 2026-11-17T02:00:00Z"],"streams_not_read":["AGENT_AUDIT: timeout"]}}' ;;
+    exit1) echo '{"partial":false,"alarms":[],"rows":[],"gaps":{"reader_down":[],"streams_not_read":[]}}'; echo "director-mcp asks: boom" >&2; exit 1 ;;
+    badjson) echo 'not json' ;;
     # the real reader prints a connect failure to stderr and exits 0 with no output
     fail) echo "director-mcp asks: connect nats://x: refused" >&2 ;;
-    *) echo '{"alarms":[],"rows":[],"gaps":{"reader_down":[]}}' ;;
+    *) echo '{"partial":false,"alarms":[],"rows":[],"gaps":{"reader_down":[],"streams_not_read":[]}}' ;;
   esac
   exit 0
 fi
@@ -139,7 +147,7 @@ s="$(status "$d")"
   && okay "seats carry id, cue and cue_reason from the roster" || miss "seats carry id, cue and cue_reason from the roster"
 
 # --- no-tmux-or-nats-call ----------------------------------------------------------------------------
-if [[ -f "$s" ]] && ! grep -Eq '^(tmux|nats|nats-server) ' "$calls" && ! grep -E '^director-mcp ' "$calls" | grep -Evqx 'director-mcp (roster|asks) --json' ; then
+if [[ -f "$s" ]] && ! grep -Eq '^(tmux|nats|nats-server) ' "$calls" && ! grep -E '^director-mcp ' "$calls" | grep -Evqx 'director-mcp (roster --json|asks --json --all)' ; then
   grep -q '^director-mcp roster --json$' "$calls" && okay "no tmux or nats call; director-mcp is called only to read the roster and the asks" \
     || miss "no-tmux-or-nats-call: presence was not read through director-mcp roster --json"
 else
@@ -181,19 +189,46 @@ d="$(fresh_state asks_one)"; : >"$calls"; tick "$d" FAKE_ASKS=one; s="$(status "
   == "[('01ASK', 'agent://t/beta-2', 'build the thing', 1200, 'supervisor -> builder: build the thing (sent 20m ago, unacked)')]" ]] \
   && okay "ask_alarms_reach_status: the alarm is in overdue.requests with its ask, owner, line, age and why" \
   || miss "ask_alarms_reach_status: overdue.requests should carry the one alarm with ask, owner, line, age_seconds and why"
-{ grep -qx 'director-mcp asks --json' "$calls" && ! grep -q 'ask-reader' "$calls"; } \
-  && okay "ask_alarms_reach_status: the asks are read and the reader is not run" || miss "ask_alarms_reach_status: the step should call 'director-mcp asks --json' and never ask-reader"
+{ grep -qx 'director-mcp asks --json --all' "$calls" && ! grep -q 'ask-reader' "$calls"; } \
+  && okay "ask_alarms_reach_status: the asks are read and the reader is not run" || miss "ask_alarms_reach_status: the step should call 'director-mcp asks --json --all' and never ask-reader"
 
 d="$(fresh_state asks_down)"; tick "$d" FAKE_ASKS=down; s="$(status "$d")"
-[[ "$(pyq "$s" 'd["steps"]["ask_alarms"]')" == "{'reason': 'reader has not run: no pass is recorded', 'status': 'gap'}" \
-  || "$(pyq "$s" 'd["steps"]["ask_alarms"]')" == "{'status': 'gap', 'reason': 'reader has not run: no pass is recorded'}" ]] \
-  && okay "ask_alarms_reader_down_is_gap: a stopped reader is a gap carrying its first line" || miss "ask_alarms_reader_down_is_gap: a reader_down entry should be an ask_alarms gap carrying the first entry"
+[[ "$(pyq "$s" 'd["steps"]["ask_alarms"]["status"] + "|" + d["steps"]["ask_alarms"]["reason"]')" == "gap|reader down 2026-11-18T11:00:00Z to now" ]] \
+  && okay "ask_alarms_reader_down_is_gap: a stopped reader is a gap naming the current outage" || miss "ask_alarms_reader_down_is_gap: the gap should carry the last reader_down entry, the current outage"
 [[ "$(pyq "$s" '"requests" in d.get("overdue", {})')" == False && -f "$s" && "$(pyq "$s" '"ask_alarms" in d["steps"]')" == True ]] \
   && okay "ask_alarms_reader_down_is_gap: a stopped reader with no alarms is not reported as an empty list" || miss "ask_alarms_reader_down_is_gap: with the reader down and no alarms, overdue.requests should be absent"
 
 d="$(fresh_state asks_fail)"; tick "$d" FAKE_ASKS=fail; s="$(status "$d")"
 [[ "$(pyq "$s" 'd["steps"]["ask_alarms"]["status"] + "|" + d["steps"]["ask_alarms"]["reason"]')" == "gap|director-mcp asks: connect nats://x: refused" ]] \
   && okay "ask_alarms_failure_is_gap: no output is a gap carrying the first error line" || miss "ask_alarms_failure_is_gap: an asks run with no output should be a gap carrying its first stderr line"
+
+absent() { [[ "$(pyq "$(status "$1")" '"requests" in d.get("overdue", {})')" == False ]]; }
+step() { pyq "$(status "$1")" 'd["steps"]["ask_alarms"]["status"] + "|" + d["steps"]["ask_alarms"].get("reason", "")'; }
+absent "$work/asks_fail" && okay "ask_alarms_failure_is_gap: no list is written" || miss "ask_alarms_failure_is_gap: overdue.requests should be absent"
+
+d="$(fresh_state asks_partial)"; tick "$d" FAKE_ASKS=partial
+[[ "$(step "$d")" == "gap|AGENT_AUDIT: timeout" ]] && absent "$d" \
+  && okay "ask_alarms_partial_is_gap: an unread stream is a gap, not an empty list" || miss "ask_alarms_partial_is_gap: a partial report should be a gap carrying the first streams_not_read entry and no empty list"
+
+for case_ in "downone|reader down 2026-11-18T11:00:00Z to now" "partialone|AGENT_AUDIT: timeout"; do
+  fake="${case_%%|*}"; d="$(fresh_state "asks_$fake")"; tick "$d" FAKE_ASKS="$fake"
+  [[ "$(step "$d")" == "gap|${case_#*|}" && "$(pyq "$(status "$d")" '[r["ask"] for r in d["overdue"]["requests"]]')" == "['01ASK']" ]] \
+    && okay "ask_alarms_gap_keeps_alarms: $fake is a gap that still carries its alarm" || miss "ask_alarms_gap_keeps_alarms: $fake should be a gap with the alarm carried"
+done
+
+for fake in exit1 badjson; do
+  d="$(fresh_state "asks_$fake")"; tick "$d" FAKE_ASKS="$fake"
+  [[ "$(step "$d")" == gap\|?* ]] && absent "$d" \
+    && okay "ask_alarms_bad_run_is_gap: $fake is a gap with no list" || miss "ask_alarms_bad_run_is_gap: $fake should be a gap with a reason and no list"
+done
+
+d="$(fresh_state asks_clean)"; tick "$d"
+[[ "$(step "$d")" == "ok|" && "$(pyq "$(status "$d")" 'd["overdue"]["requests"]')" == "[]" ]] \
+  && okay "ask_alarms_clean_read_is_empty_list: nothing overdue is an empty list, unlike cannot tell" || miss "ask_alarms_clean_read_is_empty_list: a clean read with no alarms should write overdue.requests = []"
+
+d="$(fresh_state asks_downpartial)"; tick "$d" FAKE_ASKS=downpartial
+[[ "$(step "$d")" == "gap|reader down 2026-11-17T01:00:00Z to 2026-11-17T02:00:00Z; AGENT_AUDIT: timeout" ]] && absent "$d" \
+  && okay "ask_alarms_outage_and_unread_both_named: a finished outage does not hide an unread stream" || miss "ask_alarms_outage_and_unread_both_named: the reason should carry the outage and the unread stream"
 
 d="$(fresh_state asks_nobin)"; tick "$d" PATH="$pydir:/usr/bin:/bin"; s="$(status "$d")"
 [[ "$(pyq "$s" 'd["steps"]["ask_alarms"]["status"]')" == skipped && "$(pyq "$s" '"requests" in d.get("overdue", {})')" == False ]] \
