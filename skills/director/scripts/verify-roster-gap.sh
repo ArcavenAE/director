@@ -106,6 +106,12 @@ run ROSTER_GAP_PANE="$root/bin/slowpane" ROSTER_GAP_PANE_BUDGET=1 -- --sessions 
 has "alpha/t1-lost-g1-0 team t1 running 180 min, at the startup prompt" && grep -F "t2-builder-g1-0" "$root/out" | grep -qF "reason unknown" \
   && ok "pane-budget: once the reading budget is spent, later seats are reason unknown and every line still prints" || bad "pane-budget" "$(cat "$root/out")"
 
+# --- a pane reader that takes exactly a cluster and a name keeps working ---------------------------------------------------
+printf '#!/bin/sh\n[ $# -eq 2 ] || exit 2\nf="%s/pane/$2"\n[ -f "$f" ] || exit 1\ncat "$f"\n' "$root" >"$root/bin/strictpane"; chmod +x "$root/bin/strictpane"
+run ROSTER_GAP_PANE="$root/bin/strictpane" -- --sessions "$root/sessions.json" --roster "$root/roster.json"
+has "alpha/t1-lost-g1-0 team t1 running 180 min, at the startup prompt" \
+  && ok "pane-two-args: a strict two-argument reader still reads the pane" || bad "pane-two-args" "$(cat "$root/out")"
+
 # --- gaps never read as zero ---------------------------------------------------------------------------------------------
 run -- --sessions "$root/none.json" --roster "$root/roster.json"
 [[ "$(wc -l <"$root/out" | tr -d ' ')" == 1 ]] && has "roster-gap: GAP sessions (could not run or read)" && ok "an unreadable sessions file prints one GAP and no seat line" || bad "sessions gap" "$(cat "$root/out")"
