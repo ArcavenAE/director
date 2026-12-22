@@ -218,3 +218,48 @@ func TestClassAwareMailHeldAfterARaiseGetsItsOwnWindow(t *testing.T) {
 	tickTo(500)
 	wantNamedCues(t, r, "new window end", "dated", "later")
 }
+
+// A wait that ends without delivering held mail cues it once. That cue covers
+// the message, so it is not cued again when its reply_by passes or when the
+// window it was held in ends. Mail arriving afterwards is held as usual.
+func TestClassAwareHeldMailCuedAfterAWaitIsNotCuedAgain(t *testing.T) {
+	cases := []struct {
+		name string
+		due  int // reply_by of the message the wait leaves behind; 0 for none
+	}{
+		{"with a reply_by", 60},
+		{"without a reply_by", 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r, dated, tickTo := datedRig(t)
+			r.arrive("INFORM", "delivered")
+			if c.due > 0 {
+				dated("INFORM", "left", c.due)
+			} else {
+				r.arrive("INFORM", "left")
+			}
+			tickTo(10)
+			wantNamedCues(t, r, "both held")
+
+			r.c.waitBegin()
+			r.src.items = r.src.items[1:]
+			r.src.n = uint64(len(r.src.items))
+			r.src.oldest = metaOf(r.src.items[0].Env)
+			tickTo(12)
+			r.c.waitEnd()
+			tickTo(13)
+			wantNamedCues(t, r, "after the wait", "left")
+			r.c.answered() // the seat saw the cue and has not read the mail
+
+			tickTo(320)
+			wantNamedCues(t, r, "past reply_by and the old window", "left")
+
+			r.arrive("INFORM", "later")
+			tickTo(620)
+			wantNamedCues(t, r, "inside the new window", "left")
+			tickTo(621)
+			wantNamedCues(t, r, "new window end", "left", "later")
+		})
+	}
+}
