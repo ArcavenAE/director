@@ -54,6 +54,7 @@ cat >"$bin/gh" <<'EOF'
 printf 'gh %s\n' "$*" >>"$CALLS_LOG"
 case "${FAKE_GH:-ok}:$1 $2" in
   fail:*) echo "gh: HTTP 502 from api.github.com" >&2; exit 1 ;;
+  rate:*) echo "gh: API rate limit exceeded" >&2; exit 1 ;;
   "ok:search prs") if [ -n "${FAKE_GH_DIR:-}" ]; then cat "$FAKE_GH_DIR/search.json"; else echo "[]"; fi ;;
   "ok:pr view") if [ -n "${FAKE_GH_DIR:-}" ]; then cat "$FAKE_GH_DIR/view-$3.json"; else echo "[]"; fi ;;
   *) echo "[]" ;;
@@ -288,6 +289,66 @@ d="$(fresh_state ru_gap)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.to
 { [[ "$(pyq "$s" 'd["steps"]["reviewed_unmerged"]["status"]')" == gap && "$(pyq "$s" '"HTTP 502" in d["steps"]["reviewed_unmerged"]["reason"]')" == True \
   && "$(pyq "$s" '"reviewed_unmerged" in d.get("overdue", {})')" == False ]]; } \
   && okay "reviewed_unmerged_gh_failure_is_gap: a failing gh is a gap and not an empty list" || miss "reviewed_unmerged_gh_failure_is_gap: a failing gh should be a gap with its error line and no list"
+
+# --- reviewed_unmerged: review findings ------------------------------------------------------------------------
+#   11 changes requested, then a COMMENT by the same reviewer   12 two reviewers, one asks for changes
+#   13 the only review is dismissed                            14 the only review is pending
+#   15 changes requested, then approved by the same reviewer: listed
+ghd2="$work/ghfix2"; mkdir -p "$ghd2"
+"$PY" -I -c '
+import json,sys
+out=sys.argv[1]
+def rv(who,state="COMMENTED",at="2026-11-17T11:00:00Z"):
+    return {"author":{"login":who},"state":state,"submittedAt":at,"commit":{"oid":"head"}}
+early="2026-11-16T11:00:00Z"
+prs={11:[rv("bot","CHANGES_REQUESTED",early),rv("bot")],
+     12:[rv("bot"),rv("other","CHANGES_REQUESTED",early)],
+     13:[rv("bot","DISMISSED")],
+     14:[rv("bot","PENDING",None)],
+     15:[rv("bot","CHANGES_REQUESTED",early),rv("bot","APPROVED")]}
+json.dump([{"number":n,"repository":{"nameWithOwner":"acme/app"}} for n in prs],open(out+"/search.json","w"))
+for n,v in prs.items():
+    json.dump({"state":"OPEN","isDraft":False,"author":{"login":"op"},"headRefOid":"head","reviews":v},open(out+"/view-%d.json"%n,"w"))
+' "$ghd2"
+rstep() { pyq "$(status "$1")" 'd["steps"]["reviewed_unmerged"]["status"]'; }
+nolist() { [[ "$(pyq "$(status "$1")" '"reviewed_unmerged" in d.get("overdue", {})')" == False ]]; }
+d="$(fresh_state ru_states)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_GH_DIR="$ghd2"
+[[ "$(pyq "$(status "$d")" '"acme/app#11" in [r["pr"] for r in d["overdue"]["reviewed_unmerged"]]')" == False ]] \
+  && okay "reviewed_unmerged_comment_keeps_change_request: a later COMMENT does not clear a change request" || miss "reviewed_unmerged_comment_keeps_change_request: acme/app#11 still has a change request and should not be listed"
+[[ "$(listed "$d")" == "['acme/app#15']" ]] \
+  && okay "reviewed_unmerged_review_states: only an approval clears a change request; dismissed, pending and a second blocker are not waiting" || miss "reviewed_unmerged_review_states: only acme/app#15 should be listed"
+
+# valid JSON of the wrong shape is a gap, and the tick still writes its status
+shape() { # <name> <search.json> [view-1.json]
+  local g="$work/shape-$1" d; mkdir -p "$g"; printf '%s' "$2" >"$g/search.json"; printf '%s' "${3:-}" >"$g/view-1.json"
+  d="$(fresh_state "ru_shape_$1")"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_GH_DIR="$g"
+  [[ "$(cat "$d/rc" 2>/dev/null || echo none)" == 0 && "$(rstep "$d")" == gap && "$(pyq "$(status "$d")" 'len(d["steps"]["reviewed_unmerged"]["reason"])>0')" == True ]] && nolist "$d" \
+    && okay "reviewed_unmerged_wrong_shape_is_gap: $1" || miss "reviewed_unmerged_wrong_shape_is_gap: $1 should be a gap with a reason, no list, and a written status"
+}
+hit='[{"number":1,"repository":{"nameWithOwner":"acme/app"}}]'
+pr() { printf '{"state":"OPEN","isDraft":false,"author":{"login":"op"},"headRefOid":"head","reviews":%s}' "$1"; }
+shape search_object '{"items":[]}'
+shape search_null 'null'
+shape search_hit '[{"number":1}]'
+shape view_list "$hit" '[]'
+shape view_reviews "$hit" "$(pr '"x"')"
+shape review_no_time "$hit" "$(pr '[{"author":{"login":"bot"},"state":"COMMENTED","commit":{"oid":"head"}}]')"
+
+d="$(fresh_state ru_rate)"; watch "$d"; : >"$calls"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_GH=rate
+[[ "$(rstep "$d")" == gap && "$(grep -c '^gh search prs' "$calls")" == 1 ]] \
+  && okay "reviewed_unmerged_stops_on_rate_limit: one failed call ends the step" || miss "reviewed_unmerged_stops_on_rate_limit: a rate limit should end the step after one gh search"
+
+gp="$work/ghpartial"; mkdir -p "$gp"; cp "$ghd/view-1.json" "$gp/view-1.json"
+printf '[{"number":1,"repository":{"nameWithOwner":"acme/app"}},{"number":99,"repository":{"nameWithOwner":"acme/app"}}]' >"$gp/search.json"
+d="$(fresh_state ru_partial)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_GH_DIR="$gp"
+[[ "$(rstep "$d")" == gap && "$(listed "$d")" == "['acme/app#1']" ]] \
+  && okay "reviewed_unmerged_partial_keeps_rows: a failed read keeps the rows found" || miss "reviewed_unmerged_partial_keeps_rows: a gap should still carry acme/app#1"
+
+gf="$work/ghfull"; mkdir -p "$gf"; cp "$ghd/view-1.json" "$gf/view-1.json"
+"$PY" -I -c 'import json,sys; json.dump([{"number":1,"repository":{"nameWithOwner":"acme/app"}}]*200,open(sys.argv[1],"w"))' "$gf/search.json"
+d="$(fresh_state ru_full)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_GH_DIR="$gf"
+[[ "$(rstep "$d")" == gap && "$(listed "$d")" == "['acme/app#1']" ]] \
+  && okay "reviewed_unmerged_full_search_is_gap: 200 results is a gap that keeps its rows" || miss "reviewed_unmerged_full_search_is_gap: 200 search results should be a gap with the rows kept"
 
 # --- due-flags-from-stamps ------------------------------------------------------------------------------------
 due() { pyq "$(status "$1")" "d[\"due\"][\"$2\"]"; }
