@@ -66,6 +66,7 @@ JSON
     partial) echo '{"partial":true,"alarms":[],"rows":[],"gaps":{"reader_down":[],"streams_not_read":["AGENT_AUDIT: timeout","OTHER: timeout"]}}' ;;
     partialone) echo '{"partial":true,"alarms":[{"ask":"01ASK","text":"why","age_seconds":1200}],"rows":[],"gaps":{"reader_down":[],"streams_not_read":["AGENT_AUDIT: timeout"]}}' ;;
     # a clean-looking report with a nonzero exit, so only the exit status says it failed
+    downpartial) echo '{"partial":true,"alarms":[],"rows":[],"gaps":{"reader_down":["reader down 2026-11-17T01:00:00Z to 2026-11-17T02:00:00Z"],"streams_not_read":["AGENT_AUDIT: timeout"]}}' ;;
     exit1) echo '{"partial":false,"alarms":[],"rows":[],"gaps":{"reader_down":[],"streams_not_read":[]}}'; echo "director-mcp asks: boom" >&2; exit 1 ;;
     badjson) echo 'not json' ;;
     # the real reader prints a connect failure to stderr and exits 0 with no output
@@ -209,6 +210,14 @@ for fake in exit1 badjson; do
   [[ "$(step "$d")" == gap\|?* ]] && absent "$d" \
     && okay "ask_alarms_bad_run_is_gap: $fake is a gap with no list" || miss "ask_alarms_bad_run_is_gap: $fake should be a gap with a reason and no list"
 done
+
+d="$(fresh_state asks_clean)"; tick "$d"
+[[ "$(step "$d")" == "ok|" && "$(pyq "$(status "$d")" 'd["overdue"]["requests"]')" == "[]" ]] \
+  && okay "ask_alarms_clean_read_is_empty_list: nothing overdue is an empty list, unlike cannot tell" || miss "ask_alarms_clean_read_is_empty_list: a clean read with no alarms should write overdue.requests = []"
+
+d="$(fresh_state asks_downpartial)"; tick "$d" FAKE_ASKS=downpartial
+[[ "$(step "$d")" == "gap|reader down 2026-11-17T01:00:00Z to 2026-11-17T02:00:00Z; AGENT_AUDIT: timeout" ]] && absent "$d" \
+  && okay "ask_alarms_outage_and_unread_both_named: a finished outage does not hide an unread stream" || miss "ask_alarms_outage_and_unread_both_named: the reason should carry the outage and the unread stream"
 
 d="$(fresh_state asks_nobin)"; tick "$d" PATH="$pydir:/usr/bin:/bin"; s="$(status "$d")"
 [[ "$(pyq "$s" 'd["steps"]["ask_alarms"]["status"]')" == skipped && "$(pyq "$s" '"requests" in d.get("overdue", {})')" == False ]] \
