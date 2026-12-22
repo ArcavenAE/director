@@ -24,6 +24,26 @@ func (c lateConsumer) Info(ctx context.Context) (*jetstream.ConsumerInfo, error)
 	return c.Consumer.Info(ctx)
 }
 
+// hookConsumer runs before and after around each Info call, numbered from 1.
+type hookConsumer struct {
+	jetstream.Consumer
+	calls         *int
+	before, after func(n int)
+}
+
+func (c hookConsumer) Info(ctx context.Context) (*jetstream.ConsumerInfo, error) {
+	*c.calls++
+	n := *c.calls
+	if c.before != nil {
+		c.before(n)
+	}
+	info, err := c.Consumer.Info(ctx)
+	if c.after != nil {
+		c.after(n)
+	}
+	return info, err
+}
+
 func expireBetweenReads(c jetstream.Consumer) lateConsumer {
 	return lateConsumer{Consumer: c, before: func() { time.Sleep(pastMaxAge) }}
 }
@@ -183,6 +203,7 @@ func globalNote(t *testing.T, r *pipeRig) (any, bool) {
 }
 
 func TestSampleWithOnlyDroppedMailWaitingCountsAsCaughtUp(t *testing.T) {
+	longSampleRead(t)
 	r := foreignSeat(t)
 	publishDropped(t, r)
 	sample(t, r)
@@ -220,5 +241,95 @@ func TestStoredDropCountDoesNotCoverOwnMail(t *testing.T) {
 	time.Sleep(pastMaxAge)
 	if _, ok := globalNote(t, r); !ok {
 		t.Fatal("own global mail aged out unread and no poll said so")
+	}
+}
+
+// The position is the stream's last sequence from before the consumer read, so
+// own mail that arrives after that read is not covered by it.
+func TestOwnMailArrivingAfterTheConsumerReadStillWarns(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	bus, js := caughtUpSeat(t, ctx)
+	own, calls := bus.cons(), 0
+	set := func(c jetstream.Consumer) {
+		bus.localMu.Lock()
+		defer bus.localMu.Unlock()
+		bus.consumer = c
+	}
+	set(hookConsumer{Consumer: own, calls: &calls, after: func(n int) {
+		if n == 1 {
+			publishOwnLocal(t, ctx, js)
+		}
+	}})
+	_, err := bus.pendingTiers(ctx)
+	set(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls == 0 {
+		t.Fatal("control: the sample did not read the consumer")
+	}
+	time.Sleep(pastMaxAge)
+	if _, ok := waitOut(t, ctx, bus)["expired_unread"]; !ok {
+		t.Fatal("own mail that arrived after the consumer read aged out and no poll said so")
+	}
+}
+
+// Mail the filter would drop, but whose notice cannot be sent, is kept for the
+// seat, so it counts as waiting and its loss is reported.
+func TestDroppedMailWithAFailedNoticeStillWarns(t *testing.T) {
+	longSampleRead(t)
+	r := newNoticeRig(t)
+	b := r.supervisor(t, "operator-g3-0")
+	st, err := r.gjs.Stream(r.ctx, "GLOBAL_TO_c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := st.CachedInfo().Config
+	cfg.MaxAge, cfg.Duplicates = 4*time.Second, time.Second
+	if _, err := r.gjs.UpdateStream(r.ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	// With no stream for the director's inbox, the notice cannot be published.
+	if err := r.gjs.DeleteStream(r.ctx, globalDirectorStream); err != nil {
+		t.Fatal(err)
+	}
+	pubEnv(t, r.ctx, r.gjs, clusterSubject, "m1", "REQUEST", "FOR ops-supervisor-g9-0\nthe old seat's mail")
+	c, err := b.pendingTiers(r.ctx)
+	if err != nil || c.global != 1 {
+		t.Fatalf("control: global %d %v, want 1 waiting", c.global, err)
+	}
+	time.Sleep(pastMaxAge)
+	out := globalWaitOut(t, r.ctx, b, `{"timeout_seconds":1}`)
+	if _, ok := out["global_expired_unread"]; !ok {
+		t.Fatalf("mail kept for the seat by a failed notice aged out and no poll said so: %v", out)
+	}
+}
+
+// A dropped message that lands between the consumer read and the filter's look
+// at what waits must not make the seat's own waiting mail look dropped too.
+func TestLaterDroppedMailDoesNotCoverOwnMail(t *testing.T) {
+	longSampleRead(t)
+	r := foreignSeat(t)
+	publishDropped(t, r)
+	publishOwnFiltered(t, r)
+	const half = 2500 * time.Millisecond // drop2 outlives the seat's own mail by this
+	own, calls := r.bus.global.cons(), 0
+	r.bus.global.setConsumer(hookConsumer{Consumer: own, calls: &calls, before: func(n int) {
+		if n == 2 {
+			time.Sleep(half)
+			pubEnv(t, r.ctx, r.gjs, r.bus.global.cfg.inboxSubject(), "drop2", "INFORM", "FOR alpha-supervisor\nnot for you")
+		}
+	}})
+	sample(t, r)
+	r.bus.global.setConsumer(own)
+	time.Sleep(half)
+	c, err := r.bus.pendingTiers(r.ctx)
+	if err != nil || c.global != 1 {
+		t.Fatalf("control: %d waiting %v, want only the later dropped one", c.global, err)
+	}
+	time.Sleep(pastMaxAge)
+	if _, ok := globalNote(t, r); !ok {
+		t.Fatal("own global mail aged out between two dropped ones and no poll said so")
 	}
 }

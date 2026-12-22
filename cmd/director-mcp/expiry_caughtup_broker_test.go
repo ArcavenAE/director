@@ -49,7 +49,7 @@ func otherSeatsMail(t *testing.T, ctx context.Context, js jetstream.JetStream) {
 	}
 }
 
-const pastMaxAge = 5 * time.Second
+const pastMaxAge = 6 * time.Second // the streams here have a 4 s max age
 
 func TestEmptyPollStaysQuietWhenACaughtUpSeatsNeighboursMailAgesOut(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
