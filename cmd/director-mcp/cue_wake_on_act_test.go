@@ -75,12 +75,13 @@ func TestClassifyAgreeThatAsksToWakeNowIsAct(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cls.classify("local", 1, wake, classifyNow); got != classAct {
-		t.Errorf("AGREE with wake now is %q, want act", got)
-	}
-	// The quiet AGREE beside it, to the same ask, is routine.
-	if got := cls.classify("local", 2, classifyEnvReply(t, "AGREE", "ok", "", "ASK"), classifyNow); got != classRoutine {
+	// The quiet AGREE is routine and leaves the ask open.
+	if got := cls.classify("local", 1, classifyEnvReply(t, "AGREE", "ok", "", "ASK"), classifyNow); got != classRoutine {
 		t.Errorf("AGREE without wake is %q, want routine", got)
+	}
+	// The sender's raise to the same ask still wakes.
+	if got := cls.classify("local", 2, wake, classifyNow); got != classAct {
+		t.Errorf("AGREE with wake now is %q, want act", got)
 	}
 }
 
