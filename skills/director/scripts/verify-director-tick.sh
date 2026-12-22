@@ -471,6 +471,11 @@ d="$(fresh_state ru_oldhead)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profil
 [[ "$(listed "$d")" == "['acme/app#17']" ]] \
   && okay "reviewed_unmerged_old_head_change_request_stands: a push does not clear a change request, an approval does" || miss "reviewed_unmerged_old_head_change_request_stands: only acme/app#17 should be listed"
 
+# --- open_intakes: an empty asks.jsonl is not zero open asks ----------------------------------------------------
+d="$(fresh_state oi_empty)"; intakes "$d"; : >"$d/state/asks.jsonl"; itick "$d"
+[[ "$(ost "$d")" == gap\|*asks.jsonl* && "$(pyq "$(status "$d")" '"intakes" in d.get("overdue", {})')" == False && ! -e "$d/state/intakes-triage.json" ]] \
+  && okay "open_intakes_empty_asks_is_gap" || miss "open_intakes_empty_asks_is_gap: an empty asks.jsonl should be a gap with no list and no triage file"
+
 # --- due-flags-from-stamps ------------------------------------------------------------------------------------
 due() { pyq "$(status "$1")" "d[\"due\"][\"$2\"]"; }
 d="$(fresh_state due0)"; tick "$d"
