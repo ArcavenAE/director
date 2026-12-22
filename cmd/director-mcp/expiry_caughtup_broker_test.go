@@ -169,3 +169,76 @@ func TestEmptyGlobalPollStaysQuietWhenACaughtUpSeatsNeighboursMailAgesOut(t *tes
 		t.Fatalf("a caught-up seat that lost nothing was told global mail expired unread: %v", note)
 	}
 }
+
+// caughtUpGlobalSeat is a director seat on a hub stream with a short max age
+// that has read its one global message.
+func caughtUpGlobalSeat(t *testing.T, ctx context.Context) (*Bus, jetstream.JetStream) {
+	t.Helper()
+	shortFloorList(t)
+	admin, seat := startScratchServerWithSeat(t)
+	nc, _ := provision(t, ctx, admin)
+	gjs, _ := jetstream.NewWithDomain(nc, "global")
+	st, err := gjs.Stream(ctx, globalDirectorStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := st.CachedInfo().Config
+	cfg.MaxAge, cfg.Duplicates = 4*time.Second, time.Second
+	if _, err := gjs.UpdateStream(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	pubEnv(t, ctx, gjs, "global.director.inbox", "g1", "INFORM", "mine, and read")
+	bus, err := connect(ctx, seat, resumeSelf, &globalConfig{Domain: "global", Cluster: "c1", Role: roleDirector})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(bus.close)
+	if r, err := bus.receiveTiered(ctx, 8*time.Second); err != nil || r.Env == nil || r.Env.MessageID != "g1" {
+		t.Fatalf("first read %+v %v", r, err)
+	}
+	return bus, gjs
+}
+
+func TestGlobalSampleWithOwnMailWaitingStillWarnsWhenItAgesOut(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	bus, gjs := caughtUpGlobalSeat(t, ctx)
+
+	pubEnv(t, ctx, gjs, "global.director.inbox", "g2", "REQUEST", "mine, never read")
+	c, err := bus.pendingTiers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.global != 1 {
+		t.Fatalf("control: %d waiting on the global tier, want 1", c.global)
+	}
+	time.Sleep(pastMaxAge)
+
+	out := globalWaitOut(t, ctx, bus, `{"timeout_seconds":1}`)
+	if _, ok := out["global_expired_unread"]; !ok {
+		t.Fatalf("global mail for this seat aged out unread and the poll did not say so: %v", out)
+	}
+}
+
+func TestGlobalInboxSampleShowsASeatCaughtUpWithoutAnEmptyPoll(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	bus, gjs := caughtUpGlobalSeat(t, ctx)
+
+	for _, id := range []string{"x1", "x2", "x3"} {
+		pubEnv(t, ctx, gjs, "global.director.other", id, "INFORM", "not for this durable")
+	}
+	c, err := bus.pendingTiers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.global != 0 || c.g == nil {
+		t.Fatalf("control: global %d attached %v, want 0 and attached", c.global, c.g != nil)
+	}
+	time.Sleep(pastMaxAge)
+
+	out := globalWaitOut(t, ctx, bus, `{"timeout_seconds":1}`)
+	if note, ok := out["global_expired_unread"]; ok {
+		t.Fatalf("a seat sampled as caught up was told global mail expired unread: %v", note)
+	}
+}
