@@ -476,6 +476,14 @@ d="$(fresh_state oi_empty)"; intakes "$d"; : >"$d/state/asks.jsonl"; itick "$d"
 [[ "$(ost "$d")" == gap\|*asks.jsonl* && "$(pyq "$(status "$d")" '"intakes" in d.get("overdue", {})')" == False && ! -e "$d/state/intakes-triage.json" ]] \
   && okay "open_intakes_empty_asks_is_gap" || miss "open_intakes_empty_asks_is_gap: an empty asks.jsonl should be a gap with no list and no triage file"
 
+# --- open_intakes: a damaged Intake line, and an ask row with an unknown event -----------------------------------
+d="$(fresh_state oi_badfield)"; intakes "$d"; relayadd "$d" 2026-11-17T12:00:00Z $'**Intake:** I-5 \n'; itick "$d"
+[[ "$(ost "$d")" == gap\|*"R-9"* ]] && nointakes "$d" \
+  && okay "open_intakes_damaged_intake_line_is_gap" || miss "open_intakes_damaged_intake_line_is_gap: an Intake line with a trailing space should be a gap naming R-9"
+d="$(fresh_state oi_event)"; intakes "$d"; printf '{"event":"reopen","ask_id":"I-8","received_at":"2026-11-12T08:00:00Z","text":"x","source":"operator"}\n' >>"$d/state/asks.jsonl"; itick "$d"
+[[ "$(ost "$d")" == gap\|*unreadable* && ! -e "$d/state/intakes-triage.json" ]] \
+  && okay "open_intakes_unknown_event_is_gap" || miss "open_intakes_unknown_event_is_gap: a row with an unknown event should be a gap with no triage file"
+
 # --- due-flags-from-stamps ------------------------------------------------------------------------------------
 due() { pyq "$(status "$1")" "d[\"due\"][\"$2\"]"; }
 d="$(fresh_state due0)"; tick "$d"
