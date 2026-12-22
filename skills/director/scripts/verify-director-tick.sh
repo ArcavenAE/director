@@ -435,6 +435,25 @@ d="$(fresh_state ru_full)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.t
 [[ "$(rstep "$d")" == gap && "$(listed "$d")" == "['acme/app#1']" ]] \
   && okay "reviewed_unmerged_full_search_is_gap: 200 results is a gap that keeps its rows" || miss "reviewed_unmerged_full_search_is_gap: 200 search results should be a gap with the rows kept"
 
+# --- open_intakes: a relay log read only in part, and a triage file from an incomplete pass ---------------------------
+relayadd() { printf '## R-9 (%s) -> someone\n%s**Text, verbatim:**\nx\n\n' "$2" "$3" >>"$1/relay.md"; }
+nointakes() { [[ "$(pyq "$(status "$1")" '"intakes" in d.get("overdue", {})')" == False && ! -e "$1/state/intakes-triage.json" ]]; }
+for c in "heading:yesterday" "stamp:2026-99-99T00:00:00Z"; do
+  d="$(fresh_state "oi_partial_${c%%:*}")"; intakes "$d"; relayadd "$d" "${c#*:}" $'**Intake:** I-5\n'; itick "$d"
+  [[ "$(ost "$d")" == gap\|*"R-9"* ]] && nointakes "$d" \
+    && okay "open_intakes_partial_relay_is_gap: ${c%%:*}" || miss "open_intakes_partial_relay_is_gap: ${c%%:*}: a relay entry with an intake that cannot be read should be a gap naming it, with no list and no triage file"
+done
+d="$(fresh_state oi_legacy)"; intakes "$d"; relayadd "$d" yesterday ''; itick "$d"
+[[ "$(ost "$d")" == "ok|" && "$(due_ids "$d")" == "['I-1', 'I-5']" ]] \
+  && okay "open_intakes_old_heading_without_intake_is_ok" || miss "open_intakes_old_heading_without_intake_is_ok: an unreadable heading that carries no intake should not stop the step"
+
+d="$(fresh_state oi_recover)"; intakes "$d"; cp "$d/state/asks.jsonl" "$d/good.jsonl"
+printf '{"ask_id":"I-6","received_at":"yesterday","text":"x","source":"operator"}\n' >>"$d/state/asks.jsonl"; itick "$d"
+first="$(ost "$d")"; [[ -e "$d/state/intakes-triage.json" ]] && wrote=yes || wrote=no
+cp "$d/good.jsonl" "$d/state/asks.jsonl"; printf '{"ask_id":"I-6","received_at":"2026-11-02T08:00:00Z","text":"x","source":"operator"}\n' >>"$d/state/asks.jsonl"; itick "$d"
+[[ "$first" == gap\|* && $wrote == no && "$(ost "$d")" == "ok|" && "$(pyq "$d/state/intakes-triage.json" '[r["intake"] for r in d["intakes"]]')" == "['I-4', 'I-6']" ]] \
+  && okay "open_intakes_triage_waits_for_a_complete_pass" || miss "open_intakes_triage_waits_for_a_complete_pass: an incomplete pass should write no triage file, and the next complete one should hold I-4 and I-6 (wrote=$wrote)"
+
 # --- due-flags-from-stamps ------------------------------------------------------------------------------------
 due() { pyq "$(status "$1")" "d[\"due\"][\"$2\"]"; }
 d="$(fresh_state due0)"; tick "$d"
