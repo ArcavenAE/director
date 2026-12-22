@@ -500,6 +500,52 @@ d="$(fresh_state ru_full)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.t
 [[ "$(rstep "$d")" == gap && "$(listed "$d")" == "['acme/app#1']" ]] \
   && okay "reviewed_unmerged_full_search_is_gap: 200 results is a gap that keeps its rows" || miss "reviewed_unmerged_full_search_is_gap: 200 search results should be a gap with the rows kept"
 
+# --- unjoined_seats: review findings ---------------------------------------------------------------------------
+# blind-old has no pane to capture and was created before roster_since, so it cannot be judged: the step is a gap.
+"$PY" -I -c '
+import json,sys
+def s(name,created): return {"Name":name,"Workspace":"w","Team":"t","State":"running","CreatedAt":created,"Runtime":{"Name":"claude","Command":"claude"}}
+old="2026-11-10T12:00:00Z"
+json.dump([s("alpha-1","2026-11-18T01:00:00Z"),s("held-old",old),s("blind-old",old)],open(sys.argv[1],"w"))' "$work/marvel-blind.json"
+ust() { pyq "$(status "$1")" 'd["steps"]["unjoined_seats"]["status"] + "|" + d["steps"]["unjoined_seats"].get("reason", "")'; }
+
+d="$(fresh_state us_blind)"; useat "$d" 'roster_since = "2026-11-15T00:00:00Z"' MARVEL_FIXTURE="$work/marvel-blind.json"
+[[ "$(ust "$d")" == gap\|*"1 seat(s) with an unreadable pane"* && "$(seats "$d")" == "[('held-old', 'at the startup prompt')]" ]] \
+  && okay "unjoined_seats_unreadable_pane_is_gap: an old seat that cannot be read is counted in a gap" || miss "unjoined_seats_unreadable_pane_is_gap: with roster_since set, a dropped unreadable seat should make a gap that keeps held-old"
+d="$(fresh_state us_blind2)"; useat "$d" 'tick_interval = 30' MARVEL_FIXTURE="$work/marvel-blind.json"
+[[ "$(ust "$d")" == gap\|*"1 seat(s) with an unreadable pane"* ]] \
+  && okay "unjoined_seats_unreadable_pane_is_gap: and with no roster_since" || miss "unjoined_seats_unreadable_pane_is_gap: with no roster_since the step should also be a gap"
+
+# the pane reader missing beside the tick: every pane is unread
+d="$(fresh_state us_noreader)"; mkdir -p "$d/beside"
+for f in "$here"/*; do case "$(basename "$f")" in director-tick|roster-gap-pane) ;; *) ln -s "$f" "$d/beside/" ;; esac; done
+cp "$TICK" "$d/beside/director-tick"; saved="$TICK"; TICK="$d/beside/director-tick"; useat "$d"; TICK="$saved"
+[[ "$(ust "$d")" == gap\|*"unreadable pane"* ]] \
+  && okay "unjoined_seats_missing_reader_is_gap" || miss "unjoined_seats_missing_reader_is_gap: with no pane reader the dropped seats should make a gap"
+
+d="$(fresh_state us_cut)"; : >"$calls"; useat "$d"
+[[ "$(ust "$d")" == ok\|*"1 seat(s) created before roster_since not listed"* ]] \
+  && okay "unjoined_seats_cutoff_is_counted: a readable seat dropped by the cutoff is counted in the reason" || miss "unjoined_seats_cutoff_is_counted: the reason should count lost-old"
+grep -qx 'marvel capture w/held-old' "$calls" \
+  && okay "unjoined_seats_capture_uses_session_key" || miss "unjoined_seats_capture_uses_session_key: capture should be called with workspace/name"
+
+# roster-gap's own output, from a fake beside the tick: a GAP line, and a seat line the tick cannot parse
+fakegap() { # <case> <lines>
+  local d; d="$(fresh_state "$1")"; mkdir -p "$d/beside"
+  for f in "$here"/*; do case "$(basename "$f")" in director-tick|roster-gap) ;; *) ln -s "$f" "$d/beside/" ;; esac; done
+  cp "$TICK" "$d/beside/director-tick"; printf '#!/bin/sh\ncat <<'"'"'OUT'"'"'\n%s\nOUT\n' "$2" >"$d/beside/roster-gap"; chmod +x "$d/beside/roster-gap"
+  local saved="$TICK"; TICK="$d/beside/director-tick"; useat "$d"; TICK="$saved"; printf '%s' "$d"
+}
+d="$(fakegap us_gapline 'roster-gap: GAP cluster gamma (no_answer_in_time)
+roster-gap: checked 0 claude seat(s) past 10 min, 0 without a roster row, 1 cluster gap(s)')"
+[[ "$(ust "$d")" == gap\|*"GAP cluster gamma"* ]] \
+  && okay "unjoined_seats_gap_line_is_gap" || miss "unjoined_seats_gap_line_is_gap: a roster-gap GAP line should be a gap"
+d="$(fakegap us_unparsed 'roster-gap: c/held-old team t running 200 min, at the startup prompt
+roster-gap: a line in a new shape
+roster-gap: checked 2 claude seat(s) past 10 min, 2 without a roster row, 0 cluster gap(s)')"
+[[ "$(ust "$d")" == gap\|*"1 of 2"* && "$(seats "$d")" == "[('held-old', 'at the startup prompt')]" ]] \
+  && okay "unjoined_seats_unparsed_line_is_gap: a seat line that cannot be read is not dropped in silence" || miss "unjoined_seats_unparsed_line_is_gap: 1 parsed of 2 without a row should be a gap that keeps the row read"
+
 # --- due-flags-from-stamps ------------------------------------------------------------------------------------
 due() { pyq "$(status "$1")" "d[\"due\"][\"$2\"]"; }
 d="$(fresh_state due0)"; tick "$d"
