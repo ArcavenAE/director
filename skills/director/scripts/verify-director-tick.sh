@@ -57,6 +57,7 @@ cat >"$bin/gh" <<'EOF'
 printf 'gh %s\n' "$*" >>"$CALLS_LOG"
 case "${FAKE_GH:-ok}:$1 $2" in
   fail:*) echo "gh: HTTP 502 from api.github.com" >&2; exit 1 ;;
+  rate:*) echo "gh: API rate limit exceeded" >&2; exit 1 ;;
   "ok:search prs") if [ -n "${FAKE_GH_DIR:-}" ]; then cat "$FAKE_GH_DIR/search.json"; else echo "[]"; fi ;;
   "ok:pr view") if [ -n "${FAKE_GH_DIR:-}" ]; then cat "$FAKE_GH_DIR/view-$3.json"; else echo "[]"; fi ;;
   *) echo "[]" ;;
@@ -68,16 +69,24 @@ printf 'director-mcp %s\n' "$*" >>"$CALLS_LOG"
 if [ "$1" = asks ]; then
   case "${FAKE_ASKS:-none}" in
     one) cat <<'JSON'
-{"generated_at":"2026-11-18T12:00:00Z","alarms":[{"ask":"01ASK","text":"supervisor -> builder: build the thing (sent 20m ago, unacked)","age_seconds":1200}],
- "gaps":{"reader_down":[]},
+{"generated_at":"2026-11-18T12:00:00Z","partial":false,"alarms":[{"ask":"01ASK","text":"supervisor -> builder: build the thing (sent 20m ago, unacked)","age_seconds":1200}],
+ "gaps":{"reader_down":[],"streams_not_read":[]},
  "rows":[{"ask":"01OTHER","owner":{"address":"agent://t/other"},"line":"not alarmed"},
          {"ask":"01ASK","owner":{"address":"agent://t/beta-2"},"line":"build the thing"}]}
 JSON
     ;;
-    down) echo '{"alarms":[],"rows":[],"gaps":{"reader_down":["reader has not run: no pass is recorded","second entry"]}}' ;;
+    # the ledger lists past outages first and the current one last
+    down) echo '{"partial":false,"alarms":[],"rows":[],"gaps":{"reader_down":["reader down 2026-11-17T01:00:00Z to 2026-11-17T02:00:00Z","reader down 2026-11-18T11:00:00Z to now"],"streams_not_read":[]}}' ;;
+    downone) echo '{"partial":false,"alarms":[{"ask":"01ASK","text":"why","age_seconds":1200}],"rows":[],"gaps":{"reader_down":["reader down 2026-11-18T11:00:00Z to now"],"streams_not_read":[]}}' ;;
+    partial) echo '{"partial":true,"alarms":[],"rows":[],"gaps":{"reader_down":[],"streams_not_read":["AGENT_AUDIT: timeout","OTHER: timeout"]}}' ;;
+    partialone) echo '{"partial":true,"alarms":[{"ask":"01ASK","text":"why","age_seconds":1200}],"rows":[],"gaps":{"reader_down":[],"streams_not_read":["AGENT_AUDIT: timeout"]}}' ;;
+    # a clean-looking report with a nonzero exit, so only the exit status says it failed
+    downpartial) echo '{"partial":true,"alarms":[],"rows":[],"gaps":{"reader_down":["reader down 2026-11-17T01:00:00Z to 2026-11-17T02:00:00Z"],"streams_not_read":["AGENT_AUDIT: timeout"]}}' ;;
+    exit1) echo '{"partial":false,"alarms":[],"rows":[],"gaps":{"reader_down":[],"streams_not_read":[]}}'; echo "director-mcp asks: boom" >&2; exit 1 ;;
+    badjson) echo 'not json' ;;
     # the real reader prints a connect failure to stderr and exits 0 with no output
     fail) echo "director-mcp asks: connect nats://x: refused" >&2 ;;
-    *) echo '{"alarms":[],"rows":[],"gaps":{"reader_down":[]}}' ;;
+    *) echo '{"partial":false,"alarms":[],"rows":[],"gaps":{"reader_down":[],"streams_not_read":[]}}' ;;
   esac
   exit 0
 fi
@@ -142,7 +151,7 @@ s="$(status "$d")"
   && okay "seats carry id, cue and cue_reason from the roster" || miss "seats carry id, cue and cue_reason from the roster"
 
 # --- no-tmux-or-nats-call ----------------------------------------------------------------------------
-if [[ -f "$s" ]] && ! grep -Eq '^(tmux|nats|nats-server) ' "$calls" && ! grep -E '^director-mcp ' "$calls" | grep -Evqx 'director-mcp (roster|asks) --json' ; then
+if [[ -f "$s" ]] && ! grep -Eq '^(tmux|nats|nats-server) ' "$calls" && ! grep -E '^director-mcp ' "$calls" | grep -Evqx 'director-mcp (roster --json|asks --json --all)' ; then
   grep -q '^director-mcp roster --json$' "$calls" && okay "no tmux or nats call; director-mcp is called only to read the roster and the asks" \
     || miss "no-tmux-or-nats-call: presence was not read through director-mcp roster --json"
 else
@@ -184,19 +193,46 @@ d="$(fresh_state asks_one)"; : >"$calls"; tick "$d" FAKE_ASKS=one; s="$(status "
   == "[('01ASK', 'agent://t/beta-2', 'build the thing', 1200, 'supervisor -> builder: build the thing (sent 20m ago, unacked)')]" ]] \
   && okay "ask_alarms_reach_status: the alarm is in overdue.requests with its ask, owner, line, age and why" \
   || miss "ask_alarms_reach_status: overdue.requests should carry the one alarm with ask, owner, line, age_seconds and why"
-{ grep -qx 'director-mcp asks --json' "$calls" && ! grep -q 'ask-reader' "$calls"; } \
-  && okay "ask_alarms_reach_status: the asks are read and the reader is not run" || miss "ask_alarms_reach_status: the step should call 'director-mcp asks --json' and never ask-reader"
+{ grep -qx 'director-mcp asks --json --all' "$calls" && ! grep -q 'ask-reader' "$calls"; } \
+  && okay "ask_alarms_reach_status: the asks are read and the reader is not run" || miss "ask_alarms_reach_status: the step should call 'director-mcp asks --json --all' and never ask-reader"
 
 d="$(fresh_state asks_down)"; tick "$d" FAKE_ASKS=down; s="$(status "$d")"
-[[ "$(pyq "$s" 'd["steps"]["ask_alarms"]')" == "{'reason': 'reader has not run: no pass is recorded', 'status': 'gap'}" \
-  || "$(pyq "$s" 'd["steps"]["ask_alarms"]')" == "{'status': 'gap', 'reason': 'reader has not run: no pass is recorded'}" ]] \
-  && okay "ask_alarms_reader_down_is_gap: a stopped reader is a gap carrying its first line" || miss "ask_alarms_reader_down_is_gap: a reader_down entry should be an ask_alarms gap carrying the first entry"
+[[ "$(pyq "$s" 'd["steps"]["ask_alarms"]["status"] + "|" + d["steps"]["ask_alarms"]["reason"]')" == "gap|reader down 2026-11-18T11:00:00Z to now" ]] \
+  && okay "ask_alarms_reader_down_is_gap: a stopped reader is a gap naming the current outage" || miss "ask_alarms_reader_down_is_gap: the gap should carry the last reader_down entry, the current outage"
 [[ "$(pyq "$s" '"requests" in d.get("overdue", {})')" == False && -f "$s" && "$(pyq "$s" '"ask_alarms" in d["steps"]')" == True ]] \
   && okay "ask_alarms_reader_down_is_gap: a stopped reader with no alarms is not reported as an empty list" || miss "ask_alarms_reader_down_is_gap: with the reader down and no alarms, overdue.requests should be absent"
 
 d="$(fresh_state asks_fail)"; tick "$d" FAKE_ASKS=fail; s="$(status "$d")"
 [[ "$(pyq "$s" 'd["steps"]["ask_alarms"]["status"] + "|" + d["steps"]["ask_alarms"]["reason"]')" == "gap|director-mcp asks: connect nats://x: refused" ]] \
   && okay "ask_alarms_failure_is_gap: no output is a gap carrying the first error line" || miss "ask_alarms_failure_is_gap: an asks run with no output should be a gap carrying its first stderr line"
+
+absent() { [[ "$(pyq "$(status "$1")" '"requests" in d.get("overdue", {})')" == False ]]; }
+step() { pyq "$(status "$1")" 'd["steps"]["ask_alarms"]["status"] + "|" + d["steps"]["ask_alarms"].get("reason", "")'; }
+absent "$work/asks_fail" && okay "ask_alarms_failure_is_gap: no list is written" || miss "ask_alarms_failure_is_gap: overdue.requests should be absent"
+
+d="$(fresh_state asks_partial)"; tick "$d" FAKE_ASKS=partial
+[[ "$(step "$d")" == "gap|AGENT_AUDIT: timeout" ]] && absent "$d" \
+  && okay "ask_alarms_partial_is_gap: an unread stream is a gap, not an empty list" || miss "ask_alarms_partial_is_gap: a partial report should be a gap carrying the first streams_not_read entry and no empty list"
+
+for case_ in "downone|reader down 2026-11-18T11:00:00Z to now" "partialone|AGENT_AUDIT: timeout"; do
+  fake="${case_%%|*}"; d="$(fresh_state "asks_$fake")"; tick "$d" FAKE_ASKS="$fake"
+  [[ "$(step "$d")" == "gap|${case_#*|}" && "$(pyq "$(status "$d")" '[r["ask"] for r in d["overdue"]["requests"]]')" == "['01ASK']" ]] \
+    && okay "ask_alarms_gap_keeps_alarms: $fake is a gap that still carries its alarm" || miss "ask_alarms_gap_keeps_alarms: $fake should be a gap with the alarm carried"
+done
+
+for fake in exit1 badjson; do
+  d="$(fresh_state "asks_$fake")"; tick "$d" FAKE_ASKS="$fake"
+  [[ "$(step "$d")" == gap\|?* ]] && absent "$d" \
+    && okay "ask_alarms_bad_run_is_gap: $fake is a gap with no list" || miss "ask_alarms_bad_run_is_gap: $fake should be a gap with a reason and no list"
+done
+
+d="$(fresh_state asks_clean)"; tick "$d"
+[[ "$(step "$d")" == "ok|" && "$(pyq "$(status "$d")" 'd["overdue"]["requests"]')" == "[]" ]] \
+  && okay "ask_alarms_clean_read_is_empty_list: nothing overdue is an empty list, unlike cannot tell" || miss "ask_alarms_clean_read_is_empty_list: a clean read with no alarms should write overdue.requests = []"
+
+d="$(fresh_state asks_downpartial)"; tick "$d" FAKE_ASKS=downpartial
+[[ "$(step "$d")" == "gap|reader down 2026-11-17T01:00:00Z to 2026-11-17T02:00:00Z; AGENT_AUDIT: timeout" ]] && absent "$d" \
+  && okay "ask_alarms_outage_and_unread_both_named: a finished outage does not hide an unread stream" || miss "ask_alarms_outage_and_unread_both_named: the reason should carry the outage and the unread stream"
 
 d="$(fresh_state asks_nobin)"; tick "$d" PATH="$pydir:/usr/bin:/bin"; s="$(status "$d")"
 [[ "$(pyq "$s" 'd["steps"]["ask_alarms"]["status"]')" == skipped && "$(pyq "$s" '"requests" in d.get("overdue", {})')" == False ]] \
@@ -284,9 +320,48 @@ before="$(cat "$d/state/asks.jsonl" "$d/relay.md" | shasum -a 256)"; itick "$d";
   && okay "open_intakes_triage: the intake before the cutoff is in the triage file" || miss "open_intakes_triage: intakes-triage.json should hold I-4 alone"
 [[ "$(cat "$d/state/asks.jsonl" "$d/relay.md" | shasum -a 256)" == "$before" && -f "$d/state/intakes-triage.json" ]] \
   && okay "open_intakes_reads_only: asks.jsonl and the relay log are unchanged" || miss "open_intakes_reads_only: the step should write the triage file and leave asks.jsonl and the relay log alone"
-printf 'SENTINEL\n' >"$d/state/intakes-triage.json"; itick "$d"
-[[ "$(cat "$d/state/intakes-triage.json")" == SENTINEL && "$(pyq "$(status "$d")" 'd["steps"]["open_intakes"]["status"]')" == ok ]] \
+printf '{"intakes_since":"2026-11-10T00:00:00Z","intakes":[{"intake":"I-4"}],"kept":"SENTINEL"}\n' >"$d/state/intakes-triage.json"; seeded="$(shasum -a 256 <"$d/state/intakes-triage.json")"; itick "$d"
+[[ "$(shasum -a 256 <"$d/state/intakes-triage.json")" == "$seeded" && "$(pyq "$(status "$d")" 'd["steps"]["open_intakes"]["status"]')" == ok ]] \
   && okay "open_intakes_triage: the triage file is written once" || miss "open_intakes_triage: a second pass should leave an existing triage file alone"
+
+ost() { pyq "$(status "$1")" 'd["steps"]["open_intakes"]["status"] + "|" + d["steps"]["open_intakes"].get("reason", "")'; }
+due_ids() { pyq "$(status "$1")" '[r["intake"] for r in d["overdue"]["intakes"]]'; }
+
+d="$(fresh_state oi_cardrow)"; intakes "$d"
+printf '{"intake":{"c1":"I-5"}}\n' >"$d/state/desk-snapshot.json"
+env -i HOME="$d/home" TMPDIR="$d/tmp" PATH="$pydir:/usr/bin:/bin" DIRECTOR_STATE="$d/state" PYTHONDONTWRITEBYTECODE=1 "$here/dws" open row-a --title t --link intake:I-1 >/dev/null
+itick "$d"
+[[ "$(due_ids "$d")" == "['I-1', 'I-5']" && -s "$d/state/workstreams.jsonl" ]] \
+  && okay "open_intakes_card_or_row_does_not_excuse: an ask with a row or a card is still listed" || miss "open_intakes_card_or_row_does_not_excuse: I-1 has a row and I-5 a card; both should be listed"
+
+d="$(fresh_state oi_noasks)"; intakes "$d"; : >"$d/state/asks.jsonl.moved"; mv "$d/state/asks.jsonl" "$d/state/asks.jsonl.moved"; itick "$d"
+[[ "$(ost "$d")" == gap\|*asks.jsonl* && "$(pyq "$(status "$d")" '"intakes" in d.get("overdue", {})')" == False && ! -e "$d/state/intakes-triage.json" ]] \
+  && okay "open_intakes_missing_asks_is_gap: no asks.jsonl is not zero open asks" || miss "open_intakes_missing_asks_is_gap: a missing asks.jsonl should be a gap with no list and no triage file"
+
+d="$(fresh_state oi_torn)"; intakes "$d"; printf '{"ask_id":"I-9","received_at":\n' >>"$d/state/asks.jsonl"; itick "$d"
+[[ "$(ost "$d")" == gap\|*unreadable* && "$(due_ids "$d")" == "['I-1', 'I-5']" && ! -e "$d/state/intakes-triage.json" ]] \
+  && okay "open_intakes_damaged_line_is_gap: a skipped line is a gap that keeps the rows" || miss "open_intakes_damaged_line_is_gap: a damaged asks.jsonl line should be a gap with the rows kept and no triage file"
+
+d="$(fresh_state oi_moved)"; intakes "$d"; itick "$d"
+printf 'schema_version = 1\n[loop]\nintakes_since = "2026-11-12T08:30:00Z"\n' >"$d/profile.toml"; itick "$d"
+[[ "$(ost "$d")" == gap\|*I-1* ]] \
+  && okay "open_intakes_since_moved_later_is_gap: an ask that left both lists is named" || miss "open_intakes_since_moved_later_is_gap: I-1 is now before intakes_since and not in the triage file; the step should name it"
+
+d="$(fresh_state oi_badtriage)"; intakes "$d"; printf 'not json\n' >"$d/state/intakes-triage.json"; itick "$d"
+[[ "$(ost "$d")" == gap\|*intakes-triage.json* && "$(due_ids "$d")" == "['I-1', 'I-5']" ]] \
+  && okay "open_intakes_unreadable_triage_is_gap" || miss "open_intakes_unreadable_triage_is_gap: a triage file that cannot be read should be a gap with the rows kept"
+
+d="$(fresh_state oi_badtime)"; intakes "$d"; printf '{"ask_id":"I-7","received_at":"yesterday","text":"x","source":"operator"}\n' >>"$d/state/asks.jsonl"; itick "$d"
+[[ "$(ost "$d")" == gap\|*I-7* && "$(due_ids "$d")" == "['I-1', 'I-5']" ]] \
+  && okay "open_intakes_bad_received_at_is_gap" || miss "open_intakes_bad_received_at_is_gap: an unreadable received_at should be a gap naming the ask"
+
+# the triage file cannot be written: a copy of the tick that names a file in a directory that is not there
+d="$(fresh_state oi_nowrite)"; intakes "$d"; mkdir -p "$d/beside"
+for f in "$here"/*; do [[ "$(basename "$f")" == director-tick ]] || ln -s "$f" "$d/beside/"; done
+"$PY" -I -c 'import sys; s=open(sys.argv[1]).read(); a="TRIAGE_NAME = \"intakes-triage.json\""; assert a in s; open(sys.argv[2],"w").write(s.replace(a,"TRIAGE_NAME = \"absent/intakes-triage.json\""))' "$TICK" "$d/beside/director-tick"
+chmod +x "$d/beside/director-tick"; saved="$TICK"; TICK="$d/beside/director-tick"; itick "$d"; TICK="$saved"
+[[ "$(ost "$d")" == gap\|*"not written"* && "$(due_ids "$d")" == "['I-1', 'I-5']" ]] \
+  && okay "open_intakes_unwritable_triage_is_gap" || miss "open_intakes_unwritable_triage_is_gap: a failed triage write should be a gap with the rows kept"
 
 d="$(fresh_state oi_nokey)"; intakes "$d" 'tick_interval = 30'; itick "$d"; s="$(status "$d")"
 [[ "$(pyq "$s" 'd["steps"]["open_intakes"]["status"]')" == skipped && "$(pyq "$s" '"intakes_since" in d["steps"]["open_intakes"]["reason"]')" == True \
@@ -364,6 +439,66 @@ d="$(fresh_state us_gap)"; useat "$d" 'tick_interval = 30' FAKE_MARVEL=fail; s="
 d="$(fresh_state us_gap2)"; useat "$d" 'tick_interval = 30' FAKE_ROSTER=fail; s="$(status "$d")"
 [[ "$(pyq "$s" 'd["steps"]["unjoined_seats"]["status"] + "|" + str("unjoined_seats" in d.get("overdue", {}))')" == "gap|False" ]] \
   && okay "unjoined_seats_gap_is_not_zero: an unreadable roster is a gap, not every seat missing" || miss "unjoined_seats_gap_is_not_zero: a failing roster should be a gap with no list"
+
+# --- reviewed_unmerged: review findings ------------------------------------------------------------------------
+#   11 changes requested, then a COMMENT by the same reviewer   12 two reviewers, one asks for changes
+#   13 the only review is dismissed                            14 the only review is pending
+#   15 changes requested, then approved by the same reviewer: listed
+ghd2="$work/ghfix2"; mkdir -p "$ghd2"
+"$PY" -I -c '
+import json,sys
+out=sys.argv[1]
+def rv(who,state="COMMENTED",at="2026-11-17T11:00:00Z"):
+    return {"author":{"login":who},"state":state,"submittedAt":at,"commit":{"oid":"head"}}
+early="2026-11-16T11:00:00Z"
+prs={11:[rv("bot","CHANGES_REQUESTED",early),rv("bot")],
+     12:[rv("bot"),rv("other","CHANGES_REQUESTED",early)],
+     13:[rv("bot","DISMISSED")],
+     14:[rv("bot","PENDING",None)],
+     15:[rv("bot","CHANGES_REQUESTED",early),rv("bot","APPROVED")]}
+json.dump([{"number":n,"repository":{"nameWithOwner":"acme/app"}} for n in prs],open(out+"/search.json","w"))
+for n,v in prs.items():
+    json.dump({"state":"OPEN","isDraft":False,"author":{"login":"op"},"headRefOid":"head","reviews":v},open(out+"/view-%d.json"%n,"w"))
+' "$ghd2"
+rstep() { pyq "$(status "$1")" 'd["steps"]["reviewed_unmerged"]["status"]'; }
+nolist() { [[ "$(pyq "$(status "$1")" '"reviewed_unmerged" in d.get("overdue", {})')" == False ]]; }
+d="$(fresh_state ru_states)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_GH_DIR="$ghd2"
+[[ "$(pyq "$(status "$d")" '"acme/app#11" in [r["pr"] for r in d["overdue"]["reviewed_unmerged"]]')" == False ]] \
+  && okay "reviewed_unmerged_comment_keeps_change_request: a later COMMENT does not clear a change request" || miss "reviewed_unmerged_comment_keeps_change_request: acme/app#11 still has a change request and should not be listed"
+[[ "$(listed "$d")" == "['acme/app#15']" ]] \
+  && okay "reviewed_unmerged_review_states: only an approval clears a change request; dismissed, pending and a second blocker are not waiting" || miss "reviewed_unmerged_review_states: only acme/app#15 should be listed"
+
+# valid JSON of the wrong shape is a gap, and the tick still writes its status
+shape() { # <name> <search.json> [view-1.json]
+  local g="$work/shape-$1" d; mkdir -p "$g"; printf '%s' "$2" >"$g/search.json"; printf '%s' "${3:-}" >"$g/view-1.json"
+  d="$(fresh_state "ru_shape_$1")"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_GH_DIR="$g"
+  [[ "$(cat "$d/rc" 2>/dev/null || echo none)" == 0 && "$(rstep "$d")" == gap && "$(pyq "$(status "$d")" 'len(d["steps"]["reviewed_unmerged"]["reason"])>0')" == True ]] && nolist "$d" \
+    && okay "reviewed_unmerged_wrong_shape_is_gap: $1" || miss "reviewed_unmerged_wrong_shape_is_gap: $1 should be a gap with a reason, no list, and a written status"
+}
+hit='[{"number":1,"repository":{"nameWithOwner":"acme/app"}}]'
+pr() { printf '{"state":"OPEN","isDraft":false,"author":{"login":"op"},"headRefOid":"head","reviews":%s}' "$1"; }
+shape search_object '{"items":[]}'
+shape search_null 'null'
+shape search_hit '[{"number":1}]'
+shape view_list "$hit" '[]'
+shape view_reviews "$hit" "$(pr '"x"')"
+shape review_no_time "$hit" "$(pr '[{"author":{"login":"bot"},"state":"COMMENTED","commit":{"oid":"head"}}]')"
+
+d="$(fresh_state ru_rate)"; watch "$d"; : >"$calls"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_GH=rate
+[[ "$(rstep "$d")" == gap && "$(grep -c '^gh search prs' "$calls")" == 1 ]] \
+  && okay "reviewed_unmerged_stops_on_rate_limit: one failed call ends the step" || miss "reviewed_unmerged_stops_on_rate_limit: a rate limit should end the step after one gh search"
+
+gp="$work/ghpartial"; mkdir -p "$gp"; cp "$ghd/view-1.json" "$gp/view-1.json"
+printf '[{"number":1,"repository":{"nameWithOwner":"acme/app"}},{"number":99,"repository":{"nameWithOwner":"acme/app"}}]' >"$gp/search.json"
+d="$(fresh_state ru_partial)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_GH_DIR="$gp"
+[[ "$(rstep "$d")" == gap && "$(listed "$d")" == "['acme/app#1']" ]] \
+  && okay "reviewed_unmerged_partial_keeps_rows: a failed read keeps the rows found" || miss "reviewed_unmerged_partial_keeps_rows: a gap should still carry acme/app#1"
+
+gf="$work/ghfull"; mkdir -p "$gf"; cp "$ghd/view-1.json" "$gf/view-1.json"
+"$PY" -I -c 'import json,sys; json.dump([{"number":1,"repository":{"nameWithOwner":"acme/app"}}]*200,open(sys.argv[1],"w"))' "$gf/search.json"
+d="$(fresh_state ru_full)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_GH_DIR="$gf"
+[[ "$(rstep "$d")" == gap && "$(listed "$d")" == "['acme/app#1']" ]] \
+  && okay "reviewed_unmerged_full_search_is_gap: 200 results is a gap that keeps its rows" || miss "reviewed_unmerged_full_search_is_gap: 200 search results should be a gap with the rows kept"
 
 # --- due-flags-from-stamps ------------------------------------------------------------------------------------
 due() { pyq "$(status "$1")" "d[\"due\"][\"$2\"]"; }

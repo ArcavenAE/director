@@ -94,7 +94,7 @@ except Exception:
 d="$(tick_case absent)"; : >"$tcalls"; run_tick "$d"
 [[ "$(tq "$d" 'd["steps"]["digest"]["status"]')" == ok ]] && ok "runs-with-no-session: with no digest.md the tick's digest step is ok" || bad "runs-with-no-session: digest step ok with no digest.md" "$(tq "$d" 'd["steps"].get("digest")') rc $(cat "$d/rc") $(head -c 200 "$d/err")"
 { [[ -s "$d/state/digest.md" ]] && head -1 "$d/state/digest.md" | grep -q '^# Digest'; } && ok "runs-with-no-session: the tick wrote digest.md, a digest" || bad "runs-with-no-session: digest.md written by the tick"
-{ ! grep -Eq '^(tmux|nats|nats-server|dash-writer) ' "$tcalls" && ! grep -E '^director-mcp ' "$tcalls" | grep -Evqx 'director-mcp (roster|asks) --json'; } \
+{ ! grep -Eq '^(tmux|nats|nats-server|dash-writer) ' "$tcalls" && ! grep -E '^director-mcp ' "$tcalls" | grep -Evqx 'director-mcp (roster --json|asks --json --all)'; } \
   && ok "runs-with-no-session: no pane, bus send, dashboard or other director-mcp call" || bad "runs-with-no-session: the tick called a pane, the bus or the dashboard writer" "$(tr '\n' ';' <"$tcalls")"
 [[ "$(cat "$d/rc")" == 0 ]] && ok "runs-with-no-session: the tick exits 0" || bad "runs-with-no-session: tick exit"
 
