@@ -47,8 +47,11 @@ open_intakes reads `dws asks --json`, which joins asks.jsonl and the relay log, 
 intake received at or after [loop] intakes_since (a UTC time, 2026-01-31T00:00:00Z) that has no close
 event and is more than 24 hours past the later of its receipt and its last relay entry. A card, a relay
 or a ledger row does not excuse one. Open intakes received before intakes_since are written once to
-$DIRECTOR_STATE/intakes-triage.json and never listed as overdue. An unread relay log is a gap with no
-list. With no intakes_since the step is skipped. It writes nothing to asks.jsonl or the relay log.
+$DIRECTOR_STATE/intakes-triage.json and never listed as overdue. An unread relay log or an absent
+asks.jsonl is a gap with no list. A damaged asks.jsonl line, or a triage file that cannot be read or
+written, is a gap that keeps the rows, and no triage file is written from a damaged read. An open
+older intake that the triage file does not hold (intakes_since moved later, for one) is a gap naming
+it, until the file is moved aside and written again. With no intakes_since the step is skipped. It writes nothing to asks.jsonl or the relay log.
 
 decided_not_built reads $DIRECTOR_STATE/desk/decided-not-built.seed.jsonl, director's file, and
 never writes it. Each non-blank line is a JSON object with a non-empty string "card"; "ruled_at"
@@ -423,19 +426,23 @@ def read_open_intakes(state, steps, since_values, now):
     if exe is None:
         steps[name] = {"status": "skipped", "reason": "dws is not installed beside director-tick"}
         return None
+    if not os.path.exists(os.path.join(state, "asks.jsonl")):
+        steps[name] = {"status": "gap", "reason": "asks.jsonl is not in the state directory"}
+        return None
     rc, out, err = run([exe, "asks", "--json"])
     # dws asks exits 0 with every relay column "none" when it cannot read the relay log, and says so on stderr
     if rc != 0 or "relay log not read" in err:
         steps[name] = {"status": "gap", "reason": first_line(err) or "dws asks --json failed (exit %s)" % rc}
         return None
     rows, old, bad = [], [], []
+    damaged = [line.strip() for line in err.splitlines() if "unreadable line" in line]
     try:
         for ask in json.loads(out):
             if ask["closed"] != "none":
                 continue
             received = parse_utc(ask["received_at"])
             if received is None:
-                bad.append(ask["ask_id"])
+                bad.append("no readable received_at: %s" % ask["ask_id"])
                 continue
             if received < since:
                 old.append({"intake": ask["ask_id"], "received_at": ask["received_at"], "last_relay": ask["last_relay"]})
@@ -448,14 +455,27 @@ def read_open_intakes(state, steps, since_values, now):
     except (ValueError, KeyError, TypeError, AttributeError):
         steps[name] = {"status": "gap", "reason": "the asks output is not the expected JSON"}
         return None
-    if not os.path.exists(os.path.join(state, TRIAGE_NAME)):
+    bad.extend(damaged)
+    triage = os.path.join(state, TRIAGE_NAME)
+    if os.path.exists(triage):
+        try:
+            with open(triage, encoding="utf-8") as f:
+                doc = json.load(f)
+            held = {r["intake"] for r in doc["intakes"]}
+            unheld = [o["intake"] for o in old if o["intake"] not in held]
+            if unheld:
+                bad.append("open older intakes not in %s (written with intakes_since %s): %s; move it aside to write it again"
+                           % (TRIAGE_NAME, doc.get("intakes_since", "unknown"), ", ".join(unheld)))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            bad.append("%s cannot be read" % TRIAGE_NAME)
+    elif not damaged:
         try:
             write_json(state, TRIAGE_NAME, {"written_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                                             "intakes_since": since_values[0], "intakes": old})
         except OSError as e:
             bad.append("%s not written: %s" % (TRIAGE_NAME, e.strerror or type(e).__name__))
     if bad:
-        steps[name] = {"status": "gap", "reason": "no readable received_at, or a failed write: %s" % ", ".join(bad)}
+        steps[name] = {"status": "gap", "reason": "; ".join(bad)}
         return rows or None
     steps[name] = {"status": "ok"}
     return rows

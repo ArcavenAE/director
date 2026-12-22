@@ -318,8 +318,8 @@ before="$(cat "$d/state/asks.jsonl" "$d/relay.md" | shasum -a 256)"; itick "$d";
   && okay "open_intakes_triage: the intake before the cutoff is in the triage file" || miss "open_intakes_triage: intakes-triage.json should hold I-4 alone"
 [[ "$(cat "$d/state/asks.jsonl" "$d/relay.md" | shasum -a 256)" == "$before" && -f "$d/state/intakes-triage.json" ]] \
   && okay "open_intakes_reads_only: asks.jsonl and the relay log are unchanged" || miss "open_intakes_reads_only: the step should write the triage file and leave asks.jsonl and the relay log alone"
-printf '{"intakes_since":"2026-11-10T00:00:00Z","intakes":[{"intake":"I-4"}],"kept":"SENTINEL"}\n' >"$d/state/intakes-triage.json"; itick "$d"
-[[ "$(grep -c SENTINEL "$d/state/intakes-triage.json")" == 1 && "$(pyq "$(status "$d")" 'd["steps"]["open_intakes"]["status"]')" == ok ]] \
+printf '{"intakes_since":"2026-11-10T00:00:00Z","intakes":[{"intake":"I-4"}],"kept":"SENTINEL"}\n' >"$d/state/intakes-triage.json"; seeded="$(shasum -a 256 <"$d/state/intakes-triage.json")"; itick "$d"
+[[ "$(shasum -a 256 <"$d/state/intakes-triage.json")" == "$seeded" && "$(pyq "$(status "$d")" 'd["steps"]["open_intakes"]["status"]')" == ok ]] \
   && okay "open_intakes_triage: the triage file is written once" || miss "open_intakes_triage: a second pass should leave an existing triage file alone"
 
 ost() { pyq "$(status "$1")" 'd["steps"]["open_intakes"]["status"] + "|" + d["steps"]["open_intakes"].get("reason", "")'; }

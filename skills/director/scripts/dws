@@ -54,8 +54,9 @@ is a row with an event key in the same file and mints nothing, and `dws asks` sh
 The id then travels: relay-log append --ask I-<n> [--kind K], card-ingest parse --intake I-<n>
 (desk-snapshot keeps it per card), and an intake:I-<n> link on a row (a typed link, set with
 `link` or `open --link`; the name differs from ask:, which is a Desk card id). `dws asks
-[--json]` joins them, one row per ask: ask, received_at, card, answered_at, relay, row. A
-blank is "none"; the join writes nothing and gives the same bytes for the same files.
+[--json]` joins them, one row per ask: ask, received_at, card, answered_at, relay, row; --json also
+gives closed, last_relay and last_relay_at. A blank is "none"; the join writes nothing and gives the
+same bytes for the same files. A line of asks.jsonl it cannot read is counted on stderr.
 
 K13: `--blocked operator` needs `--ask <card id>`, and refuses unless that card is
 open in a Desk snapshot no older than THRESHOLD_HOURS["desk snapshot"] hours. A
@@ -1495,6 +1496,27 @@ def cmd_ask_close(a):
     print(f"{a.ask_id} closed {a.kind}")
 
 
+def unreadable_ask_lines(path=None):
+    """The non-blank lines of asks.jsonl that are neither an ask nor an event, which read_asks skips."""
+    bad = 0
+    try:
+        f = open(path or ASKS, "rb")
+    except FileNotFoundError:
+        return 0
+    with f:
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                e = json.loads(line.decode("utf-8"))
+            except ValueError:
+                bad += 1
+                continue
+            if not (isinstance(e, dict) and isinstance(e.get("ask_id"), str) and INTAKE_ID.match(e["ask_id"])):
+                bad += 1
+    return bad
+
+
 def cmd_asks(a):
     """One row per ask: id, received_at, card, answer time, relay, row. A blank is 'none'; several
     values join with a comma in sorted order, so the same inputs give the same bytes."""
@@ -1519,6 +1541,9 @@ def cmd_asks(a):
             if e.get("intake"):
                 relays_of.setdefault(e["intake"], []).append(n)
                 last_relay[e["intake"]] = max(last_relay.get(e["intake"], ("", 0)), (e["stamp"], n))
+    skipped = unreadable_ask_lines()
+    if skipped:
+        print(f"dws asks: asks.jsonl: {skipped} unreadable line(s) skipped", file=sys.stderr)
     closes = read_closes()
     rows, _ = fold()
     rows_of = {}
