@@ -124,3 +124,48 @@ func TestClassAwareConfirmingAgreeWaitsAndTheAnswerCues(t *testing.T) {
 		t.Fatalf("the cue names %v, want the answer verdict1", m)
 	}
 }
+
+// Held mail with a reply_by inside the window is act once that time passes, so
+// it must cue on the next poll and not at the window's end. Mail held beside it
+// keeps waiting for the window.
+func TestClassAwareHeldMailIsCuedWhenItsReplyByPasses(t *testing.T) {
+	for _, perf := range []string{"AGREE", "INFORM"} {
+		t.Run(perf, func(t *testing.T) {
+			r := newClassRig(t, true)
+			r.c.cls.noteSent("ASK", "REQUEST")
+			const due = 60
+			r.arrive("INFORM", "plain")
+			r.step(time.Second)
+			r.arrive(perf, "dated")
+			it := r.src.items[len(r.src.items)-1]
+			// A confirming AGREE answers the ask and is still held; the INFORM
+			// replies to nothing, since a first reply would be act at once.
+			if perf == "AGREE" {
+				it.Env.InReplyTo = "ASK"
+			}
+			it.Env.ReplyBy = r.t0.Add(due * time.Second).Format(time.RFC3339)
+
+			// The seat does not drain, so what stays held can still be seen.
+			tickTo := func(offset int) {
+				for int(r.now.Sub(r.t0)/time.Second) < offset {
+					r.step(time.Second)
+				}
+			}
+			tickTo(due)
+			if n := len(r.mailCues()); n != 0 {
+				t.Fatalf("held mail cued %d times before its reply_by passed", n)
+			}
+			tickTo(due + 2)
+			cues := r.mailCues()
+			if len(cues) != 1 {
+				t.Fatalf("held %s with a passed reply_by: want one cue on the next poll, got %d", perf, len(cues))
+			}
+			if m := meta(t, cues[0]); m["message_id"] != "dated" {
+				t.Fatalf("the cue names %v, want the message whose reply_by passed", m)
+			}
+			if _, ok := r.c.cs.held[classKey{"local", 1}]; !ok || len(r.c.cs.held) != 1 {
+				t.Fatalf("held after the raise = %v, want only the undated INFORM", r.c.cs.order)
+			}
+		})
+	}
+}
