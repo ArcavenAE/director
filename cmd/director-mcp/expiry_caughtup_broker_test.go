@@ -102,3 +102,70 @@ func TestInboxSampleShowsASeatCaughtUpWithoutAnEmptyPoll(t *testing.T) {
 		t.Fatalf("a seat sampled as caught up was told mail expired unread: %v", note)
 	}
 }
+
+// A sample taken while the seat's own mail waits does not show it caught up: if
+// that mail then ages out unread, the poll must still say so.
+func TestInboxSampleWithOwnMailWaitingStillWarnsWhenItAgesOut(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	bus, js := caughtUpSeat(t, ctx)
+
+	pubEnv(t, ctx, js, "agent.aae-orc.ops.operator.inbox", "l2", "REQUEST", "mine, never read")
+	c, err := bus.pendingTiers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.local != 1 {
+		t.Fatalf("control: the seat has %d waiting, want 1", c.local)
+	}
+	time.Sleep(pastMaxAge)
+
+	out := waitOut(t, ctx, bus)
+	if _, ok := out["expired_unread"]; !ok {
+		t.Fatalf("mail for this seat aged out unread and the poll did not say so: %v", out)
+	}
+}
+
+// The hub stream also carries subjects the seat's durable does not filter, so
+// the global tier has the same false warning.
+func TestEmptyGlobalPollStaysQuietWhenACaughtUpSeatsNeighboursMailAgesOut(t *testing.T) {
+	shortFloorList(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	admin, seat := startScratchServerWithSeat(t)
+	nc, _ := provision(t, ctx, admin)
+	gjs, _ := jetstream.NewWithDomain(nc, "global")
+	st, err := gjs.Stream(ctx, globalDirectorStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := st.CachedInfo().Config
+	cfg.MaxAge, cfg.Duplicates = 4*time.Second, time.Second
+	if _, err := gjs.UpdateStream(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	pubEnv(t, ctx, gjs, "global.director.inbox", "g1", "INFORM", "mine, and read")
+	bus, err := connect(ctx, seat, resumeSelf, &globalConfig{Domain: "global", Cluster: "c1", Role: roleDirector})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bus.close()
+	if r, err := bus.receiveTiered(ctx, 8*time.Second); err != nil || r.Env == nil || r.Env.MessageID != "g1" {
+		t.Fatalf("first read %+v %v", r, err)
+	}
+
+	for _, id := range []string{"x1", "x2", "x3"} {
+		pubEnv(t, ctx, gjs, "global.director.other", id, "INFORM", "not for this durable")
+	}
+	out := globalWaitOut(t, ctx, bus, `{"timeout_seconds":1}`)
+	if out["message"] != (*Envelope)(nil) {
+		t.Fatalf("the control poll returned mail: %v", out)
+	}
+	time.Sleep(pastMaxAge)
+
+	out = globalWaitOut(t, ctx, bus, `{"timeout_seconds":1}`)
+	if note, ok := out["global_expired_unread"]; ok {
+		t.Fatalf("a caught-up seat that lost nothing was told global mail expired unread: %v", note)
+	}
+}
