@@ -263,3 +263,43 @@ func TestClassAwareHeldMailCuedAfterAWaitIsNotCuedAgain(t *testing.T) {
 		})
 	}
 }
+
+// The cue after a broker reconnect covers everything waiting, held mail
+// included, so none of it is cued again.
+func TestClassAwareHeldMailCuedAfterAReconnectIsNotCuedAgain(t *testing.T) {
+	r, dated, tickTo := datedRig(t)
+	r.arrive("INFORM", "plain")
+	dated("INFORM", "dated", 60)
+	tickTo(10)
+	wantNamedCues(t, r, "both held")
+
+	r.c.reconnected()
+	tickTo(11)
+	wantOneCueForBoth := func(when string) {
+		t.Helper()
+		cues := r.mailCues()
+		if len(cues) != 1 {
+			t.Fatalf("%s: %d cues, want 1", when, len(cues))
+		}
+		if m := meta(t, cues[0]); m["count"] != "2" {
+			t.Fatalf("%s: cue is %v, want count 2", when, m)
+		}
+	}
+	wantOneCueForBoth("after the reconnect")
+	r.c.answered() // the seat saw the cue and has not read the mail
+
+	tickTo(320)
+	wantOneCueForBoth("past reply_by and the old window")
+
+	r.arrive("INFORM", "later")
+	tickTo(620)
+	wantOneCueForBoth("inside the new window")
+	tickTo(621)
+	cues := r.mailCues()
+	if len(cues) != 2 {
+		t.Fatalf("new window end: %d cues, want 2", len(cues))
+	}
+	if m := meta(t, cues[1]); m["message_id"] != "later" || m["count"] != "1" {
+		t.Fatalf("new window end: cue is %v, want later with count 1", m)
+	}
+}
