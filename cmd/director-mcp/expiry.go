@@ -24,13 +24,15 @@ import (
 // gives a count. It is reported once per gap: a later, wider gap reports again.
 type expiryWatch struct {
 	mu       sync.Mutex
-	reported uint64 // the first sequence the last report was made against
-	caughtUp uint64 // the stream's last sequence when nothing was waiting; in memory only
+	reported uint64    // the first sequence the last report was made against
+	caughtUp uint64    // the stream's last sequence when nothing was waiting; in memory only
+	listedAt time.Time // when the waiting mail was last listed for dropped mail
 }
 
-// streamHead is what the check needs of a stream. It is read before the
-// consumer, so mail that arrives between the two reads shows as waiting and
-// does not move the position past itself.
+// streamHead is what the check needs of a stream. The position is the last
+// sequence of a head read before the consumer, so mail that arrives after that
+// read is not covered. Mail can also expire between the two reads and then
+// show as not waiting, so seen reads the head again before it moves.
 type streamHead struct {
 	first, last uint64
 	maxAge      time.Duration
@@ -46,6 +48,18 @@ func readStreamHead(ctx context.Context, js jetstream.JetStream, name string) (s
 		return streamHead{}, err
 	}
 	return headOf(si), nil
+}
+
+// readStreamHeadOnce is the head in one STREAM.INFO: the request js.Stream
+// makes is the one read.
+func readStreamHeadOnce(ctx context.Context, js jetstream.JetStream, name string) (streamHead, error) {
+	rctx, cancel := context.WithTimeout(ctx, streamReadTimeout)
+	defer cancel()
+	st, err := js.Stream(rctx, name)
+	if err != nil {
+		return streamHead{}, err
+	}
+	return headOf(st.CachedInfo()), nil
 }
 
 func headOf(si *jetstream.StreamInfo) streamHead {
@@ -67,20 +81,47 @@ func (w *expiryWatch) check(ctx context.Context, js jetstream.JetStream, stream 
 		return ""
 	}
 	note := w.note(stream, h.first, ci.Delivered.Stream, h.maxAge)
-	w.seen(h, ci)
+	if ci.NumPending == 0 && ci.NumAckPending == 0 {
+		w.seen(h, ci.Delivered.Stream, func() (streamHead, error) { return readStreamHeadOnce(ctx, js, stream) })
+	}
 	return note
 }
 
-// seen moves the position to the stream's last sequence when nothing of the
-// seat's waits. It does not move past a gap that has not been reported: a seat
-// that sampled nothing for longer than the max age may have lost mail there.
-func (w *expiryWatch) seen(h streamHead, ci *jetstream.ConsumerInfo) {
-	if ci.NumPending != 0 || ci.NumAckPending != 0 {
+// behind reports whether the position is short of last.
+func (w *expiryWatch) behind(last uint64) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return last > w.caughtUp
+}
+
+// mayList reports whether the waiting mail may be listed again for dropped
+// mail, at most once per cueFilterReuse: a listing makes a consumer.
+func (w *expiryWatch) mayList(now time.Time) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.listedAt.IsZero() && now.Sub(w.listedAt) < cueFilterReuse {
+		return false
+	}
+	w.listedAt = now
+	return true
+}
+
+// seen moves the position to h.last. The caller has found nothing of the seat's
+// waiting after h was read. Mail that expired before that look shows as not
+// waiting, so the head is read again, and the position does not move past a gap
+// in it that has not been reported: that also covers a seat that sampled
+// nothing for longer than the max age.
+func (w *expiryWatch) seen(h streamHead, delivered uint64, reread func() (streamHead, error)) {
+	if !w.behind(h.last) {
+		return
+	}
+	after, err := reread()
+	if err != nil {
 		return
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if h.first > max(ci.Delivered.Stream, w.caughtUp)+1 && h.first > w.reported {
+	if after.first > max(delivered, w.caughtUp)+1 && after.first > w.reported {
 		return
 	}
 	w.caughtUp = max(w.caughtUp, h.last)

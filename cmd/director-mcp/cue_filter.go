@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // The cue wakes a seat for mail it will read. With the FOR filter on, a global
@@ -208,4 +210,34 @@ func (g *globalTier) leaveOutForeign(ctx context.Context, items []summaryItem) (
 		kept = append(kept, it)
 	}
 	return kept, len(items) - len(kept)
+}
+
+// onlyDroppedWaits reports that every waiting global message at or below last is
+// one the FOR filter drops, by listing them. Any doubt is false: an unreadable
+// or short list, unacked mail, a message that does not decode, or a notice that
+// cannot be sent, which keeps the message for the seat.
+func (g *globalTier) onlyDroppedWaits(ctx context.Context, ci *jetstream.ConsumerInfo, last uint64) bool {
+	if g.forFilter == nil || ci.NumAckPending != 0 {
+		return false
+	}
+	pctx, cancel := context.WithTimeout(ctx, streamReadTimeout)
+	defer cancel()
+	items, _, _, err := peekWaiting(pctx, g.js, g.cons(), "global", cueFilterPeekMax)
+	if err != nil || len(items) >= cueFilterPeekMax || uint64(len(items)) < ci.NumPending {
+		return false
+	}
+	roster := rosterOnce(g.forFilter.roster)
+	for _, it := range items {
+		if it.Seq > last {
+			continue // arrived after the head was read: not covered anyway
+		}
+		if it.Env == nil {
+			return false
+		}
+		drop, text, _, off := g.forFilter.decideOff(pctx, it.Env, roster)
+		if !drop || off && g.noticeOnce(pctx, it.Env, text, noticeCueBudget) != nil {
+			return false
+		}
+	}
+	return true
 }
