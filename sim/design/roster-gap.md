@@ -40,10 +40,12 @@ A session with no readable `CreatedAt` prints with `age unknown`. It is never dr
 ## Why there is no row
 
 A seat launched with no director MCP configured never joins, so it is classed apart from a missed join. The script
-tells by the seat's pane: `$ROSTER_GAP_PANE` names a program called with the cluster and the session name that prints
-the pane text. The text `no MCP server configured with that name` (as seen on a bootstrap seat) gives `no director MCP
+tells by the seat's pane: `$ROSTER_GAP_PANE` names a program called with the cluster, the session name and, when the
+session has a workspace, its key (`workspace/name`), that prints the pane text. A pane that ends in the
+development-channels consent screen for `Channels: server:director` gives `at the startup prompt`. The text `no MCP server configured with that name` (as seen on a bootstrap seat) gives `no director MCP
 configured`. A pane read without that text gives `no roster row`, a missed join. With no program, or a pane that cannot
-be read, the reason is `reason unknown` and the seat is still printed. The session record carries no MCP setting, so
+be read, the reason is `reason unknown` and the seat is still printed. Once reads have taken 60 seconds in one run,
+later seats are `reason unknown` without a read. The session record carries no MCP setting, so
 the pane is the only evidence the script uses.
 
 ## Gaps

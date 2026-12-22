@@ -31,7 +31,8 @@ prints a GAP for that cluster while the others still print. The last line counts
 seats checked.
 
 Inputs default to the two commands ($ROSTER_GAP_MARVEL, default marvel; $ROSTER_GAP_DIRECTOR_MCP, default
-director-mcp). marvel refuses the all-clusters view inside a seat, so the sweep runs this as the operator, or reads
+director-mcp). Once pane reads have taken 60 seconds in all ($ROSTER_GAP_PANE_BUDGET), later seats are "reason
+unknown" without a read. marvel refuses the all-clusters view inside a seat, so the sweep runs this as the operator, or reads
 a file with --sessions. Reminds only: it writes nothing, sends nothing and gates nothing. Exit 0 whatever it finds;
 2 for a usage error.
 """
@@ -41,10 +42,15 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 UTC = datetime.timezone.utc
 TIME_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")
 OK_OUTCOMES = ("answered", "starting", "same_daemon")
+# Total seconds of pane reading in one run. Each read may take 30, so a caller that stops this script at 120
+# seconds still gets every line when several reads hang. $ROSTER_GAP_PANE_BUDGET overrides it.
+PANE_BUDGET = 60
+pane_spent = [0.0]
 NO_MCP_TEXT = "no MCP server configured with that name"
 CHANNEL_LINE = "Channels: server:director"
 CONSENT_ROWS = ("1. I am using this for local development", "2. Exit")
@@ -113,10 +119,19 @@ def pane_state(cluster, name, workspace):
     if not prog:
         return "unknown"
     try:
+        budget = float(os.environ.get("ROSTER_GAP_PANE_BUDGET", PANE_BUDGET))
+    except ValueError:
+        budget = PANE_BUDGET
+    if pane_spent[0] >= budget:
+        return "unknown"
+    started = time.monotonic()
+    try:
         key = ["%s/%s" % (workspace, name)] if workspace else []
         p = subprocess.run([prog, cluster, name] + key, capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return "unknown"
+    finally:
+        pane_spent[0] += time.monotonic() - started
     if p.returncode != 0 or not p.stdout.strip():
         return "unknown"
     text = p.stdout.decode("utf-8", "replace")
