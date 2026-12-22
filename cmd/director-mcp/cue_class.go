@@ -10,8 +10,8 @@ package main
 //
 // Where this code is unsure it fails open to act: an unreadable waiting set,
 // a message the peek did not return, an undecodable message. A held message
-// is never dropped, only delayed by at most D. With the switch off none of
-// this runs.
+// is never dropped, only delayed: D runs from the first poll that sees it, and
+// the Floor can add to that. With the switch off none of this runs.
 
 import (
 	"context"
@@ -191,7 +191,9 @@ func (c *cue) raiseHeld(items []summaryItem, now time.Time) uint64 {
 	for _, it := range items {
 		k := classKey{it.Tier, it.Seq}
 		m, held := cs.held[k]
-		// Only a reply_by can change a class after the first read.
+		// Only a reply_by is meant to change a class after the first read. A
+		// message decoded again after both bounded records dropped it can also
+		// turn act, which errs toward a cue.
 		if !held || it.Env == nil || it.Env.ReplyBy == "" {
 			continue
 		}
