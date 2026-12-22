@@ -1030,22 +1030,23 @@ INTAKE_FIELD = re.compile(r"^\*\*Intake:\*\* (I-[0-9]+)$")
 
 
 def lost_intake_entries(lines):
-    """The R- ids of entries that name an intake but cannot be trusted: a heading not in writer form, whose intake
-    read_relay drops, or a stamp that is no calendar time."""
+    """The R- ids of entries that name an intake but cannot be trusted: a heading or Intake line not in writer
+    form, whose intake read_relay drops, or a stamp that is no calendar time."""
     lost = []
     for i, line in enumerate(lines):
         if not line.startswith("## R-"):
             continue
-        intake = False
+        intake = damaged = False
         for nxt in lines[i + 1:i + 4]:
             if nxt.startswith(("**Text, verbatim:**", "## ")):
                 break
-            intake = intake or bool(INTAKE_FIELD.match(nxt))
+            if nxt.lstrip().lower().startswith("**intake"):
+                intake, damaged = True, damaged or not INTAKE_FIELD.match(nxt)
         if not intake:
             continue
         m = RELAY_HEAD.match(line)
         try:
-            if not m:
+            if not m or damaged:
                 raise ValueError
             time.strptime(m.group(2), "%Y-%m-%dT%H:%M:%SZ")
         except ValueError:
@@ -1538,6 +1539,9 @@ def unreadable_ask_lines(path=None):
                 bad += 1
                 continue
             if not (isinstance(e, dict) and isinstance(e.get("ask_id"), str) and INTAKE_ID.match(e["ask_id"])):
+                bad += 1
+            elif "event" in e and not (e["event"] == "close" and e.get("as") in CLOSE_KINDS):
+                # neither read_asks nor read_closes takes such a row, so the ask it holds would vanish
                 bad += 1
     return bad
 
