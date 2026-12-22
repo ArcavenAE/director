@@ -64,10 +64,13 @@ func TestInheritedMailWaitingAtAnEmptyPollIsStillReported(t *testing.T) {
 	lineExit(t, ctx, pred)
 	pubEnv(t, ctx, js, lineInbox("pred"), "p1", "REQUEST", "left unread by the predecessor")
 	succ := lineConnect(t, ctx, url, "succ", "", "pred")
-	runHeartbeat(t, ctx, succ, 40*time.Millisecond)
+	stop := runHeartbeat(t, ctx, succ, 40*time.Millisecond)
 	if !waitFor(3*time.Second, func() bool { c, _ := succ.inheritCons(); return c != nil }) {
 		t.Fatal("control: no inherited durable")
 	}
+	// The inheritance runs out at the stream's max age; keep that, and the
+	// samples taken after it, out of this case.
+	stop()
 	if n := warningsAround(ctx, succ); n != 1 {
 		t.Fatalf("inherited mail aged out unread: %d warnings, want 1", n)
 	}
@@ -76,7 +79,13 @@ func TestInheritedMailWaitingAtAnEmptyPollIsStillReported(t *testing.T) {
 // readRoleMail reads and acks the one message on the seat's role durable.
 func readRoleMail(t *testing.T, ctx context.Context, bus *Bus) {
 	t.Helper()
-	batch, err := bus.consOf(true).Fetch(1, jetstream.FetchMaxWait(3*time.Second))
+	readOne(t, ctx, bus.consOf(true))
+}
+
+// readOne reads and acks the one message a durable holds.
+func readOne(t *testing.T, ctx context.Context, cons jetstream.Consumer) {
+	t.Helper()
+	batch, err := cons.Fetch(1, jetstream.FetchMaxWait(3*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +97,7 @@ func readRoleMail(t *testing.T, ctx context.Context, bus *Bus) {
 		read++
 	}
 	if read != 1 {
-		t.Fatalf("control: read %d role messages, want 1", read)
+		t.Fatalf("control: read %d messages, want 1", read)
 	}
 }
 
@@ -123,6 +132,20 @@ func TestSampleAfterALaterRoleReadDoesNotHideOlderOwnMail(t *testing.T) {
 	}
 	if bus.expiredUnread(ctx) == "" {
 		t.Fatal("own mail aged out behind a read role message and no poll said so")
+	}
+}
+
+// The mirror: later own mail read while older role mail waits (director#882).
+func TestLaterOwnReadDoesNotHideOlderRoleMail(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	url, js := shortLocalInbox(t, ctx)
+	bus := lineConnect(t, ctx, url, "seat", "builder", "")
+	pubEnv(t, ctx, js, lineRole("builder"), "r1", "REQUEST", "role mail, never read")
+	pubEnv(t, ctx, js, lineInbox("seat"), "o1", "INFORM", "own mail, read")
+	readOne(t, ctx, bus.cons())
+	if n := warningsAround(ctx, bus); n != 1 {
+		t.Fatalf("role mail aged out behind a read own message: %d warnings, want 1", n)
 	}
 }
 
