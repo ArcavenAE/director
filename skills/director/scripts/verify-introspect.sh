@@ -970,6 +970,21 @@ ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 --forline 'FOR su
 run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
 ffline | grep -q 'other-seat deliveries 1;' && ok "for-filter: supervisor at another cluster is not this seat" || bad "for-filter other cluster" "$(ffline)"
 
+# Exclusion by name: agentName is the seat id (<team>-<role>-gN-M) on a marvel seat, not the bare role.
+ffnew
+mk "$ffp/r.jsonl" --agent e98-research-supervisor-g7-0 --ok 1 --den 1
+mk "$ffp/t.jsonl" --agent aae-retrospector-g2 --ok 1 --den 2
+mk "$ffp/i.jsonl" --agent arc-introspector-g1-1 --ok 1 --den 4
+mk "$ffp/s.jsonl" --agent e98-supervisor-g1-0 --ok 1 --den 8
+mk "$ffp/n.jsonl" --agent research-supervisor-helper --ok 1 --den 16
+run --since today --config "$conf" --no-append --json >"$root/j" 2>/dev/null
+python3 - "$root/j" <<'PY' && ok "seat ids of the research, retrospector and introspector roles are excluded; other names are not" || bad "exclusion by seat id" "$(head -c 600 "$root/j")"
+import json, sys
+d = json.load(open(sys.argv[1])); c = d["counts"]
+assert c["denials"] == 24 and c["denials_research"] == 3, c
+assert "excluded 3/5" in d["header"], d["header"]
+PY
+
 # Guard: introspect's copies of director-mcp's three FOR patterns are still the same text.
 gofor="$repo/cmd/director-mcp/forfilter.go"; same=1
 for pat in '(?i)^FOR[ \t]+(.+)$' '[.;:](\s|$)' '-g[0-9]+(-[0-9]+)?$'; do
