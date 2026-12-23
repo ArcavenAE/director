@@ -432,6 +432,9 @@ d="$(fresh_state us_nosince)"; useat "$d" 'tick_interval = 30'; s="$(status "$d"
 [[ "$(seats "$d")" == "[('held-old', 'at the startup prompt')]" && "$(pyq "$s" '"roster_since" in d["steps"]["unjoined_seats"].get("reason", "")')" == True ]] \
   && okay "unjoined_seats_without_since: only the startup-prompt rows are kept, and the step says so" || miss "unjoined_seats_without_since: with no roster_since only held-old should be kept and the step should name the key"
 
+[[ "$(pyq "$s" '"4 other seat(s) not listed" in d["steps"]["unjoined_seats"].get("reason", "")')" == True ]] \
+  && okay "unjoined_seats_without_since_counts_dropped: the note says how many seats were left out" || miss "unjoined_seats_without_since_counts_dropped: with no roster_since the note should count the 4 seats left out"
+
 d="$(fresh_state us_gap)"; useat "$d" 'tick_interval = 30' FAKE_MARVEL=fail; s="$(status "$d")"
 [[ "$(pyq "$s" 'd["steps"]["unjoined_seats"]["status"] + "|" + str("unjoined_seats" in d.get("overdue", {}))')" == "gap|False" \
   && "$(pyq "$s" '"daemon not reachable" in d["steps"]["unjoined_seats"]["reason"]')" == True ]] \
