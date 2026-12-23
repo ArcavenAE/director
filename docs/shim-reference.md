@@ -35,6 +35,13 @@ Broker credentials, all optional. Unset means an anonymous connection.
 | `DIRECTOR_NATS_CREDS` | path to a `.creds` file (NKey or JWT); the forward path, not wired at the Phase 0 broker |
 | `MARVEL_BUS_STATE` | the directory that holds `director.pass`, the seat password the shim reads when no credential is set; default `~/.marvel/state/nats` |
 
+With a user name set and no creds file, the shim's replies arrive on an inbox of
+its own, `_INBOX.<user>.` with any dot in the user name written as `~`, which a
+grant on `_INBOX.>` covers. Otherwise it uses the client library's `_INBOX.`.
+`cmd/director-mcp/bus-calls.tsv` lists the JetStream and KV calls the shim makes
+and the stream or bucket each one names; a test fails when the code and the list
+disagree.
+
 The global tier (R-86). Off unless the first is set; with it set the other
 two are required. The role is one of exactly two words.
 
