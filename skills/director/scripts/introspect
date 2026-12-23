@@ -24,8 +24,9 @@ one (a revision for not-installed and stale-page, the ask id for asks) and `-` w
   stale-page     the stalled-streams page is older than a commit; days since the ledger was written
   asks           REQUESTs with no ack past 15 minutes (director-mcp asks --json)
   weekly         only with --window week
-  for-filter     over supervisor seats (agentName ending -supervisor-gN-M): the shim's drop counter, each
-                 seat's latest, summed over the seats read; deliveries naming another seat; seats whose
+  for-filter     over supervisor seats (agentName ending -supervisor-gN-M) with a record in the window: the
+                 shim's drop counter (counted since the seat attached, so 0 again after a restart, whatever
+                 --since says), each seat's latest, summed over the seats read; deliveries naming another seat; seats whose
                  filter is off; and by name the seats with no counter read, a GAP and never a 0
 A source that cannot see prints `GAP <source> last <time> (<reason>)`, never a zero; that includes
 not-installed when every source it reads is unreadable.
@@ -44,10 +45,11 @@ store or a spill file: a path under nats-global, store or spill is skipped.
 
 The for-filter line reads two more things, in supervisor seats' transcripts only: the for_filter field of
 inbox_summary results (state and dropped), and, in wait_for_message results only, the first line of each
-message's content.data, matched against the FOR pattern director-mcp uses. A delivery counts when that line
-names a seat id with a generation and no name on it is this seat or a predecessor. A FOR line naming only
-roles, one that is not the first line, or a second FOR line is not counted. Only the count is kept: never
-the line, the addressee or any text.
+message's content.data, matched against the FOR pattern director-mcp uses. A delivery counts when it is not
+local mail, that line names a seat id with a generation, and nothing on it is this seat, a predecessor or
+its role address; one message counts once. A FOR line naming only roles, or one after a leading blank line,
+is not counted. A second FOR line is not read, so mail whose second line names this seat can count as
+another's. Only the count is kept: never the line, the addressee or any text.
 
 It reads, and quotes nothing. The only thing it writes is $DIRECTOR_STATE/introspector/records.jsonl
 (fixed fields; directory 700, file 600; refuses to append if either is wider; never inside a git
@@ -296,9 +298,43 @@ FOR_END = re.compile(r"[.;:](\s|$)")
 FOR_GEN = re.compile(r"-g[0-9]+(-[0-9]+)?$")
 
 
+FOR_JOINERS = ("and", "or", "only", "/")
+FOR_TICKET = re.compile(r"(?i)^i-[0-9]+$")
+GEN_PARTS = re.compile(r"^(.*?)-g[0-9]+(?:-([0-9]+))?$")
+
+
+def for_list(text):
+    """(names, prose) of a FOR line's text, as director-mcp's forList reads it: a comma-separated list whose first
+    element is names and whose later elements are names only while each run between joiners is one word."""
+    names, els = [], text.split(",")
+    for i, el in enumerate(els):
+        got, run = [], 0
+        for f in el.split():
+            f = f.rstrip(".;:")
+            if not f:
+                continue
+            if f in FOR_JOINERS:
+                run = 0
+                continue
+            run += 1
+            if i > 0 and (run > 1 or FOR_TICKET.match(f)):
+                if run == 1:
+                    names += got
+                return names, " ".join(els[i:]).split()
+            got.append(f)
+        names += got
+    return names, []
+
+
+def lineage(seat_id):
+    """(base, replica) of a seat id; the replica is None for a bare generation, both for no generation."""
+    m = GEN_PARTS.match(seat_id)
+    return (m.group(1), m.group(2)) if m else (seat_id, None)
+
+
 def names_another_seat(data, seat):
-    """True when the first line of data is a FOR line naming a seat id and no name on it is this seat or a
-    predecessor of it. Nothing of the line is kept."""
+    """True when the first line of data is a FOR line naming a seat id with a generation and nothing on it is
+    this seat, a predecessor of it or its role address. Nothing of the line is kept."""
     m = FOR_LINE.match(data.split("\n", 1)[0].rstrip("\r"))
     if not m:
         return False
@@ -306,19 +342,28 @@ def names_another_seat(data, seat):
     end = FOR_END.search(text)
     if end:
         text = text[:end.start()]
-    names = [w.strip(".;:").split("@", 1)[0].lower() for w in text.replace(",", " ").split()]
-
-    def stem(n):  # the id without its generation, the replica index kept
-        return FOR_GEN.sub(r"\1", n)
+    names, prose = for_list(text)
     me = seat.lower()
-    own = {me, stem(me), FOR_GEN.sub("", me)}
-    if any(n in own or (FOR_GEN.search(n) and stem(n) == stem(me)) for n in names):
+    base, replica = lineage(me)
+    role = re.match(r"^(.*)-(research-supervisor|supervisor)$", base)
+    own = {me, base} | ({f"role://{role.group(1)}/{role.group(2)}"} if role else set())
+
+    def mine(tok):
+        tok = tok.lower().split("@", 1)[0]
+        b, r = lineage(tok)
+        return tok in own or (bool(FOR_GEN.search(tok)) and b == base and (r is None or replica is None or r == replica))
+    if any(mine(n) for n in names):
         return False
-    return any(FOR_GEN.search(n) for n in names)
+    if any(w.strip(".,;:!?()[]\"'`").lower().split("@", 1)[0] in (me, base) for w in prose):
+        return False
+    return any(FOR_GEN.search(n.lower().split("@", 1)[0]) for n in names)
 
 
 def read_for_filter(short, text, ts, seat):
     """Update one supervisor seat's entry from an inbox_summary or wait_for_message result."""
+    if short == "wait_for_message" and text.startswith("Error: result"):
+        seat["unread"] += 1
+        return
     try:
         j = json.loads(text)
     except ValueError:
@@ -336,8 +381,11 @@ def read_for_filter(short, text, ts, seat):
         m = w.get("message") if isinstance(w, dict) else None
         content = m.get("content") if isinstance(m, dict) else None
         data = content.get("data") if isinstance(content, dict) else None
-        if isinstance(data, str) and names_another_seat(data, seat["name"]):
-            seat["other"] += 1
+        if w.get("tier") != "local" and isinstance(data, str) and names_another_seat(data, seat["name"]):
+            mid = m.get("message_id")
+            if mid is None or mid not in seat["counted"]:
+                seat["other"] += 1
+                seat["counted"].add(mid)
 
 
 def scan_file(path, since_s, week_s, tally, secrets, remote, seat):
@@ -373,6 +421,8 @@ def scan_file(path, since_s, week_s, tally, secrets, remote, seat):
                 tally["unreadable"] += sendish
                 continue
             period = ts >= since_s
+            if period and seat is not None:
+                seat["seen"] = True
             for b in c:
                 if not isinstance(b, dict):
                     continue
@@ -619,9 +669,11 @@ def scan_transcripts(cfg, since, t_now):
         else:
             seat = None
             if isinstance(nm, str) and SUPERVISOR.search(nm):
-                seat = supervisors.setdefault(nm, {"name": nm, "at": "", "state": None, "dropped": None, "other": 0})
+                seat = supervisors.setdefault(nm, {"name": nm, "at": "", "state": None, "dropped": None, "other": 0,
+                                                   "seen": False, "unread": 0, "counted": set()})
             if not scan_file(p, since_s, week_s, main, secrets, remote, seat):
                 main["files_unreadable"] += 1
+    supervisors = {n: v for n, v in supervisors.items() if v["seen"]}  # a replaced seat has no record in the window
     return main, research, secrets, excluded, len(files), supervisors
 
 
@@ -1057,8 +1109,9 @@ def line_for_filter(seats):
     off = [n for n in read if seats[n]["state"] != "on"]
     drops = sum(seats[n]["dropped"] for n in read)
     other = sum(v["other"] for v in seats.values())
+    unread = sum(v["unread"] for v in seats.values())
     parts = [f"drops {drops} ({len(read)} of {len(seats)} seats read)" if read else f"drops GAP (0 of {len(seats)} seats read)",
-             f"other-seat deliveries {other}", f"filter off: {seat_names(off) if off else 'none read as off'}"]
+             f"other-seat deliveries {other}" + (f" (GAP {unread} result(s) unread)" if unread else ""), f"filter off: {seat_names(off) if off else 'none read as off'}"]
     if missing:
         parts.append(f"GAP no counter: {seat_names(missing)}")
     ln = Line("for-filter", "", n=drops, d=len(read), band="over" if off or other else "none") if read else \

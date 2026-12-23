@@ -135,7 +135,9 @@ The skill's scripts (`dsi`, `dsx`, `dws`, `merge-guard`, `draft-sweep`, `dbi`, `
    Then run `${DIRECTOR_HOME:-$HOME/.director}/bin/introspect --since today`. It is a script, not a seat: it reads the
    runtime's own record (classifier denials, bus errors, components merged but not installed, disk, the stalled-streams
    page, undrained asks) and prints a header and at most 7 lines, each a fact with one id and the owner of the fix
-   by role. Show its output as it is under `Introspect:`; a source it cannot see prints a `GAP` line, which you show
+   by role, plus one `for-filter` line outside the 7 when it read a supervisor seat's transcript. For that line it
+   also reads the FOR filter's counter from `inbox_summary` results and the first line of each message delivered to
+   that seat, and keeps counts only. Show its output as it is under `Introspect:`; a source it cannot see prints a `GAP` line, which you show
    too and never read as zero. It exits 0 on every reading, and nothing in it needs an answer. Its bands are
    provisional (the header says until when), and `$DIRECTOR_STATE/introspector/records.jsonl` is history only.
    Then run `${DIRECTOR_HOME:-$HOME/.director}/bin/unattached` (read only: it kills and stops nothing). It lists the agent
