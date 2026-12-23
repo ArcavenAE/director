@@ -24,7 +24,8 @@ out="$root/out"
 mkdir -p "$out"
 
 # Put a checkout's cast-launch fixtures into a scratch tree: copy_fixtures <from> <to>.
-copy_fixtures() { mkdir -p "$2/sim/twin"; cp -Rp "$1/sim/twin/fixtures" "$2/sim/twin/"; }
+# Tracked files only: the scratch repo has no .gitignore, so an untracked file would be committed there.
+copy_fixtures() { git -C "$1" ls-files -z sim/twin/fixtures | tar -C "$1" --null -T - -cf - | tar -C "$2" -xf -; }
 
 # An untracked file beside the fixtures (a .DS_Store) must not reach the source repo.
 stray="$root/stray"; mkdir -p "$stray/sim/twin/fixtures" "$root/stray-out"
