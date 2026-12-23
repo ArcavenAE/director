@@ -377,23 +377,34 @@ An empty poll also carries `expired_unread` when the local inbox stream has
 aged past this seat's position: mail for the seat inside that gap may have
 expired unread, so the quiet is not proof of no mail. A seat can read the local
 inbox through several durables (its own subject's, its role's and, for a while,
-a predecessor's). The position is the later of the lowest last-delivered
-sequence among them and the end of the stream when all of them were last seen
-with nothing waiting, which the shim records on empty polls and on its
-inbox samples (the cue watcher's, or the heartbeat's). A caught-up seat is
-therefore not warned when only other seats' mail ages out. The position never
-moves past a gap that has not been reported: the stream is read again after the
-seat is seen with nothing waiting, so mail that expires during that look is not
-covered. It is a window of stream sequences
-and not a count, because the gap also holds other seats' mail, and it is
-reported once per gap. It is taken back when a predecessor's durable is taken
-on, and starts again when the stream has been deleted and made again. It is kept
-in memory, so after a shim restart an idle seat can see one warning although it
-lost nothing. A seat with a role can too, since an idle durable has delivered
-nothing; that repeats only while the seat is never seen with nothing waiting on
-any durable, as with mail left unmarked for days in handled mode. If the
-inheritance of a predecessor's mail runs out while late mail for it still waits,
-the next sample can cover it. A sender whose ask went unanswered resends.
+a predecessor's). The position is the later of two points: the lowest
+last-delivered sequence among them as of the shim's last look, and the end of the
+stream when all of them were last seen with nothing waiting. The shim looks on
+empty polls, as a poll returns, and on its inbox samples (the cue watcher's, or
+the heartbeat's). A look compares the position with the stream before it moves
+it, so mail delivered later cannot hide an earlier loss: a gap a look finds is
+kept, and the next empty poll reports it whatever has been read since. A
+caught-up seat is not warned when only other seats' mail ages out. The window is
+a range of stream sequences and not a count, because the gap also holds other
+seats' mail, and it is reported once per gap. The position is taken back when a
+predecessor's durable is taken on, and starts again when the stream has been
+deleted and made again. A sender whose ask went unanswered resends.
+
+Limits. The position and a recorded loss are kept in memory. After a restart the
+shim compares the stream with its predecessor's last acked sequence (the lower
+one of a role seat's), so a loss is still not reported when a later message had
+been delivered and acked past it, or when no predecessor position survives (none
+was ever acked, its durable is gone after 8 days, or `DIRECTOR_START` replaced
+it). The same comparison warns once after a restart although nothing was lost
+when the seat's last own mail is older than the stream's max age and only others'
+mail came since. After a crash, or while the old session still runs, a seat
+restarted before the old presence row lapses carries no floor, so mail that
+expired before the restart is not reported. A seat with a role can be warned
+although it lost nothing, since an idle durable has delivered nothing; that
+repeats only while the seat is never seen with nothing waiting on any durable, as
+with mail left unmarked for days in handled mode. If the inheritance of a
+predecessor's mail runs out while late mail for it still waits, the next sample
+can cover it.
 
 With global mode on, an empty poll also carries `global_expired_unread` when
 the hub stream this seat reads (`GLOBAL_TO_<cluster>`, or `GLOBAL_TO_DIRECTOR`
@@ -404,21 +415,24 @@ consumer info and the stream's info, so it needs no consumer listing, and a
 read that fails adds nothing. With the FOR filter on, an inbox sample where
 all the waiting global mail is mail the filter drops also counts as caught up.
 Deciding that lists the waiting mail, at most once every 30 s, or 5 s after a
-listing that could not decide. Once nothing waits, the filter is asked again,
-with a fresh roster, about every dropped message that coverage stands for, and
-only if all are still dropped does it become permanent; otherwise, or if the
-roster cannot be read, the loss is reported. The record holds at most 1000
-messages, nothing past it counts as covered, and it is kept in memory, so a
-restarted process covers none of it. The cost is that a seat can be warned about
-mail that was never its own, when the roster changes or cannot be read after the
-mail expired and before that look. With the cue running that is about one 2 s
-poll; a seat that samples nothing looks only at its next empty poll, which can be
-hours later. Coverage is also taken back when anything counts
-as waiting; after it is
-taken back the next sample may list at once, for example each time the seat's
-own mail arrives and is read while dropped mail waits. Mail kept
-for the seat because its failure notice could not be sent counts as waiting. The
-sender's side of a global send is not covered.
+listing that could not decide. The filter is asked again, with a fresh roster,
+about every dropped message that coverage stands for, once nothing waits and
+whenever the coverage is what hides a gap. Coverage becomes permanent only once
+nothing waits and all are still dropped; otherwise, or if the roster cannot be
+read, the loss is reported. A message naming a seat that has since left the
+roster sends the director the notice then, and is reported when it cannot be
+sent. The record holds at most 1000 messages, nothing past it counts as covered,
+and it is kept in memory, so a restarted process covers none of it. The cost is
+that a seat can be warned about mail that was never its own, when the roster
+changes or cannot be read after the mail expired and before that look. With the
+cue running that is about one 2 s poll; a seat that samples nothing looks only at
+its next poll, which can be hours later. A roster row that goes and returns
+between two looks is not seen, so mail that expired while it was gone is not
+reported. Coverage is also taken back when anything counts as waiting; after it
+is taken back the next sample may list at once, for example each time the seat's
+own mail arrives and is read while dropped mail waits. Mail kept for the seat
+because its failure notice could not be sent counts as waiting. The sender's side
+of a global send is not covered.
 
 With global mode on, the poll first takes a message already waiting, from
 the tier whose turn it is and then the other, flipping the turn every call,

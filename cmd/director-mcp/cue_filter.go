@@ -390,7 +390,8 @@ func (g *globalTier) stillDropped(ctx context.Context, envs []*Envelope) bool {
 	defer cancel()
 	roster := rosterOnce(g.forFilter.roster)
 	for _, e := range envs {
-		if drop, _, _, _ := g.forFilter.decideOff(pctx, e, roster); !drop {
+		drop, text, _, off := g.forFilter.decideOff(pctx, e, roster)
+		if !drop || (off && g.noticeOnce(pctx, e, text, noticeCueBudget) != nil) {
 			return false
 		}
 	}

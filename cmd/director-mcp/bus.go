@@ -556,6 +556,11 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 		b.roleCons = roleCons
 		b.roleLocal = localState{cfg: baseRole, acked: roleFloor, checked: time.Now()}
 	}
+	if spec.set() {
+		b.seedExpiry(0, 0)
+	} else {
+		b.seedExpiry(floor, roleFloor)
+	}
 	b.armInherit(ctx)
 	if spec.set() {
 		b.noteStart(spec.note("local"))
@@ -571,6 +576,31 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 		}
 	}
 	return b, nil
+}
+
+// seedExpiry sets the local expiry position from the durables just made. A
+// predecessor's floor outlives a restart where the new durable's delivered
+// sequence does not, since the server moves it up to the stream's first, so
+// mail that aged out in between shows against the floor. A role seat takes the
+// lower floor. A DIRECTOR_START floor is passed as 0 by the caller.
+func (b *Bus) seedExpiry(floor, roleFloor uint64) {
+	var infos []*jetstream.ConsumerInfo
+	for _, c := range b.localConsumers() {
+		if info := c.CachedInfo(); info != nil {
+			infos = append(infos, info)
+		}
+	}
+	if len(infos) == 0 {
+		return
+	}
+	pos := lowestDelivered(infos)
+	if floor > 0 {
+		pos = min(pos, floor)
+		if roleFloor > 0 {
+			pos = min(pos, roleFloor)
+		}
+	}
+	b.expiry.seed(pos)
 }
 
 // selfSubjects is what this session's durable reads: its own inbox, and its
@@ -1874,6 +1904,8 @@ type pollResult struct {
 // receiveTiered polls local first, then global, in slices until the budget is
 // spent. With the global tier off it is exactly the old single-tier poll.
 func (b *Bus) receiveTiered(ctx context.Context, timeout time.Duration) (pollResult, error) {
+	// Also here, for a caller that reads without toolWait.
+	defer b.lookExpiry(ctx)
 	if b.globalCfg == nil {
 		e, seq, err := b.receive(ctx, timeout)
 		var polled polledTiers
