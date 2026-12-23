@@ -23,6 +23,18 @@ home="$root/home"
 out="$root/out"
 mkdir -p "$out"
 
+# Put a checkout's cast-launch fixtures into a scratch tree: copy_fixtures <from> <to>.
+copy_fixtures() { mkdir -p "$2/sim/twin"; cp -Rp "$1/sim/twin/fixtures" "$2/sim/twin/"; }
+
+# An untracked file beside the fixtures (a .DS_Store) must not reach the source repo.
+stray="$root/stray"; mkdir -p "$stray/sim/twin/fixtures" "$root/stray-out"
+git init -q "$stray"; echo a >"$stray/sim/twin/fixtures/tracked"; git -C "$stray" add -A
+echo x >"$stray/sim/twin/fixtures/.DS_Store"
+copy_fixtures "$stray" "$root/stray-out"
+[[ -f "$root/stray-out/sim/twin/fixtures/tracked" && ! -e "$root/stray-out/sim/twin/fixtures/.DS_Store" ]] \
+  && ok "only tracked fixtures are copied into the source repo" \
+  || bad "an untracked file beside the fixtures was copied"
+
 # --- the source repo ----------------------------------------------------------
 # Commit A is this checkout's launcher and verify, so the verify step during
 # install runs the real verify against the real launcher as installed.
@@ -31,7 +43,7 @@ g() { git -C "$src" -c user.name=verify -c user.email=verify@example.invalid "$@
 mkdir -p "$src/sim/twin"
 git init -q -b main "$src"
 cp "$repo/sim/twin/cast-launch.sh" "$repo/sim/twin/cast-stubs.sh" "$repo/sim/twin/dismiss-devch" "$repo/sim/twin/claude-bedrock-launch" "$repo/sim/twin/verify-cast-launch.sh" "$src/sim/twin/"
-cp -Rp "$repo/sim/twin/fixtures" "$src/sim/twin/"
+copy_fixtures "$repo" "$src"
 g add -A && g commit -q -m A
 A="$(g rev-parse HEAD)"
 echo "# change B" >> "$src/sim/twin/cast-launch.sh"
