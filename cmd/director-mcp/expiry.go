@@ -21,11 +21,12 @@ import (
 // delivered stream sequence among them as of the last look, and it moves only
 // after that look compared it with the first sequence: a delivery made since
 // cannot hide a gap before it. A gap a look finds is kept until the next poll
-// reports it, with mail or without. The delivered sequence alone moves only when the seat gets mail
-// of its own, so a caught-up seat was warned once other seats' traffic aged out
-// (director#875). Mail inside the gap is gone and cannot be counted, and the
-// gap also holds other seats' mail, so the signal says "may have" and never
-// gives a count. It is reported once per gap: a later, wider gap reports again.
+// reports it, with mail or without. The delivered sequence alone moves only
+// when the seat gets mail of its own, so a caught-up seat was warned once other
+// seats' traffic aged out (director#875). Mail inside the gap is gone and
+// cannot be counted, and the gap also holds other seats' mail, so the signal
+// says "may have" and never gives a count. It is reported once per gap: a
+// later, wider gap reports again.
 type expiryWatch struct {
 	mu       sync.Mutex
 	reported uint64 // the first sequence the last report was made against
