@@ -466,7 +466,7 @@ Once K19 lands, step 4 is followed by `dws board-state` ("state first").
 
 ## Merging: the guard runs before every merge
 
-Before any merge you make or relay, run `${DIRECTOR_HOME:-$HOME/.director}/bin/merge-guard [--allow-base <branch>] <owner/repo> <n>`
+Before any merge you make or relay, run `${DIRECTOR_HOME:-$HOME/.director}/bin/merge-guard [--allow-base <branch>] [--allow-no-checks] <owner/repo> <n>`
 for that PR, and act only on its line:
 
 - `PROCEED ... @<sha>`: merge with `--match-head-commit <sha>`, so a push after
@@ -482,6 +482,10 @@ for that PR, and act only on its line:
   PRs were merged into their parents that way). Retarget the PR to the default
   branch. Only for a merge into a parent on purpose, pass
   `--allow-base <X>` with that exact base name; it waives this check alone.
+- `STOP no check ran`: the check list is empty, or every check-run is SKIPPED
+  or NEUTRAL, so nothing shows the change was tested. Only for a repo that has
+  no CI by design, pass `--allow-no-checks`; it waives this stop alone, never a
+  failed or pending check.
 - `STOP ...`: stop the merge run there and report the line. Never skip the PR
   and go on to the next. A skip is how a merge order gets inverted (R-152).
 

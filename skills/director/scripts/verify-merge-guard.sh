@@ -338,7 +338,7 @@ fi
 # The head commit read asks gh for the committer date only, not the whole commit and its files.
 grep -q -- "-q " "$fx/commit.args" 2>/dev/null && ok "the head commit read asks for the committer date only" \
   || bad "the head commit read is narrowed with -q" "args: $(cat "$fx/commit.args" 2>/dev/null)"
-fixture; echo '{"state":"OPEN","isDraft":false,"mergeStateStatus":"CLEAN","baseRefName":"main","headRefName":"feat/x","headRefOid":"abc1234def5678","statusCheckRollup":[],"author":{"login":"builder"},"commits":[{"oid":"abc1234def5678","committedDate":"2026-09-28T10:00:00Z"}],"labels":[]}' > "$fx/view.json"
+fixture; echo '{"state":"OPEN","isDraft":false,"mergeStateStatus":"CLEAN","baseRefName":"main","headRefName":"feat/x","headRefOid":"abc1234def5678","statusCheckRollup":['"$SUCCESS_RUN"'],"author":{"login":"builder"},"commits":[{"oid":"abc1234def5678","committedDate":"2026-09-28T10:00:00Z"}],"labels":[]}' > "$fx/view.json"
 expect_stop "a view with no reviews field: STOP" "reviews"
 
 # --- operator merge exclusions (R-153) ---------------------------------------------
@@ -431,7 +431,7 @@ fixture; echo '{"state":"OPEN","isDraft":false,"mergeStateStatus":"CLEAN","baseR
 expect_stop "labels that are not a list: STOP" "labels"
 fixture; echo '{"state":"OPEN","isDraft":false,"mergeStateStatus":"CLEAN","baseRefName":"main","headRefName":"feat/x","headRefOid":"abc1234def5678","statusCheckRollup":[],"author":{"login":"builder"},"commits":[],"reviews":[],"labels":[{"id":"x"}]}' > "$fx/view.json"
 expect_stop "a label with no name: STOP" "label"
-fixture; echo '{"state":"OPEN","isDraft":false,"mergeStateStatus":"CLEAN","baseRefName":"main","headRefName":"feat/x","headRefOid":"abc1234def5678","statusCheckRollup":[],"author":{"login":"builder"},"commits":[],"reviews":[],"labels":[]}' > "$fx/view.json"
+fixture; echo '{"state":"OPEN","isDraft":false,"mergeStateStatus":"CLEAN","baseRefName":"main","headRefName":"feat/x","headRefOid":"abc1234def5678","statusCheckRollup":['"$SUCCESS_RUN"'],"author":{"login":"builder"},"commits":[],"reviews":[],"labels":[]}' > "$fx/view.json"
 excl org/repo "acu.update" > "$fx/rulings.jsonl"
 expect_stop "labels read as an empty list but no review approves the head: STOP, never a pass" "no approval"
 
