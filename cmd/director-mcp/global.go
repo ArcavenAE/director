@@ -671,6 +671,12 @@ func (g *globalTier) createGlobalDurable(ctx context.Context, cfg jetstream.Cons
 	g.noteAcked(floor)
 	if info := cons.CachedInfo(); info != nil {
 		g.noteAcked(info.AckFloor.Stream)
+		// As in seedExpiry: the predecessor's floor, where there is one.
+		pos := info.Delivered.Stream
+		if floor > 0 {
+			pos = min(pos, floor)
+		}
+		g.expiry.seed(pos)
 	}
 	g.mu.Lock()
 	g.checked = time.Now()

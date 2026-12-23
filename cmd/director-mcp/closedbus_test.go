@@ -97,7 +97,7 @@ func TestTheClosedResultNamesTheRefusalThatEndedTheConnection(t *testing.T) {
 	// it has finished with the package-level report function before the test
 	// restores it.
 	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-		if names, _ := reports.snapshot(); len(names) > 0 {
+		if names, _ := reports.snapshot("closedbus-refused"); len(names) > 0 {
 			break
 		}
 	}

@@ -50,7 +50,8 @@ ask to that open row; --no-row writes the ask alone. If the row cannot be writte
 command exits 1 saying so.
 `dws ask-close I-<n> --as answered|carded|not-an-ask|superseded|folded [--ref R] [--reason T]` records how it ended (a not-an-ask
 needs a reason; superseded and folded need a --ref naming what replaced or absorbed the ask; there is no relayed kind, so a relayed ask is closed by hand with --as answered --ref); the close
-is a row with an event key in the same file and mints nothing, and `dws asks` shows it in a closed column.
+is a row with an event key in the same file and mints nothing, and `dws asks` shows it in a closed column. A close row of kind done or noted, written
+before these kinds were fixed, reads as answered and is flagged legacy (closed_legacy in --json).
 The id then travels: relay-log append --ask I-<n> [--kind K], card-ingest parse --intake I-<n>
 (desk-snapshot keeps it per card), and an intake:I-<n> link on a row (a typed link, set with
 `link` or `open --link`; the name differs from ask:, which is a Desk card id). `dws asks
@@ -1384,6 +1385,9 @@ def read_asks(path=None):
 
 CLOSE_KINDS = ("answered", "carded", "not-an-ask", "superseded", "folded")
 REF_KINDS = ("superseded", "folded")
+# Kinds written before CLOSE_KINDS was fixed. They were real closes, so they are read as these; ask-close
+# does not accept them, and the rows are left as written.
+LEGACY_CLOSE_KINDS = {"done": "answered", "noted": "answered"}
 
 
 def read_closes(path=None):
@@ -1400,9 +1404,14 @@ def read_closes(path=None):
                 e = json.loads(line.decode("utf-8"))
             except ValueError:
                 continue
-            if (isinstance(e, dict) and e.get("event") == "close" and isinstance(e.get("ask_id"), str)
-                    and INTAKE_ID.match(e["ask_id"]) and e.get("as") in CLOSE_KINDS):
+            if not (isinstance(e, dict) and e.get("event") == "close" and isinstance(e.get("ask_id"), str)
+                    and INTAKE_ID.match(e["ask_id"])):
+                continue
+            kind = e.get("as")
+            if kind in CLOSE_KINDS:
                 out.setdefault(e["ask_id"], e)
+            elif isinstance(kind, str) and kind in LEGACY_CLOSE_KINDS:
+                out.setdefault(e["ask_id"], dict(e, **{"as": LEGACY_CLOSE_KINDS[kind], "legacy": kind}))
     return out
 
 
@@ -1538,13 +1547,16 @@ def cmd_asks(a):
                     "relay": join([f"R-{n}" for n in sorted(set(relays_of.get(i, [])))]),
                     "row": join(sorted(rows_of.get(i, []))),
                     "closed": closes[i]["as"] if i in closes else NONE})
+        if i in closes and closes[i].get("legacy") in LEGACY_CLOSE_KINDS:
+            out[-1]["closed_legacy"] = closes[i]["legacy"]
     if a.json:
         json.dump(out, sys.stdout, indent=2, ensure_ascii=False, sort_keys=True)
         print()
         return
     cols = ("ask", "received_at", "card", "answered_at", "relay", "row", "closed")
     keys = ("ask_id", "received_at", "card", "answered_at", "relay", "row", "closed")
-    table = [cols] + [tuple(r[k] for k in keys) for r in out]
+    table = [cols] + [tuple(r[k] + (" (legacy)" if k == "closed" and "closed_legacy" in r else "") for k in keys)
+                      for r in out]
     widths = [max(len(c[i]) for c in table) for i in range(len(cols))]
     for row in table:
         print("  ".join(c.ljust(w) for c, w in zip(row, widths)).rstrip())

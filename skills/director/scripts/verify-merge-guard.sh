@@ -61,11 +61,11 @@ review() { # login state submittedAt [commit-oid]
     "$1" "$2" "$3" "${4:-abc1234def5678}"
 }
 GOOD_REVIEW="$(review reviewer APPROVED 2026-09-28T11:00:00Z)"
-view() { # state draft merge-state [rollup-json]; LABELS is the label names, comma separated
+view() { # state draft merge-state [rollup-json, default one SUCCESS run]; LABELS is the label names, comma separated
   local labels="" l list="${LABELS-}"
   for l in ${list//,/ }; do labels="${labels:+$labels,}{\"name\":\"$l\"}"; done
   printf '{"state":"%s","isDraft":%s,"mergeStateStatus":"%s","baseRefName":"%s","headRefName":"%s","headRefOid":"abc1234def5678","statusCheckRollup":%s,"author":{"login":"builder"},"commits":[{"oid":"0000000old","committedDate":"2026-09-27T09:00:00Z"},{"oid":"abc1234def5678","committedDate":"%s"}],"reviews":[%s],"labels":[%s]}\n' \
-    "$1" "$2" "$3" "${BASE-main}" "${HEAD_REF-feat/x}" "${4:-[]}" "$HEAD_AT" "${REVIEWS-$GOOD_REVIEW}" "$labels"
+    "$1" "$2" "$3" "${BASE-main}" "${HEAD_REF-feat/x}" "${4:-[$SUCCESS_RUN]}" "$HEAD_AT" "${REVIEWS-$GOOD_REVIEW}" "$labels"
 }
 SUCCESS_RUN='{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}'
 SKIPPED_RUN='{"__typename":"CheckRun","name":"harden","status":"COMPLETED","conclusion":"SKIPPED"}'
@@ -129,12 +129,6 @@ expect_stop() { # name, text the STOP line must carry
 fixture; view OPEN false CLEAN "[$SUCCESS_RUN,$SKIPPED_RUN,$GREEN_STATUS]" > "$fx/view.json"
 expect_proceed "CLEAN, open, not draft, checks passing, no child: PROCEED with the head sha"
 
-fixture; view OPEN false CLEAN > "$fx/view.json"
-expect_proceed "CLEAN with no checks reported: PROCEED (CLEAN already covers required checks)"
-grep -q "CLEAN, no checks configured, approved" "$fx/out" && ! grep -q "check(s) passing" "$fx/out" \
-  && ok "an empty rollup says 'no checks configured', never '0 check(s) passing'" \
-  || bad "an empty rollup says 'no checks configured', never '0 check(s) passing'" "$(cat "$fx/out")"
-
 # --- UNKNOWN fails closed ---------------------------------------------------------
 fixture; view OPEN false UNKNOWN > "$fx/view.json"
 expect_stop "UNKNOWN that never resolves: STOP" "UNKNOWN"
@@ -180,20 +174,121 @@ fixture; view OPEN false CLEAN "[$PENDING_RUN]" > "$fx/view.json"
 expect_stop "a check still running: STOP" "IN_PROGRESS"
 fixture; view OPEN false CLEAN "null" > "$fx/view.json"
 expect_stop "a check rollup that is not a list: STOP" "check"
-# A rollup whose only check-runs are SKIPPED or NEUTRAL means nothing ran (a PR that conflicts with
-# its base runs no pull_request workflow, and its one check-run can be a skipped one). It is not a pass.
+# A rollup that is empty, or whose only check-runs are SKIPPED or NEUTRAL, means no check ran (a PR
+# that conflicts with its base runs no pull_request workflow, and a branch with no required checks is
+# CLEAN with nothing tested). It is not a pass (aae-orc-z73jw). --allow-no-checks is the explicit
+# answer for a repo that has no CI by design.
 NEUTRAL_RUN='{"__typename":"CheckRun","name":"advisory","status":"COMPLETED","conclusion":"NEUTRAL"}'
+no_check_shapes=(
+  "an empty rollup|[]"
+  "only a SKIPPED check-run|[$SKIPPED_RUN]"
+  "only a NEUTRAL check-run|[$NEUTRAL_RUN]"
+  "a SKIPPED and a NEUTRAL check-run|[$SKIPPED_RUN,$NEUTRAL_RUN]"
+)
+for shape in "${no_check_shapes[@]}"; do
+  fixture; view OPEN false CLEAN "${shape#*|}" > "$fx/view.json"
+  expect_stop "${shape%%|*}: STOP, no check ran" "no check ran"
+  fixture; view OPEN false CLEAN "${shape#*|}" > "$fx/view.json"
+  FLAGS="--allow-no-checks" expect_proceed "${shape%%|*} with --allow-no-checks: PROCEED"
+  grep -q "no check ran (allowed by --allow-no-checks)" "$fx/out" && ! grep -q "check(s) passing" "$fx/out" \
+    && ok "${shape%%|*}: the PROCEED line says no check ran and that the flag allowed it" \
+    || bad "${shape%%|*}: the PROCEED line says no check ran and that the flag allowed it" "$(cat "$fx/out")"
+done
+# The flag waives the no-check stop alone: never a failed or a pending check, nor any other stop.
+fixture; view OPEN false CLEAN "[$SKIPPED_RUN,$FAILED_RUN]" > "$fx/view.json"
+FLAGS="--allow-no-checks" expect_stop "--allow-no-checks does not pass a failed check" "ci.*FAILURE"
+fixture; view OPEN false CLEAN "[$NEUTRAL_RUN,$PENDING_RUN]" > "$fx/view.json"
+FLAGS="--allow-no-checks" expect_stop "--allow-no-checks does not pass a pending check" "IN_PROGRESS"
+fixture; view OPEN false CLEAN '[{"__typename":"StatusContext","context":"legacy","state":"PENDING"}]' > "$fx/view.json"
+FLAGS="--allow-no-checks" expect_stop "--allow-no-checks does not pass a pending status context" "legacy PENDING"
+fixture; view OPEN false CLEAN "null" > "$fx/view.json"
+FLAGS="--allow-no-checks" expect_stop "--allow-no-checks does not pass an unreadable rollup" "not a list"
+fixture; view OPEN false BLOCKED "[]" > "$fx/view.json"
+FLAGS="--allow-no-checks" expect_stop "--allow-no-checks does not pass a BLOCKED merge state" "BLOCKED"
+fixture; REVIEWS="" view OPEN false CLEAN "[]" > "$fx/view.json"
+FLAGS="--allow-no-checks" expect_stop "--allow-no-checks does not waive the approval" "no approval"
+fixture; view OPEN false CLEAN "[]" > "$fx/view.json"; echo '[{"number":9}]' > "$fx/list.json"
+FLAGS="--allow-no-checks" expect_keep "--allow-no-checks with a stacked child: PROCEED-KEEP-BRANCH" "#9"
+fixture; view OPEN false CLEAN > "$fx/view.json"
+FLAGS="--allow-no-checks" expect_proceed "--allow-no-checks on a PR whose checks ran: PROCEED"
+grep -q "1 check(s) passing" "$fx/out" && ! grep -q "allowed by --allow-no-checks" "$fx/out" \
+  && ok "the flag is not named when a check ran" || bad "the flag is not named when a check ran" "$(cat "$fx/out")"
+fixture; view OPEN false CLEAN "[$GREEN_STATUS]" > "$fx/view.json"
+expect_proceed "a SUCCESS status context alone: PROCEED"
+fixture; view OPEN false CLEAN "[$SUCCESS_RUN,$NEUTRAL_RUN]" > "$fx/view.json"
+expect_proceed "a SUCCESS beside a NEUTRAL check-run: PROCEED"
+grep -q "2 check(s) passing" "$fx/out" && ok "a NEUTRAL beside a SUCCESS is still counted" || bad "a NEUTRAL beside a SUCCESS is still counted" "$(cat "$fx/out")"
+# An answer the guard cannot read never reaches the waiver (director#884 review). Only a check-run
+# with a name and a status, and a status context with a context and a state, are read; anything
+# else STOPs, and so does a jq read of the checks that fails, with the flag or without it.
+unreadable_shapes=(
+  "a bare value ahead of a failed run|[\"x\",$FAILED_RUN]"
+  "an unknown type that says SUCCESS|[{\"__typename\":\"Other\",\"name\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}]"
+  "no type|[{\"name\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}]"
+  "a check-run with no name|[{\"__typename\":\"CheckRun\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}]"
+  "a check-run with no status|[{\"__typename\":\"CheckRun\",\"name\":\"ci\",\"conclusion\":\"SUCCESS\"}]"
+  "a status context with no context|[{\"__typename\":\"StatusContext\",\"state\":\"SUCCESS\"}]"
+)
+for shape in "${unreadable_shapes[@]}"; do
+  fixture; view OPEN false CLEAN "${shape#*|}" > "$fx/view.json"
+  expect_stop "${shape%%|*}: STOP, the checks cannot be read" "cannot read the checks"
+  fixture; view OPEN false CLEAN "${shape#*|}" > "$fx/view.json"
+  FLAGS="--allow-no-checks" expect_stop "${shape%%|*} with --allow-no-checks: STOP" "cannot read the checks"
+done
+# A check-run's status and conclusion must be known and agree (director#884 review): a status GitHub
+# defines, a conclusion that is text, null or absent, and COMPLETED for a passing conclusion.
+run_with() { printf '[{"__typename":"CheckRun","name":"ci","status":%s,"conclusion":%s}]' "$1" "$2"; }
+disagreeing_runs=(
+  "QUEUED with SUCCESS|$(run_with '"QUEUED"' '"SUCCESS"')"
+  "IN_PROGRESS with NEUTRAL|$(run_with '"IN_PROGRESS"' '"NEUTRAL"')"
+  "PENDING with SKIPPED|$(run_with '"PENDING"' '"SKIPPED"')"
+  "an unknown status|$(run_with '"DONE"' '"SUCCESS"')"
+  "a conclusion that is a list|$(run_with '"COMPLETED"' '["SUCCESS"]')"
+  "a conclusion that is a number|$(run_with '"COMPLETED"' '1')"
+  "a conclusion that is false|$(run_with '"COMPLETED"' 'false')"
+)
+for shape in "${disagreeing_runs[@]}"; do
+  fixture; view OPEN false CLEAN "${shape#*|}" > "$fx/view.json"
+  expect_stop "${shape%%|*}: STOP, the checks cannot be read" "cannot read the checks"
+  fixture; view OPEN false CLEAN "${shape#*|}" > "$fx/view.json"
+  FLAGS="--allow-no-checks" expect_stop "${shape%%|*} with --allow-no-checks: STOP" "cannot read the checks"
+done
+# gh gives a running check an empty conclusion. That is not passing, never unreadable.
+for st in QUEUED IN_PROGRESS WAITING PENDING REQUESTED COMPLETED; do
+  fixture; view OPEN false CLEAN "$(run_with "\"$st\"" '""')" > "$fx/view.json"
+  FLAGS="--allow-no-checks" expect_stop "$st with an empty conclusion: STOP as not passing" "checks not passing"
+done
+# A jq that fails on one read of the checks. The stub fails when an argument holds JQ_FAIL and
+# otherwise runs the real jq. Each needle is text of one read's program.
+real_jq="$(PATH=/usr/bin:/bin command -v jq)"
+printf '#!/usr/bin/env bash\nif [[ -n "${JQ_FAIL-}" ]]; then for a in "$@"; do [[ "$a" == *"$JQ_FAIL"* ]] && { echo "jq: stub failure" >&2; exit 5; }; done; fi\nexec "%s" "$@"\n' "$real_jq" > "$root/bin/jq"
+chmod +x "$root/bin/jq"
+jq_reads=(
+  'the entry-shape read|"CheckRun"'
+  'the not-passing read|select(.state != "SUCCESS")'
+  'the ran count|!= "SKIPPED"'
+  'the success count|.conclusion == "SUCCESS"'
+)
+for r in "${jq_reads[@]}"; do
+  fixture; view OPEN false CLEAN "[$SUCCESS_RUN]" > "$fx/view.json"
+  JQ_FAIL="${r#*|}" expect_stop "${r%%|*} fails: STOP" "cannot read the checks"
+  fixture; view OPEN false CLEAN "[$SKIPPED_RUN]" > "$fx/view.json"
+  JQ_FAIL="${r#*|}" FLAGS="--allow-no-checks" expect_stop "${r%%|*} fails with --allow-no-checks: STOP" "cannot read the checks"
+done
+# The total count is read only with no success and no flag.
 fixture; view OPEN false CLEAN "[$SKIPPED_RUN]" > "$fx/view.json"
-expect_stop "only a SKIPPED check-run: STOP, no check ran" "no check ran"
-# NEUTRAL keeps its current reading (it passes); whether it should is a question for director.
-# These two pin today's behavior: a NEUTRAL check-run alone proceeds, and a NEUTRAL beside a SKIPPED
-# one proceeds with only the NEUTRAL counted.
-fixture; view OPEN false CLEAN "[$NEUTRAL_RUN]" > "$fx/view.json"
-expect_proceed "only a NEUTRAL check-run: PROCEED (NEUTRAL still passes)"
-grep -q "1 check(s) passing" "$fx/out" && ok "a lone NEUTRAL check-run counts as 1" || bad "a lone NEUTRAL check-run counts as 1" "$(cat "$fx/out")"
-fixture; view OPEN false CLEAN "[$SKIPPED_RUN,$NEUTRAL_RUN]" > "$fx/view.json"
-expect_proceed "a SKIPPED and a NEUTRAL check-run: PROCEED on the NEUTRAL one"
-grep -q "1 check(s) passing" "$fx/out" && ok "a SKIPPED beside a NEUTRAL counts only the NEUTRAL" || bad "a SKIPPED beside a NEUTRAL counts only the NEUTRAL" "$(cat "$fx/out")"
+JQ_FAIL='.statusCheckRollup | length' expect_stop "the total count fails: STOP" "cannot read the checks"
+excl() { printf '{"kind":"exclusion","repo":"%s","label":"%s"}\n' "$1" "$2"; }
+# The label-name, change-request and check-suite time reads each STOP when jq fails (aae-orc-1nitd).
+fixture; LABELS="acu.update" view OPEN false CLEAN > "$fx/view.json"; excl org/repo "acu.update" > "$fx/rulings.jsonl"
+JQ_FAIL='.labels[].name' expect_stop "a failed label-name read: STOP" "jq failed"
+fixture; REVIEWS="$GOOD_REVIEW,$(review other CHANGES_REQUESTED 2026-09-28T12:00:00Z)" view OPEN false CLEAN > "$fx/view.json"
+JQ_FAIL='select(.state == "CHANGES_REQUESTED")' expect_stop "a failed change-request read: STOP" "jq failed"
+fixture; REVIEWS="$(review reviewer APPROVED 2026-09-28T10:30:00Z)" view OPEN false CLEAN > "$fx/view.json"
+suites 2026-09-28T11:00:00Z > "$fx/suites.json"
+JQ_FAIL='.check_suites[].created_at' expect_stop "a failed check-suite time read: STOP" "jq failed"
+fixture; rc=0; guard --allow-no-checks --allow-no-checks org/repo 7 || rc=$?
+[[ $rc -eq 2 ]] && ok "--allow-no-checks twice is a usage error" || bad "allow-no-checks twice" "rc=$rc $(cat "$fx/out")"
 fixture; view OPEN false CLEAN "[$SUCCESS_RUN,$SKIPPED_RUN]" > "$fx/view.json"
 expect_proceed "a SUCCESS beside a SKIPPED check-run: PROCEED"
 grep -q "1 check(s) passing" "$fx/out" && ok "the PROCEED line counts only the check that ran" || bad "the PROCEED line counts only the check that ran" "$(cat "$fx/out")"
@@ -312,11 +407,10 @@ fi
 # The head commit read asks gh for the committer date only, not the whole commit and its files.
 grep -q -- "-q " "$fx/commit.args" 2>/dev/null && ok "the head commit read asks for the committer date only" \
   || bad "the head commit read is narrowed with -q" "args: $(cat "$fx/commit.args" 2>/dev/null)"
-fixture; echo '{"state":"OPEN","isDraft":false,"mergeStateStatus":"CLEAN","baseRefName":"main","headRefName":"feat/x","headRefOid":"abc1234def5678","statusCheckRollup":[],"author":{"login":"builder"},"commits":[{"oid":"abc1234def5678","committedDate":"2026-09-28T10:00:00Z"}],"labels":[]}' > "$fx/view.json"
+fixture; echo '{"state":"OPEN","isDraft":false,"mergeStateStatus":"CLEAN","baseRefName":"main","headRefName":"feat/x","headRefOid":"abc1234def5678","statusCheckRollup":['"$SUCCESS_RUN"'],"author":{"login":"builder"},"commits":[{"oid":"abc1234def5678","committedDate":"2026-09-28T10:00:00Z"}],"labels":[]}' > "$fx/view.json"
 expect_stop "a view with no reviews field: STOP" "reviews"
 
 # --- operator merge exclusions (R-153) ---------------------------------------------
-excl() { printf '{"kind":"exclusion","repo":"%s","label":"%s"}\n' "$1" "$2"; }
 
 fixture; LABELS="acu.update" view OPEN false CLEAN > "$fx/view.json"; excl org/repo "acu.update" > "$fx/rulings.jsonl"
 expect_stop "an excluded PR (repo and label match): STOP naming the exclusion" "excluded"
@@ -405,7 +499,7 @@ fixture; echo '{"state":"OPEN","isDraft":false,"mergeStateStatus":"CLEAN","baseR
 expect_stop "labels that are not a list: STOP" "labels"
 fixture; echo '{"state":"OPEN","isDraft":false,"mergeStateStatus":"CLEAN","baseRefName":"main","headRefName":"feat/x","headRefOid":"abc1234def5678","statusCheckRollup":[],"author":{"login":"builder"},"commits":[],"reviews":[],"labels":[{"id":"x"}]}' > "$fx/view.json"
 expect_stop "a label with no name: STOP" "label"
-fixture; echo '{"state":"OPEN","isDraft":false,"mergeStateStatus":"CLEAN","baseRefName":"main","headRefName":"feat/x","headRefOid":"abc1234def5678","statusCheckRollup":[],"author":{"login":"builder"},"commits":[],"reviews":[],"labels":[]}' > "$fx/view.json"
+fixture; echo '{"state":"OPEN","isDraft":false,"mergeStateStatus":"CLEAN","baseRefName":"main","headRefName":"feat/x","headRefOid":"abc1234def5678","statusCheckRollup":['"$SUCCESS_RUN"'],"author":{"login":"builder"},"commits":[],"reviews":[],"labels":[]}' > "$fx/view.json"
 excl org/repo "acu.update" > "$fx/rulings.jsonl"
 expect_stop "labels read as an empty list but no review approves the head: STOP, never a pass" "no approval"
 

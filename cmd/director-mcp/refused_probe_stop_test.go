@@ -52,14 +52,18 @@ func startRefusedProbe(t *testing.T) {
 }
 
 func TestAProbeDoesNotOutliveTheTestThatStartedIt(t *testing.T) {
-	oldDial, oldPol, oldExit := refusedDial, refusedProbePolicy, refusedExit
-	t.Cleanup(func() { refusedDial, refusedProbePolicy, refusedExit = oldDial, oldPol, oldExit })
+	oldDial, oldPol, oldExit := refusedDial, refusedProbePolicy, refusedExitHook.Load()
+	t.Cleanup(func() {
+		refusedDial, refusedProbePolicy = oldDial, oldPol
+		refusedExitHook.Store(oldExit)
+	})
 	// The subtest ends with its cleanup, which gives the real exit back. The bound
 	// is left short on purpose: it stands for the real 5 minutes passing while a
 	// later test runs.
 	t.Run("starts a probe", startRefusedProbe)
 	var exited atomic.Bool
-	refusedExit = func(int) { exited.Store(true) }
+	note := func(int) { exited.Store(true) }
+	refusedExitHook.Store(&note)
 	time.Sleep(3 * time.Second)
 	if exited.Load() {
 		t.Fatal("a probe left running by an earlier test called the exit")
