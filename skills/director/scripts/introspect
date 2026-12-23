@@ -46,8 +46,8 @@ store or a spill file: a path under nats-global, store or spill is skipped.
 The for-filter line reads two more things, in supervisor seats' transcripts only: the for_filter field of
 inbox_summary results (state and dropped), and, in wait_for_message results only, the first line of each
 message's content.data, matched against the FOR pattern director-mcp uses. A delivery counts when it is not
-local mail, that line names a seat id with a generation, and nothing on it is this seat, a predecessor or
-its role address; one message counts once. A FOR line naming only roles, or one after a leading blank line,
+local mail, that line names a seat id with a generation, and nothing on it is this seat, a predecessor,
+its role address or its role word (bare or at this cluster); one message counts once. A FOR line naming only roles, or one after a leading blank line,
 is not counted. A second FOR line is not read, so mail whose second line names this seat can count as
 another's. Only the count is kept: never the line, the addressee or any text.
 
@@ -332,9 +332,10 @@ def lineage(seat_id):
     return (m.group(1), m.group(2)) if m else (seat_id, None)
 
 
-def names_another_seat(data, seat):
+def names_another_seat(data, seat, host):
     """True when the first line of data is a FOR line naming a seat id with a generation and nothing on it is
-    this seat, a predecessor of it or its role address. Nothing of the line is kept."""
+    this seat, a predecessor of it, its role address or its role word (bare or at this cluster).
+    Nothing of the line is kept."""
     m = FOR_LINE.match(data.split("\n", 1)[0].rstrip("\r"))
     if not m:
         return False
@@ -345,11 +346,13 @@ def names_another_seat(data, seat):
     names, prose = for_list(text)
     me = seat.lower()
     base, replica = lineage(me)
-    role = re.match(r"^(.*)-(research-supervisor|supervisor)$", base)
+    role = re.match(r"^(.*?)-(research-supervisor|supervisor)$", base)
     own = {me, base} | ({f"role://{role.group(1)}/{role.group(2)}"} if role else set())
 
     def mine(tok):
-        tok = tok.lower().split("@", 1)[0]
+        tok, _, cluster = tok.lower().partition("@")
+        if role and tok == role.group(2) and cluster in ("", host.lower()):
+            return True
         b, r = lineage(tok)
         return tok in own or (bool(FOR_GEN.search(tok)) and b == base and (r is None or replica is None or r == replica))
     if any(mine(n) for n in names):
@@ -378,11 +381,13 @@ def read_for_filter(short, text, ts, seat):
         return
     ms = j.get("messages") if "messages" in j else [j]
     for w in ms if isinstance(ms, list) else []:
-        m = w.get("message") if isinstance(w, dict) else None
+        if not isinstance(w, dict):
+            continue
+        m = w.get("message")
         content = m.get("content") if isinstance(m, dict) else None
         data = content.get("data") if isinstance(content, dict) else None
-        if w.get("tier") != "local" and isinstance(data, str) and names_another_seat(data, seat["name"]):
-            mid = m.get("message_id")
+        if w.get("tier") != "local" and isinstance(data, str) and names_another_seat(data, seat["name"], seat["host"]):
+            mid = m.get("message_id") if isinstance(m.get("message_id"), str) else None
             if mid is None or mid not in seat["counted"]:
                 seat["other"] += 1
                 seat["counted"].add(mid)
@@ -670,7 +675,7 @@ def scan_transcripts(cfg, since, t_now):
             seat = None
             if isinstance(nm, str) and SUPERVISOR.search(nm):
                 seat = supervisors.setdefault(nm, {"name": nm, "at": "", "state": None, "dropped": None, "other": 0,
-                                                   "seen": False, "unread": 0, "counted": set()})
+                                                   "seen": False, "unread": 0, "counted": set(), "host": cfg["host"]})
             if not scan_file(p, since_s, week_s, main, secrets, remote, seat):
                 main["files_unreadable"] += 1
     supervisors = {n: v for n, v in supervisors.items() if v["seen"]}  # a replaced seat has no record in the window
