@@ -149,3 +149,54 @@ func TestMailOfAPredecessorThatAckedNothingIsReported(t *testing.T) {
 		t.Fatal("the predecessor's mail expired after adoption and no poll said so")
 	}
 }
+
+// A look that began before an adoption does not raise the position again after it.
+func TestLookBegunBeforeAnAdoptionLeavesThePosition(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	bus, js := caughtUpSeat(t, ctx)
+	publishOwn(t, ctx, js, "m")
+	batch, err := bus.cons().Fetch(1) // delivered moves with no look
+	if err != nil {
+		t.Fatal(err)
+	}
+	for m := range batch.Messages() {
+		if err := m.DoubleAck(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n := 0
+	bus.expiry.check(ctx, bus.js, "AGENT_INBOX", hookConsumer{Consumer: bus.cons(), calls: &n, after: func(int) {
+		bus.expiry.adopt(0)
+	}})
+	if n != 1 {
+		t.Fatalf("control: the durable was read %d times, want 1", n)
+	}
+	if bus.expiry.pos != 1 {
+		t.Fatalf("a look begun before the adoption raised the position to %d", bus.expiry.pos)
+	}
+}
+
+// A new stream's mail is compared from its start, not from what was delivered.
+func TestLossInANewStreamBeforeItsFirstLookIsReported(t *testing.T) {
+	var w expiryWatch
+	w.sync(time.Unix(1000, 0))
+	w.note("AGENT_INBOX", 1, 500, time.Minute)
+	remade := time.Unix(2000, 0)
+	w.sync(remade)
+	if note := w.note("AGENT_INBOX", 4, 6, time.Minute); !strings.Contains(note, "sequences 1 to 3 ") {
+		t.Fatalf("mail expired in the new stream before the first look: %q", note)
+	}
+}
+
+// A slow look of an old stream does not take the watch back to it.
+func TestAnOlderStreamDoesNotReplaceANewerOne(t *testing.T) {
+	var w expiryWatch
+	old, remade := time.Unix(1000, 0), time.Unix(2000, 0)
+	w.sync(old)
+	w.sync(remade)
+	w.sync(old)
+	if !w.created.Equal(remade) {
+		t.Fatal("an older stream replaced the newer one")
+	}
+}
