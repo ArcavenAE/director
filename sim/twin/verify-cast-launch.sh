@@ -2128,7 +2128,7 @@ done
 # handed, so the case checks which role id reached it. It carries no scope, and
 # as a worker it holds no global address.
 if cast daily-sweep "${GLOBAL_ON[@]}"; then
-  grep -q "stub slice for worker" "$root/out/claude.args" \
+  grep -qx "stub slice for worker" "$root/out/claude.args" \
     && ok "daily-sweep: slices the worker role" \
     || bad "daily-sweep: slices the worker role" "$(grep -o 'stub slice for [^ ]*' "$root/out/claude.args" | head -1)"
   grep -q "recorded by the supervisor" "$root/out/claude.args" \
@@ -2149,7 +2149,7 @@ fi
 # handed, so the case checks which role id reached it. It carries no scope, and
 # as a worker it holds no global address.
 if cast musthaq-pr-watch "${GLOBAL_ON[@]}"; then
-  grep -q "stub slice for worker" "$root/out/claude.args" \
+  grep -qx "stub slice for worker" "$root/out/claude.args" \
     && ok "musthaq-pr-watch: slices the worker role" \
     || bad "musthaq-pr-watch: slices the worker role" "$(grep -o 'stub slice for [^ ]*' "$root/out/claude.args" | head -1)"
   grep -q "recorded by the supervisor" "$root/out/claude.args" \
@@ -2169,7 +2169,7 @@ fi
 # role it was handed, so the case checks which role id reached it. As a worker
 # it holds no global address.
 if cast beadle-board-refresh "${GLOBAL_ON[@]}"; then
-  grep -q "stub slice for worker" "$root/out/claude.args" \
+  grep -qx "stub slice for worker" "$root/out/claude.args" \
     && ok "beadle-board-refresh: slices the worker role" \
     || bad "beadle-board-refresh: slices the worker role" "$(grep -o 'stub slice for [^ ]*' "$root/out/claude.args" | head -1)"
   has_env DIRECTOR_GLOBAL_ROLE claude.env \
@@ -2184,7 +2184,7 @@ fi
 # WROLE=$MARVEL_ROLE, there is no role named beadle-refresh-b, and slice.sh
 # exits 1 with "no role 'beadle-refresh-b'".
 if cast beadle-refresh-b "${GLOBAL_ON[@]}"; then
-  grep -q "stub slice for worker" "$root/out/claude.args" \
+  grep -qx "stub slice for worker" "$root/out/claude.args" \
     && ok "beadle-refresh-b: slices the worker role" \
     || bad "beadle-refresh-b: slices the worker role" "$(grep -o 'stub slice for [^ ]*' "$root/out/claude.args" | head -1)"
   grep -q "recorded by the supervisor" "$root/out/claude.args" \
@@ -2201,7 +2201,7 @@ fi
 # Same class as beadle-board-refresh: without a row it falls through to
 # WROLE=$MARVEL_ROLE, there is no role named renovate-lane, and slice.sh exits 1.
 if cast renovate-lane "${GLOBAL_ON[@]}"; then
-  grep -q "stub slice for worker" "$root/out/claude.args" \
+  grep -qx "stub slice for worker" "$root/out/claude.args" \
     && ok "renovate-lane: slices the worker role" \
     || bad "renovate-lane: slices the worker role" "$(grep -o 'stub slice for [^ ]*' "$root/out/claude.args" | head -1)"
   grep -q "recorded by the supervisor" "$root/out/claude.args" \
@@ -2238,7 +2238,7 @@ done
 # handed, so the case checks which role id reached it. The levers are checked for
 # this role in case 4, whose loop casts it with the tier on.
 if cast conflicting-pr-check "${GLOBAL_ON[@]}"; then
-  grep -q "stub slice for worker" "$root/out/claude.args" \
+  grep -qx "stub slice for worker" "$root/out/claude.args" \
     && ok "conflicting-pr-check: slices the worker role" \
     || bad "conflicting-pr-check: slices the worker role" "$(grep -o 'stub slice for [^ ]*' "$root/out/claude.args" | head -1)"
 else
