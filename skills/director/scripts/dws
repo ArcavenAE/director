@@ -1391,7 +1391,7 @@ LEGACY_CLOSE_KINDS = {"done": "answered", "noted": "answered"}
 
 
 def read_closes(path=None):
-    """The close records by ask id, the first close of an id winning, torn or malformed lines skipped.
+    """The close records by ask id, the latest row of a known or legacy kind winning, torn or malformed lines skipped.
     A close is a row with event "close"; it is not an ask and mints nothing."""
     out = {}
     try:
@@ -1409,9 +1409,9 @@ def read_closes(path=None):
                 continue
             kind = e.get("as")
             if kind in CLOSE_KINDS:
-                out.setdefault(e["ask_id"], e)
+                out[e["ask_id"]] = e
             elif isinstance(kind, str) and kind in LEGACY_CLOSE_KINDS:
-                out.setdefault(e["ask_id"], dict(e, **{"as": LEGACY_CLOSE_KINDS[kind], "legacy": kind}))
+                out[e["ask_id"]] = dict(e, **{"as": LEGACY_CLOSE_KINDS[kind], "legacy": kind})
     return out
 
 
