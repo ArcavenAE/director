@@ -345,18 +345,19 @@ func (g *globalTier) leaveOutForeign(ctx context.Context, items []summaryItem) (
 }
 
 // onlyDroppedWaits reports that every waiting global message at or below last is
-// one the FOR filter drops, by listing them. Any doubt is false: an unreadable
-// or short list, unacked mail, a message that does not decode, or a notice that
-// cannot be sent, which keeps the message for the seat.
-func (g *globalTier) onlyDroppedWaits(ctx context.Context, ci *jetstream.ConsumerInfo, last uint64) bool {
+// one the FOR filter drops, by listing them. sure is false when it could not
+// decide: an unreadable or short list, or a notice that cannot be sent, which
+// keeps the message for the seat. Unacked mail and a message that does not
+// decode are the seat's.
+func (g *globalTier) onlyDroppedWaits(ctx context.Context, ci *jetstream.ConsumerInfo, last uint64) (only, sure bool) {
 	if g.forFilter == nil || ci.NumAckPending != 0 {
-		return false
+		return false, true
 	}
 	pctx, cancel := context.WithTimeout(ctx, streamReadTimeout)
 	defer cancel()
 	items, _, _, err := peekWaiting(pctx, g.js, g.cons(), "global", cueFilterPeekMax)
 	if err != nil || len(items) >= cueFilterPeekMax || uint64(len(items)) < ci.NumPending {
-		return false
+		return false, false
 	}
 	roster := rosterOnce(g.forFilter.roster)
 	for _, it := range items {
@@ -364,12 +365,15 @@ func (g *globalTier) onlyDroppedWaits(ctx context.Context, ci *jetstream.Consume
 			continue // arrived after the head was read: not covered anyway
 		}
 		if it.Env == nil {
-			return false
+			return false, true
 		}
-		drop, text, _, off := g.forFilter.decideOff(pctx, it.Env, roster)
-		if !drop || off && g.noticeOnce(pctx, it.Env, text, noticeCueBudget) != nil {
-			return false
+		drop, text, doubt, off := g.forFilter.decideOff(pctx, it.Env, roster)
+		if !drop {
+			return false, !doubt
+		}
+		if off && g.noticeOnce(pctx, it.Env, text, noticeCueBudget) != nil {
+			return false, false
 		}
 	}
-	return true
+	return true, true
 }

@@ -24,10 +24,19 @@ import (
 // gives a count. It is reported once per gap: a later, wider gap reports again.
 type expiryWatch struct {
 	mu       sync.Mutex
-	reported uint64    // the first sequence the last report was made against
-	caughtUp uint64    // the stream's last sequence when nothing was waiting; in memory only
-	listedAt time.Time // when the waiting mail was last listed for dropped mail
+	reported uint64 // the first sequence the last report was made against
+	caughtUp uint64 // the stream's last sequence when nothing was waiting; in memory only
+	// dropped is how far mail was covered because all that waited was mail the
+	// FOR filter drops. It is kept apart from caughtUp since the filter's answer
+	// can change, and then it is taken back.
+	dropped  uint64
+	adopted  uint64    // counts inherited durables taken on
+	created  time.Time // when the stream was made; a new one numbers from 1
+	nextList time.Time // the waiting mail is not listed for dropped mail before this
 }
+
+// listRetry is how soon a listing that failed is tried again.
+const listRetry = 5 * time.Second
 
 // streamHead is what the check needs of a stream. The position is the last
 // sequence of a head read before the consumer, so mail that arrives after that
@@ -36,6 +45,7 @@ type expiryWatch struct {
 type streamHead struct {
 	first, last uint64
 	maxAge      time.Duration
+	created     time.Time
 }
 
 func readStreamHead(ctx context.Context, js jetstream.JetStream, name string) (streamHead, error) {
@@ -63,35 +73,91 @@ func readStreamHeadOnce(ctx context.Context, js jetstream.JetStream, name string
 }
 
 func headOf(si *jetstream.StreamInfo) streamHead {
-	return streamHead{first: si.State.FirstSeq, last: si.State.LastSeq, maxAge: si.Config.MaxAge}
+	return streamHead{first: si.State.FirstSeq, last: si.State.LastSeq, maxAge: si.Config.MaxAge, created: si.Created}
 }
 
-// check is one tier's read on an empty poll: it reports a gap, then records
-// whether the seat is caught up. A failed read says nothing.
-func (w *expiryWatch) check(ctx context.Context, js jetstream.JetStream, stream string, cons jetstream.Consumer) string {
-	if cons == nil {
+// check is one tier's read on an empty poll, over every durable the seat reads
+// there: it reports a gap, then records whether the seat is caught up, which is
+// when nothing waits on any of them. A failed read says nothing.
+func (w *expiryWatch) check(ctx context.Context, js jetstream.JetStream, stream string, cons ...jetstream.Consumer) string {
+	adopted := w.adoptions()
+	for _, c := range cons {
+		if c == nil {
+			return ""
+		}
+	}
+	if len(cons) == 0 {
 		return ""
 	}
 	h, err := readStreamHead(ctx, js, stream)
 	if err != nil {
 		return ""
 	}
-	ci, err := cons.Info(ctx)
-	if err != nil {
-		return ""
+	w.sync(h.created)
+	var infos []*jetstream.ConsumerInfo
+	for _, c := range cons {
+		ci, err := c.Info(ctx)
+		if err != nil {
+			return ""
+		}
+		infos = append(infos, ci)
 	}
-	note := w.note(stream, h.first, ci.Delivered.Stream, h.maxAge)
-	if ci.NumPending == 0 && ci.NumAckPending == 0 {
-		w.seen(h, ci.Delivered.Stream, func() (streamHead, error) { return readStreamHeadOnce(ctx, js, stream) })
+	delivered, waiting := lowestDelivered(infos), false
+	for _, ci := range infos {
+		waiting = waiting || ci.NumPending != 0 || ci.NumAckPending != 0
+	}
+	note := w.note(stream, h.first, delivered, h.maxAge)
+	if !waiting {
+		w.seen(h, delivered, adopted, false, func() (streamHead, error) { return readStreamHeadOnce(ctx, js, stream) })
 	}
 	return note
+}
+
+// lowestDelivered is the delivered sequence that is safe for every durable: a
+// higher one says nothing about the subjects of the others.
+func lowestDelivered(infos []*jetstream.ConsumerInfo) uint64 {
+	low := infos[0].Delivered.Stream
+	for _, ci := range infos[1:] {
+		low = min(low, ci.Delivered.Stream)
+	}
+	return low
+}
+
+// sync forgets everything held about a stream that has been made again.
+func (w *expiryWatch) sync(created time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if created.IsZero() || created.Equal(w.created) {
+		return
+	}
+	if !w.created.IsZero() {
+		w.reported, w.caughtUp, w.dropped, w.nextList = 0, 0, 0, time.Time{}
+	}
+	w.created = created
+}
+
+// adoptions is read before a look at the durables, so seen can tell that one
+// was added since.
+func (w *expiryWatch) adoptions() uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.adopted
+}
+
+// adopt takes the position back to floor when the seat takes on a predecessor's
+// durable: a look made without it may have covered its mail.
+func (w *expiryWatch) adopt(floor uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.caughtUp = min(w.caughtUp, floor)
+	w.adopted++
 }
 
 // behind reports whether the position is short of last.
 func (w *expiryWatch) behind(last uint64) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return last > w.caughtUp
+	return last > max(w.caughtUp, w.dropped)
 }
 
 // mayList reports whether the waiting mail may be listed again for dropped
@@ -99,29 +165,53 @@ func (w *expiryWatch) behind(last uint64) bool {
 func (w *expiryWatch) mayList(now time.Time) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.listedAt.IsZero() && now.Sub(w.listedAt) < cueFilterReuse {
+	if now.Before(w.nextList) {
 		return false
 	}
-	w.listedAt = now
+	w.nextList = now.Add(cueFilterReuse)
 	return true
 }
 
-// seen moves the position to h.last. The caller has found nothing of the seat's
-// waiting after h was read. Mail that expired before that look shows as not
-// waiting, so the head is read again, and the position does not move past a gap
-// in it that has not been reported: that also covers a seat that sampled
-// nothing for longer than the max age.
-func (w *expiryWatch) seen(h streamHead, delivered uint64, reread func() (streamHead, error)) {
+// listFailed lets a listing that could not decide be tried again sooner.
+func (w *expiryWatch) listFailed(now time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.nextList = now.Add(listRetry)
+}
+
+// uncover takes back what dropped mail covered, once something counts as
+// waiting, and lets the next look list again.
+func (w *expiryWatch) uncover() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.dropped != 0 {
+		w.dropped, w.nextList = 0, time.Time{}
+	}
+}
+
+// seen moves the position to h.last, the dropped-mail one when byDrops. The
+// caller has found nothing of the seat's waiting after h was read. Mail that
+// expired before that look shows as not waiting, so the head is read again, and
+// the position does not move past a gap in it that has not been reported: that
+// also covers a seat that sampled nothing for longer than the max age.
+func (w *expiryWatch) seen(h streamHead, delivered, adopted uint64, byDrops bool, reread func() (streamHead, error)) {
 	if !w.behind(h.last) {
 		return
 	}
 	after, err := reread()
-	if err != nil {
+	if err != nil || !after.created.Equal(h.created) {
 		return
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if after.first > max(delivered, w.caughtUp)+1 && after.first > w.reported {
+	if w.adopted != adopted {
+		return
+	}
+	if after.first > max(delivered, w.caughtUp, w.dropped)+1 && after.first > w.reported {
+		return
+	}
+	if byDrops {
+		w.dropped = max(w.dropped, h.last)
 		return
 	}
 	w.caughtUp = max(w.caughtUp, h.last)
@@ -131,7 +221,11 @@ func (w *expiryWatch) seen(h streamHead, delivered uint64, reread func() (stream
 // when the stream has not aged past the seat's read position, the gap was
 // already reported, or either read failed.
 func (b *Bus) expiredUnread(ctx context.Context) string {
-	return b.expiry.check(ctx, b.js, "AGENT_INBOX", b.cons())
+	cons := b.localConsumers()
+	if ic, _ := b.inheritCons(); ic != nil {
+		cons = append(cons, ic)
+	}
+	return b.expiry.check(ctx, b.js, "AGENT_INBOX", cons...)
 }
 
 // note is the shared comparison: the stream's first sequence against the
@@ -140,7 +234,7 @@ func (b *Bus) expiredUnread(ctx context.Context) string {
 func (w *expiryWatch) note(stream string, first, delivered uint64, maxAge time.Duration) string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	read := max(delivered, w.caughtUp)
+	read := max(delivered, w.caughtUp, w.dropped)
 	if first <= read+1 || first <= w.reported {
 		return ""
 	}

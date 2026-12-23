@@ -289,6 +289,7 @@ func (b *Bus) startInherit(ctx context.Context, pred string) error {
 	b.inh.mu.Lock()
 	b.inh.cons, b.inh.durable = cons, cfg.Durable
 	b.inh.mu.Unlock()
+	b.expiry.adopt(floor)
 	b.resumedMu.Lock()
 	b.resumed = append(b.resumed, msg)
 	b.resumedMu.Unlock()
