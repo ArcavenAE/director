@@ -43,11 +43,15 @@ that is not parked and writes $DIRECTOR_STATE/waiting-prs.json ({written_at, che
 approved_not_merged: [{pr, approved_at}]}) for standing-hook, which reads files only. If a PR cannot
 be read it writes nothing and exits 1.
 
-Intake: `dws intake --text-file <path|-> [--source S]` records an operator ask in
-$DIRECTOR_STATE/asks.jsonl, stamped from the clock under one flock, and prints its id, I-<n>.
+Intake: `dws intake --text-file <path|-> [--source S] [--ws SLUG | --no-row]` records an operator ask in
+$DIRECTOR_STATE/asks.jsonl, stamped from the clock under one flock, and prints its id, I-<n>. It then opens a
+ledger row named ask-i-<n> (stage idea, title the first line of the ask, link intake:I-<n>), or with --ws links the
+ask to that open row; --no-row writes the ask alone. If the row cannot be written, the id stays recorded and the
+command exits 1 saying so.
 `dws ask-close I-<n> --as answered|carded|not-an-ask|superseded|folded [--ref R] [--reason T]` records how it ended (a not-an-ask
 needs a reason; superseded and folded need a --ref naming what replaced or absorbed the ask; there is no relayed kind, so a relayed ask is closed by hand with --as answered --ref); the close
-is a row with an event key in the same file and mints nothing, and `dws asks` shows it in a closed column.
+is a row with an event key in the same file and mints nothing, and `dws asks` shows it in a closed column. A close row of kind done or noted, written
+before these kinds were fixed, reads as answered and is flagged legacy (closed_legacy in --json).
 The id then travels: relay-log append --ask I-<n> [--kind K], card-ingest parse --intake I-<n>
 (desk-snapshot keeps it per card), and an intake:I-<n> link on a row (a typed link, set with
 `link` or `open --link`; the name differs from ask:, which is a Desk card id). `dws asks
@@ -1025,17 +1029,34 @@ WS_FIELD = re.compile(r"^\*\*Workstream:\*\* (.+)$")
 INTAKE_FIELD = re.compile(r"^\*\*Intake:\*\* (I-[0-9]+)$")
 
 
+def configured_primary():
+    """The primary checkout the install is configured with: $DIRECTOR_PRIMARY_CHECKOUT, else the first line of
+    $DIRECTOR_HOME/primary-checkout. The installed copies live under lib/skill-scripts/<id>/, with no checkout above
+    them, so this is how they find the checkout's sim/notes (ArcavenAE/director#811). None when neither is set."""
+    env = os.environ.get("DIRECTOR_PRIMARY_CHECKOUT")
+    if env:
+        return env
+    home = os.environ.get("DIRECTOR_HOME") or os.path.join(os.path.expanduser("~"), ".director")
+    try:
+        with open(os.path.join(home, "primary-checkout")) as f:
+            return f.readline().strip() or None
+    except OSError:
+        return None
+
+
 def relay_path():
-    """The relay log, found as relay-log finds it: $RELAY_LOG, else the checkout's
-    sim/notes/relay-log.md when this script runs through a symlink into a checkout."""
+    """The relay log, found as relay-log finds it: $RELAY_LOG, else the sim/notes/relay-log.md of the checkout this
+    script runs from, else of the configured primary checkout (an installed copy has no checkout above it)."""
     env = os.environ.get("RELAY_LOG")
     if env:
         return env
     here = os.path.dirname(os.path.realpath(__file__))
-    root = os.path.abspath(os.path.join(here, "..", "..", ".."))
-    d = os.path.join(root, "sim", "notes")
-    if os.path.exists(os.path.join(root, ".git")) and os.path.isdir(d):
-        return os.path.join(d, "relay-log.md")
+    for root in (os.path.abspath(os.path.join(here, "..", "..", "..")), configured_primary()):
+        if not root:
+            continue
+        d = os.path.join(root, "sim", "notes")
+        if os.path.exists(os.path.join(root, ".git")) and os.path.isdir(d):
+            return os.path.join(d, "relay-log.md")
     return None
 
 
@@ -1048,7 +1069,7 @@ def read_relay():
     out = {"ok": False, "why": "", "entries": {}, "outcomes": [], "legacy": 0, "newest": None}
     path = relay_path()
     if not path:
-        out["why"] = "no relay log path (set RELAY_LOG)"
+        out["why"] = "no relay log path (set RELAY_LOG, DIRECTOR_PRIMARY_CHECKOUT or $DIRECTOR_HOME/primary-checkout)"
         return out
     if not os.path.isfile(path):
         out["why"] = f"no relay log at {path}"
@@ -1364,6 +1385,9 @@ def read_asks(path=None):
 
 CLOSE_KINDS = ("answered", "carded", "not-an-ask", "superseded", "folded")
 REF_KINDS = ("superseded", "folded")
+# Kinds written before CLOSE_KINDS was fixed. They were real closes, so they are read as these; ask-close
+# does not accept them, and the rows are left as written.
+LEGACY_CLOSE_KINDS = {"done": "answered", "noted": "answered"}
 
 
 def read_closes(path=None):
@@ -1380,9 +1404,14 @@ def read_closes(path=None):
                 e = json.loads(line.decode("utf-8"))
             except ValueError:
                 continue
-            if (isinstance(e, dict) and e.get("event") == "close" and isinstance(e.get("ask_id"), str)
-                    and INTAKE_ID.match(e["ask_id"]) and e.get("as") in CLOSE_KINDS):
+            if not (isinstance(e, dict) and e.get("event") == "close" and isinstance(e.get("ask_id"), str)
+                    and INTAKE_ID.match(e["ask_id"])):
+                continue
+            kind = e.get("as")
+            if kind in CLOSE_KINDS:
                 out.setdefault(e["ask_id"], e)
+            elif isinstance(kind, str) and kind in LEGACY_CLOSE_KINDS:
+                out.setdefault(e["ask_id"], dict(e, **{"as": LEGACY_CLOSE_KINDS[kind], "legacy": kind}))
     return out
 
 
@@ -1399,6 +1428,17 @@ def cmd_intake(a):
         raise Refused("the ask text is empty; nothing written")
     if not SLUG.match(a.source):
         raise Refused(f"--source {a.source!r} must be lower case letters, digits, '.', '_' or '-'")
+    ws = getattr(a, "ws", None)
+    no_row = getattr(a, "no_row", False)
+    if no_row and ws is not None:
+        raise Refused("--no-row and --ws are opposites; nothing written")
+    if ws is not None:
+        # Checked before anything is minted, so a refusal writes no ask and no row.
+        if not SLUG.match(ws):
+            raise Refused(f"--ws {ws!r} must be lower case letters, digits, '.', '_' or '-'")
+        with Locked():
+            rows, _ = fold()
+            need_open(rows, ws)
     os.makedirs(STATE, exist_ok=True)
     fd = os.open(ASKS_LOCK, os.O_CREAT | os.O_RDWR, 0o600)
     try:
@@ -1409,6 +1449,28 @@ def cmd_intake(a):
     finally:
         os.close(fd)
     print(ask_id)
+    # The ask now has a ledger row: its own, or the one --ws names, linked intake:I-<n>. The id is
+    # already printed and recorded, so a failure here is reported and the exit is nonzero, never silent.
+    if no_row:
+        return
+    try:
+        if ws is not None:
+            write(a.actor, {"event": "link", "ws": ws, "add": [f"intake:{ask_id}"]}, lambda rows: need_open(rows, ws))
+            print(f"dws: {ask_id} linked to workstream {ws}", file=sys.stderr)
+        else:
+            slug = f"ask-{ask_id.lower()}"
+            first = next((l.strip() for l in text.splitlines() if l.strip()), ask_id)
+            title = " ".join(first.split())[:100]
+            ev = {"event": "open", "ws": slug, "title": title, "stage": "idea", "links": [f"intake:{ask_id}"]}
+
+            def check(rows):
+                if slug in rows and not rows[slug].get("closed_at"):
+                    raise Refused(f"workstream {slug!r} is already open; use set, stage or link")
+            write(a.actor, ev, check)
+            print(f"dws: opened workstream {slug} for {ask_id}", file=sys.stderr)
+    except Refused as err:
+        print(f"dws: {ask_id} is recorded but its ledger row was not written: {err}", file=sys.stderr)
+        sys.exit(1)
 
 
 def cmd_ask_close(a):
@@ -1485,13 +1547,16 @@ def cmd_asks(a):
                     "relay": join([f"R-{n}" for n in sorted(set(relays_of.get(i, [])))]),
                     "row": join(sorted(rows_of.get(i, []))),
                     "closed": closes[i]["as"] if i in closes else NONE})
+        if i in closes and closes[i].get("legacy") in LEGACY_CLOSE_KINDS:
+            out[-1]["closed_legacy"] = closes[i]["legacy"]
     if a.json:
         json.dump(out, sys.stdout, indent=2, ensure_ascii=False, sort_keys=True)
         print()
         return
     cols = ("ask", "received_at", "card", "answered_at", "relay", "row", "closed")
     keys = ("ask_id", "received_at", "card", "answered_at", "relay", "row", "closed")
-    table = [cols] + [tuple(r[k] for k in keys) for r in out]
+    table = [cols] + [tuple(r[k] + (" (legacy)" if k == "closed" and "closed_legacy" in r else "") for k in keys)
+                      for r in out]
     widths = [max(len(c[i]) for c in table) for i in range(len(cols))]
     for row in table:
         print("  ".join(c.ljust(w) for c, w in zip(row, widths)).rstrip())
@@ -3675,6 +3740,8 @@ def main(argv):
     ik = sub.add_parser("intake", help="record an operator ask and print its ask id (I-<n>)")
     ik.add_argument("--text-file", required=True, help="the ask text, verbatim: a path, or - for stdin")
     ik.add_argument("--source", default="operator", help="where the ask came from (a slug word)")
+    ik.add_argument("--ws", help="link the ask to this open workstream row (intake:I-<n>) instead of opening one named ask-i-<n>")
+    ik.add_argument("--no-row", action="store_true", help="record the ask only and open no ledger row (for the verifiers and for back-filling old asks)")
     ik.set_defaults(fn=cmd_intake)
 
     ac = sub.add_parser("ask-close", help="record how an operator ask ended: answered, carded, not-an-ask (needs --reason), superseded or folded (each needs --ref); one close per ask")

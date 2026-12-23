@@ -35,10 +35,12 @@ mkdir -p "$work/bin"
 marker="$work/claude-ran"
 argvf="$work/claude-argv"
 envf="$work/claude-natsurl"
+hookf="$work/claude-hookmark"
+pwf="$work/claude-presencewatch"
 # A stub harness records its argv, one word per line, and where it ran. It is
 # written with printf, not a here-document, which bash 3.2 puts in a file under /tmp.
 mkstub() {
-  printf '%s\n' '#!/usr/bin/env bash' "pwd -P >\"$marker\"" "printf '%s\\n' \"\$@\" >\"$argvf\"" "printf '%s' \"\$NATS_URL\" >\"$envf\"" >"$work/bin/$1"
+  printf '%s\n' '#!/usr/bin/env bash' "pwd -P >\"$marker\"" "printf '%s\\n' \"\$@\" >\"$argvf\"" "printf '%s' \"\$NATS_URL\" >\"$envf\"" "printf '%s' \"\${DIRECTOR_HOOK_SESSION-unset}\" >\"$hookf\"" "printf '%s' \"\${DIRECTOR_PRESENCE_WATCH-unset}\" >\"$pwf\"" >"$work/bin/$1"
 }
 mkstub claude
 chmod +x "$work/bin/claude"
@@ -56,7 +58,7 @@ run() {
   local envs=()
   while [[ $# -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done
   shift
-  rm -f "$marker" "$argvf" "$envf"
+  rm -f "$marker" "$argvf" "$envf" "$hookf" "$pwf"
   set +e
   out="$(cd "$dir" && env ${envs[@]+"${envs[@]}"} PATH="$work/bin:$PATH" DIRECTOR_SHIM_BIN="$work/shim" "$SESSION" "$@" 2>&1 </dev/null)"
   rc=$?
@@ -65,6 +67,8 @@ run() {
   if [[ -f "$marker" ]]; then ran="$(<"$marker")"; fi
   if [[ -f "$argvf" ]]; then argv="$(<"$argvf")"; fi
   if [[ -f "$envf" ]]; then seen_url="$(<"$envf")"; fi
+  hookmark=""; if [[ -f "$hookf" ]]; then hookmark="$(<"$hookf")"; fi
+  pwmark=""; if [[ -f "$pwf" ]]; then pwmark="$(<"$pwf")"; fi
 }
 
 # runtty: the same, with a pty as stdin and stdout, so the terminal check sees
@@ -291,7 +295,17 @@ names_keystroke_tool "$work/keystroke-probe" || miss "the keystroke scan does no
 if [[ -f "$twin/dismiss-devch" ]]; then
   grep -q 'send-keys' "$twin/dismiss-devch" || miss "dismiss-devch does not send its key with tmux send-keys"
   if grep -q -E 'xdotool|osascript|expect |yes \|' "$twin/dismiss-devch"; then miss "dismiss-devch names a keystroke tool other than tmux send-keys"; fi
-  if grep -q -E '"(Enter|C-m|C-j|KPEnter)"' "$twin/dismiss-devch"; then miss "dismiss-devch names Enter"; fi
+  # The dialog is answered with Enter alone: the one key is PRESS_KEY = "Enter", and no double-quoted C-m, C-j, KPEnter or the digit 1 appears.
+  devch_key_rule_holds() { grep -q -E '^PRESS_KEY = "Enter"$' "$1" && ! grep -q -E '"(C-m|C-j|KPEnter|1)"' "$1"; }
+  devch_key_rule_holds "$twin/dismiss-devch" || miss "dismiss-devch does not name Enter as its one key, or it names another key"
+  # The check itself fires: a copy that names the digit, or C-m, is caught.
+  for badkey in '"1"' '"C-m"'; do
+    sed "s/^PRESS_KEY = .*/PRESS_KEY = $badkey/" "$twin/dismiss-devch" > "$work/devch-badkey"
+    if devch_key_rule_holds "$work/devch-badkey"; then miss "the dismiss-devch key check does not catch PRESS_KEY = $badkey"; fi
+  done
+  # The refusal clause fires alone: PRESS_KEY stays "Enter" and another line presses C-m.
+  { cat "$twin/dismiss-devch"; printf '%s\n' 'pane.press("C-m")'; } > "$work/devch-extrakey"
+  if devch_key_rule_holds "$work/devch-extrakey"; then miss "the dismiss-devch key check does not catch a second key line pane.press(\"C-m\")"; fi
 fi
 
 # ---- marvel-role mode (director#461): a marvel role's own command, no role library ----
@@ -478,10 +492,82 @@ run "$work/plain" "${unset_seat[@]}" "${seat_a[@]}" -- --marvel-role --harness c
 # The mode needs no role library: the launcher names none.
 if grep -n -E 'OVERLAY_ROOT|slice\.sh' "$SESSION" >/dev/null; then miss "the launcher reaches for the fleet's role-library launcher"; fi
 
+# ---- --harness: each harness dsi inventories is started, or refused with a stated reason ----
+# The names are read from dsi's own ADAPTERS table, so a harness added there must be handled here or this fails.
+# claude and codex start. Any other adapter is refused with its name, "not started by this script" and
+# "no launcher", before it starts, even with a stub of it on PATH, so a missing binary is not the reason.
+# A name dsi does not inventory is refused as such.
+# The block is a function over a dsi file, so a control below can run it against a dsi that lacks a harness the
+# launcher names. hmiss counts a miss and, unless HB_QUIET=1, reports it as every other miss.
+hb_misses=0
+hmiss() { hb_misses=$((hb_misses+1)); [[ "${HB_QUIET:-0}" == 1 ]] || miss "$@"; }
+harness_block() { # harness_block <dsi file>
+  local dsi_file="$1" dsi_names refused h
+  dsi_names="$(python3 -I -c 'import re,sys
+t=open(sys.argv[1]).read()
+m=re.search(r"^ADAPTERS = \{(.*?)\}", t, re.S | re.M)
+print(" ".join(re.findall(r"\"(\w+)\":\s*adapter_", m.group(1))) if m else "")' "$dsi_file")"
+  [[ " $dsi_names " == *" claude "* && " $dsi_names " == *" codex "* ]] || hmiss "dsi's ADAPTERS table was not read: got '$dsi_names'"
+  # The names the launcher refuses by name, read from its own case line: each must be a harness dsi inventories,
+  # so a name in the launcher's list that dsi lacks cannot pass on the launcher's say-so (the converse of the
+  # loop below, which covers every name dsi lists).
+  refused="$(python3 -I -c 'import re,sys
+t=open(sys.argv[1]).read()
+m=re.search(r"claude\|codex\) ;;\n\s+([a-z|]+)\)", t)
+print(" ".join(m.group(1).split("|")) if m else "")' "$SESSION")"
+  [[ -n "$refused" ]] || hmiss "the launcher's refusal case was not read"
+  for h in $refused; do
+    [[ " $dsi_names " == *" $h "* ]] || hmiss "the launcher refuses '$h' as a harness dsi inventories, but dsi's ADAPTERS table has no '$h'"
+  done
+  for h in $dsi_names; do
+    case "$h" in
+      claude|codex)
+        run "$work/plain" "${unset_seat[@]}" "${seat_a[@]}" -- --marvel-role --harness "$h"
+        [[ $rc -eq 0 && -n "$ran" ]] || hmiss "--harness $h should start: rc=$rc out=$out"
+        ;;
+      *)
+        mkstub "$h"; chmod +x "$work/bin/$h"
+        run "$work/plain" "${unset_seat[@]}" "${seat_a[@]}" -- --marvel-role --harness "$h"
+        [[ $rc -ne 0 && -z "$ran" && "$out" == *"--harness $h"* && "$out" == *"not started by this script"* && "$out" == *"no launcher"* ]] \
+          || hmiss "--harness $h (inventoried by dsi) should be refused with its reason: rc=$rc ran=$ran out=$out"
+        ;;
+    esac
+  done
+  run "$work/plain" "${unset_seat[@]}" "${seat_a[@]}" -- --marvel-role --harness nope
+  [[ $rc -ne 0 && -z "$ran" && "$out" == *"'nope'"* && "$out" == *"dsi does not inventory"* ]] || hmiss "--harness nope should say dsi does not inventory it: rc=$rc out=$out"
+}
+harness_block "$here/dsi"
+
+# control: a dsi that lacks goose, which the launcher still names, must make the block miss. The check has to read dsi
+# to pass, so a hand-written name cannot stand in for it.
+python3 -I -c 'import re,sys
+t=open(sys.argv[1]).read()
+n=re.sub(r",\s*\"goose\":\s*adapter_goose", "", t)
+if n == t:
+    sys.exit(3)
+open(sys.argv[2], "w").write(n)' "$here/dsi" "$work/dsi-nogoose" || miss "control: could not build a dsi without goose from $here/dsi"
+hb_misses=0
+HB_QUIET=1 harness_block "$work/dsi-nogoose"
+[[ $hb_misses -gt 0 ]] || miss "control: the --harness block passed against a dsi that lacks goose, so a hand-added name is standing in for dsi"
+
 # ---- missing claude ----
 rc=0
 out="$(cd "$work/plain" && env -i HOME="$work" PATH="/usr/bin:/bin" "$SESSION" 2>&1 </dev/null)" || rc=$?
 [[ $rc -ne 0 && "$out" == *"claude"* ]] || miss "no claude on PATH: rc=$rc out=$out"
+
+# ---- the standing-hook marker: DIRECTOR_HOOK_SESSION=1 for the director's launch only ----
+mkdir -p "$work/plain"
+run "$work/plain" -- ;                                  [[ "$hookmark" == 1 ]] || miss "hook marker: default mode did not set it (got '$hookmark')"
+run "$work/plain" -- --own-config director;             [[ "$hookmark" == 1 ]] || miss "hook marker: --own-config director did not set it (got '$hookmark')"
+run "$work/plain" -- --own-config planner;              [[ "$hookmark" == unset ]] || miss "hook marker: --own-config planner set it (got '$hookmark')"
+run "$work/plain" DIRECTOR_HOOK_SESSION=1 -- --own-config planner; [[ "$hookmark" == unset ]] || miss "hook marker: a planner seat inherited it from the shell (got '$hookmark')"
+seat_env=(DIRECTOR_AGENT_ID=demo-supervisor-g1-0 DIRECTOR_TEAM=demo DIRECTOR_WORKSPACE=first)
+run "$work/plain" "${seat_env[@]}" -- --marvel-role;     [[ "$hookmark" == unset ]] || miss "hook marker: --marvel-role set it (got '$hookmark')"
+run "$work/plain" "${seat_env[@]}" DIRECTOR_HOOK_SESSION=1 -- --marvel-role; [[ "$hookmark" == unset ]] || miss "hook marker: a marvel role inherited it from the shell (got '$hookmark')"
+run "$work/plain" DIRECTOR_PRESENCE_WATCH=1 -- --own-config planner; [[ "$pwmark" == unset ]] || miss "presence watch: a planner seat inherited it from the shell (got '$pwmark')"
+run "$work/plain" "${seat_env[@]}" DIRECTOR_PRESENCE_WATCH=1 -- --marvel-role; [[ "$pwmark" == unset ]] || miss "presence watch: a marvel role inherited it from the shell (got '$pwmark')"
+run "$work/plain" DIRECTOR_PRESENCE_WATCH=1 -- --own-config director; [[ "$pwmark" == 1 ]] || miss "presence watch: the director launch lost the value its own shell set (got '$pwmark')"
+run "$work/plain" -- --own-config director;             [[ "$pwmark" == unset ]] || miss "presence watch: the director launch set it itself (got '$pwmark')"
 
 if [[ $fail -ne 0 ]]; then echo "FAIL"; exit 1; fi
 echo "ok: director-session looks the channel server up from the user's config, keys only, and keeps every ID-A launch check"

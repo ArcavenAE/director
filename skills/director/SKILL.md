@@ -290,6 +290,9 @@ An answer the operator asked for and did not see in the stream goes on the Reply
    A relay that carries an answer is written with `--kind answer --ask I-n`; `relay-log append` then prints a
    `shelf:` line after the entry heading with the `shelf-row new` call to make. It is a cue and writes nothing
    itself, since the row needs the summary and source the answering seat gives.
+   After each row is applied, run `${DIRECTOR_HOME:-$HOME/.director}/bin/shelf-row applied I-n`. It appends the ask to
+   `$DIRECTOR_STATE/shelf-rows.jsonl`, and the standing hook's `shelf:` count reads that file, so a row that was applied
+   and not recorded keeps showing as an answer with no shelf row.
 2. On the sweep, list `replies` and relay each row whose `more` is non-empty on its source ask, then note it was
    relayed in the ask's own thread. The page never reaches the bus.
 
@@ -463,7 +466,7 @@ Once K19 lands, step 4 is followed by `dws board-state` ("state first").
 
 ## Merging: the guard runs before every merge
 
-Before any merge you make or relay, run `${DIRECTOR_HOME:-$HOME/.director}/bin/merge-guard [--allow-base <branch>] <owner/repo> <n>`
+Before any merge you make or relay, run `${DIRECTOR_HOME:-$HOME/.director}/bin/merge-guard [--allow-base <branch>] [--allow-no-checks] <owner/repo> <n>`
 for that PR, and act only on its line:
 
 - `PROCEED ... @<sha>`: merge with `--match-head-commit <sha>`, so a push after
@@ -479,6 +482,13 @@ for that PR, and act only on its line:
   PRs were merged into their parents that way). Retarget the PR to the default
   branch. Only for a merge into a parent on purpose, pass
   `--allow-base <X>` with that exact base name; it waives this check alone.
+- `STOP no check ran`: the check list is empty, or no check-run or status
+  succeeded, so nothing shows the change was tested. In a repository that has
+  CI, find out why none ran (a path or branch filter, a workflow that did not
+  start) and do not use the flag. Only for a repository that has no CI by
+  design, pass `--allow-no-checks`; it waives this stop alone, never a failed,
+  pending or unreadable check. `PROCEED` means some check passed, not that the
+  tests ran: a lone sign-off or licence status counts.
 - `STOP ...`: stop the merge run there and report the line. Never skip the PR
   and go on to the next. A skip is how a merge order gets inverted (R-152).
 

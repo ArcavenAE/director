@@ -312,6 +312,9 @@ type unreadPresence struct {
 	durableState   string
 	rebuildsOK     int64
 	rebuildsFailed int64
+
+	// What the seat says it will be handed, and the age of it (I-1248).
+	self selfReport
 }
 
 type unreadDurable struct {
@@ -352,6 +355,14 @@ type unreadDurable struct {
 	// the pending-age bound (pendingage.go). It is the reading, not a filter, so
 	// --older-than does not hide it.
 	OverBound bool `json:"over_bound,omitempty"`
+	// ForeignBacklog is the mail the durable holds that the seat will not be
+	// handed (its raw count less its own deliverable count), set where the seat
+	// publishes that count. AgeState is raw-oldest, stale or age-unreadable
+	// (unread_deliverable_bound.go); SelfAgeSeconds is the seat's own age.
+	ForeignBacklog  uint64   `json:"foreign_backlog,omitempty"`
+	AgeState        string   `json:"age_state,omitempty"`
+	SelfAgeSeconds  *float64 `json:"self_age_seconds,omitempty"`
+	judgedOnSeatAge bool
 
 	created time.Time
 	// roleDurable marks a row read from a `-role` durable, which mergeRoleDurables
@@ -430,6 +441,10 @@ type selfReportedSeat struct {
 	OldestPendingS *int64 `json:"oldest_pending_s,omitempty"`
 	OverBound      bool   `json:"over_bound,omitempty"`
 	PresenceTS     string `json:"presence_ts,omitempty"`
+	// AgeState is stale or age-unreadable. A self-reported seat has no foreign
+	// count: no shim writes a raw count to its presence row, so the reader has
+	// nothing to subtract the deliverable count from.
+	AgeState string `json:"age_state,omitempty"`
 }
 
 // The live states (M2).
@@ -540,6 +555,7 @@ func readUnread(ctx context.Context, js jetstream.JetStream, now time.Time) (unr
 					p.State, _ = rec["state"].(string)
 					p.TS, _ = rec["ts"].(string)
 					p.Rev, _ = rec["rev"].(string)
+					p.self.readSelfReport(rec)
 					p.durableState, _ = rec["durable_state"].(string)
 					if v, ok := rec["rebuilds_ok"].(float64); ok {
 						p.rebuildsOK = int64(v)
@@ -1035,10 +1051,50 @@ func applyThreshold(r *unreadReport, d time.Duration) {
 // --older-than says, and reads-outside-durable rows are never marked, since
 // their pending mail was answered and is not unread mail. It changes the report
 // only; the exit code stays 0 (ADR-007, R-113).
+//
+// Where the seat's presence row carries unread_deliverable_*, the row is judged
+// on that count and the seat's own age (unread_deliverable_bound.go), and the
+// durable's raw age is only a raw-oldest note. A row without them keeps the raw
+// judgement.
 func applyBound(r *unreadReport, bound time.Duration) {
+	now, nowErr := time.Parse(time.RFC3339, r.ReadAt)
 	for i := range r.Durables {
 		row := &r.Durables[i]
-		row.OverBound = holdsUnreadMail(row) && row.OldestAgeSeconds > bound.Seconds()
+		row.OverBound, row.ForeignBacklog, row.AgeState, row.SelfAgeSeconds, row.judgedOnSeatAge = false, 0, "", nil, false
+		if !holdsUnreadMail(row) {
+			continue
+		}
+		var self selfReport
+		if row.Presence != nil {
+			self = row.Presence.self
+		}
+		d, ok := self.deliverableForTier(r.Stream)
+		if !ok {
+			row.OverBound = row.OldestAgeSeconds > bound.Seconds()
+			continue
+		}
+		row.judgedOnSeatAge = true
+		if nowErr != nil || !presenceFresh(row.Presence.TS, now) {
+			// A stale row's count is not trusted either: its seat may have
+			// stopped writing with a 0, and mail for it may have arrived since.
+			row.AgeState = ageStateStale
+			continue
+		}
+		if row.Pending > d {
+			row.ForeignBacklog = row.Pending - d
+		}
+		if d == 0 {
+			if row.OldestAgeSeconds > bound.Seconds() {
+				row.AgeState = ageStateRawOldest
+			}
+			continue
+		}
+		row.SelfAgeSeconds = self.age
+		if self.age == nil {
+			row.AgeState = ageStateAgeUnreadable
+			continue
+		}
+		row.OverBound = *self.age > bound.Seconds()
 	}
 }
 
@@ -1182,6 +1238,12 @@ func printRow(w io.Writer, d unreadDurable) {
 	}
 	if d.OverBound {
 		defer func() {
+			// A row judged on the seat's own age says so and prints that age: the raw
+			// durable age beside it may be mail held for other seats.
+			if d.judgedOnSeatAge && d.SelfAgeSeconds != nil {
+				_, _ = fmt.Fprintf(w, "    over the %d s pending-age bound: %s, the seat's own age is %d s\n", int64(pendingAgeBound.Seconds()), d.Durable, int64(*d.SelfAgeSeconds))
+				return
+			}
 			_, _ = fmt.Fprintf(w, "    over the %d s pending-age bound: %s\n", int64(pendingAgeBound.Seconds()), d.Durable)
 		}()
 	}
@@ -1191,7 +1253,17 @@ func printRow(w io.Writer, d unreadDurable) {
 	}
 	age := "no age"
 	if d.OldestSeq != 0 {
-		age = fmt.Sprintf("oldest %s (seq %d, %s)", ageText(d.OldestAgeSeconds), d.OldestSeq, d.OldestAt)
+		label := "oldest"
+		if d.judgedOnSeatAge {
+			label = "raw-oldest"
+		}
+		age = fmt.Sprintf("%s %s (seq %d, %s)", label, ageText(d.OldestAgeSeconds), d.OldestSeq, d.OldestAt)
+	}
+	if d.ForeignBacklog > 0 {
+		age += fmt.Sprintf(", foreign %d", d.ForeignBacklog)
+	}
+	if d.AgeState == ageStateStale || d.AgeState == ageStateAgeUnreadable {
+		age += ", " + d.AgeState
 	}
 	rev := ""
 	if d.Presence != nil {
@@ -1364,6 +1436,7 @@ func readUnreadGlobalJS(ctx context.Context, gjs jetstream.JetStream, domain str
 			p := unreadPresence{Key: k}
 			p.State, _ = rec["state"].(string)
 			p.TS, _ = rec["ts"].(string)
+			p.self.readSelfReport(rec)
 			presence[agent+"."+inst] = p
 		}
 	}

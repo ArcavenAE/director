@@ -139,6 +139,38 @@ else
   grep -q "verify" "$out/stderr" \
     && ok "a failed verify is reported by name" \
     || bad "failed verify message" "$(cat "$out/stderr")"
+  # The last five lines of a long verify log are nested-run results and a summary; the cause is
+  # an earlier FAIL line, so the message must carry the first one (director#809, remainder c).
+  grep -q '^director-install: first FAIL line: FAIL ' "$out/stderr" \
+    && ok "a failed verify prints the first FAIL line of the log, not only its tail" \
+    || bad "failed verify: first FAIL line" "$(cat "$out/stderr")"
+  # The stage directory is removed on a failed verify, and with it the verifier's own output, so
+  # a host that failed (corporate, 2026-12-03) kept one FAIL line and the last five lines of 279
+  # results (director#809). The installer keeps the whole log and prints where.
+  klog="$(sed -n 's/^director-install: full verifier log: //p' "$out/stderr" | head -1)"
+  [[ -n "$klog" && -f "$klog" ]] \
+    && ok "a failed verify prints the path of a kept verifier log, and the file exists" \
+    || bad "failed verify: kept log path" "path=${klog:-(none printed)} stderr=$(cat "$out/stderr")"
+  if [[ -n "$klog" && -f "$klog" ]]; then
+    [[ "$klog" == "$home"/* ]] \
+      && ok "the kept verifier log is under the install home, not in the removed stage" \
+      || bad "kept log location" "$klog"
+    [[ "$(grep -c '^FAIL' "$klog")" -ge 1 && "$(grep -c '^PASS' "$klog")" -ge 5 && "$(wc -l < "$klog")" -gt 10 ]] \
+      && ok "the kept verifier log is the whole output: its FAIL lines and its PASS lines" \
+      || bad "kept log is whole" "$(wc -l < "$klog") lines, $(grep -c '^FAIL' "$klog") FAIL, $(grep -c '^PASS' "$klog") PASS"
+    klast=""; [[ -s "$klog" ]] && klast="$(tail -1 "$klog")"
+    if [[ -z "$klast" ]]; then
+      bad "kept log tail" "the kept log is empty or its last line is empty"
+    elif grep -qxF "$klast" "$out/stderr"; then
+      ok "the kept verifier log ends with the last line the message prints"
+    else
+      bad "kept log tail" "last line: $klast"
+    fi
+  else
+    bad "the kept verifier log is under the install home" "no log"
+    bad "the kept verifier log is the whole output" "no log"
+    bad "the kept verifier log ends with the last line the message prints" "no log"
+  fi
 fi
 
 # --- 8. a dirty working tree does not reach the installed bytes ---------------
@@ -308,7 +340,7 @@ fi
 
 # --- 13. install.sh installs director-install itself ---------------------------
 if env CLAUDE_HOME="$root/claude" DIRECTOR_HOME="$root/ihome" DIRECTOR_STATE="$root/istate" \
-       bash "$repo/install.sh" >"$out/stdout" 2>"$out/stderr"; then
+       DIRECTOR_PREFLIGHT_MANIFEST="$repo/scripts/preflight-fixture.tsv" bash "$repo/install.sh" >"$out/stdout" 2>"$out/stderr"; then
   [[ "$(readlink "$root/ihome/bin/director-install")" == "$repo/scripts/director-install/director-install" ]] \
     && ok "install.sh installs director-install into \$DIRECTOR_HOME/bin" \
     || bad "install.sh director-install link" "$(readlink "$root/ihome/bin/director-install" || echo none)"

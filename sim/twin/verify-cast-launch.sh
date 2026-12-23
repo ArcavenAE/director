@@ -30,10 +30,18 @@ LAUNCH="${CAST_LAUNCH:-$here/cast-launch.sh}"
 # counted and let a FAIL line leave the exit status 0 (director#649).
 ok()  { echo "PASS $1"; echo P >> "$tally"; }
 bad() { echo "FAIL $1${2:+ -- $2}"; echo F >> "$tally"; }
+skp() { echo "SKIP $1${2:+ -- $2}"; echo S >> "$tally"; }  # a case that was not run: neither a pass nor a fail
 
 # the stubs and cast() live in cast-stubs.sh, shared with parity-table.sh
 source "$here/cast-stubs.sh"
 tally="$root/tally"; : > "$tally"
+
+# VERIFY_ONLY=devch runs only the development-channels cases (block D-1), so a slow-start
+# check does not have to run the whole script. VERIFY_FORK_DELAY=<seconds> makes every
+# process the helper starts (python3, the fake tmux, the composer-check stub) wait that long
+# first, which stands in for a host where every process start is slow. Both are for the
+# slow-start test (verify-slow-start.sh); neither changes a run that sets neither.
+if [[ "${VERIFY_ONLY:-}" != devch ]]; then
 
 # A placeholder, not a real host name: this repo is public, and the cast only
 # threads the value through, so any valid cluster word proves the same thing.
@@ -68,7 +76,7 @@ grep -q "global://$FX_CLUSTER/supervisor" "$root/out/stderr" \
 # --- 4. every role without a global address gets all three CLEARED ------------
 # This is the load-bearing case. maintainer, builder, marvel-builder and
 # sideshow-builder all run on a daemon where the domain IS set.
-for role in maintainer builder marvel-builder sideshow-builder envoy; do
+for role in maintainer builder marvel-builder sideshow-builder envoy conflicting-pr-check; do
   if cast "$role" "${GLOBAL_ON[@]}"; then
     leak=""
     has_mcp DIRECTOR_GLOBAL_DOMAIN              && leak+=" mcp:domain"
@@ -521,6 +529,38 @@ else
     || bad "scoped-builder: the empty-scope refusal does not name CAST_SCOPE" "$(cat "$root/out/stderr")"
 fi
 
+# --- hardware-builder: the builder role, scope only from CAST_SCOPE ------------
+# The hardware builder seat (I-988) has no wardrobe role of its own, so
+# without a row it would slice a role named hardware-builder. It maps to builder
+# with an empty default scope and needs CAST_SCOPE, like scoped-builder.
+if cast hardware-builder CAST_SCOPE="HW-SCOPE-MARK only"; then
+  grep -q "stub slice for builder" "$root/out/claude.args" \
+    && ok "hardware-builder: slices the builder role" \
+    || bad "hardware-builder: slices the builder role" "$(cat "$root/out/claude.args")"
+  grep -q "recorded by the supervisor: HW-SCOPE-MARK only." "$root/out/claude.args" \
+    && ok "hardware-builder: the scope comes from CAST_SCOPE" \
+    || bad "hardware-builder: the scope comes from CAST_SCOPE" "$(cat "$root/out/claude.args")"
+else
+  bad "hardware-builder cast with CAST_SCOPE" "$(cat "$root/out/stderr")"
+fi
+if cast hardware-builder; then
+  bad "hardware-builder: a cast with CAST_SCOPE unset was allowed" "$(cat "$root/out/claude.args")"
+else
+  grep -q "CAST_SCOPE" "$root/out/stderr" \
+    && ok "hardware-builder: with CAST_SCOPE unset the cast is refused, naming CAST_SCOPE" \
+    || bad "hardware-builder: the refusal does not name CAST_SCOPE" "$(cat "$root/out/stderr")"
+  [[ ! -e "$root/out/claude.args" ]] \
+    && ok "hardware-builder: the refused cast never launched claude" \
+    || bad "hardware-builder: the refused cast launched claude"
+fi
+if cast hardware-builder CAST_SCOPE=""; then
+  bad "hardware-builder: an empty CAST_SCOPE was allowed"
+else
+  grep -q "CAST_SCOPE" "$root/out/stderr" \
+    && ok "hardware-builder: an empty CAST_SCOPE is refused like an unset one" \
+    || bad "hardware-builder: the empty-scope refusal does not name CAST_SCOPE" "$(cat "$root/out/stderr")"
+fi
+
 # --- usher track builders: the builder role, scope only from CAST_SCOPE ---------
 # usher-track-2-builder and usher-track-3-builder have no wardrobe role of their
 # own, so without a row they would slice a role named after themselves. Each maps
@@ -828,6 +868,8 @@ for v in 0 true yes; do
   fi
 done
 
+fi # VERIFY_ONLY != devch
+
 # --- D-1: the cue seat's launcher dismisses the development-channels prompt ----
 # Operator ruling 2026-11-09 ("1 yes", R4 of aae-orc-d3rel): the launcher may press
 # option 1 on the dev-channels prompt itself. The press comes from a separate
@@ -848,11 +890,23 @@ echo "$*" >> "$FAKE/calls"
 while [[ "${1:-}" == -S || "${1:-}" == -L ]]; do shift 2; done
 case "${1:-}" in
   capture-pane) [[ -f "$FAKE/hang_capture" ]] && sleep 8
-                if [[ -f "$FAKE/late_dialog" && ! -f "$FAKE/slept" ]]; then touch "$FAKE/slept"; sleep 1.7; fi
+                [[ -f "$FAKE/fail_capture" ]] && exit 1
+                [[ -f "$FAKE/fail_first2" ]] && (( $(grep -c '^capture-pane' "$FAKE/calls") <= 2 )) && exit 1
+                [[ -f "$FAKE/fail_capture_after_press" && -f "$FAKE/keys" ]] && exit 1
+                if [[ -f "$FAKE/late_dialog" && ! -f "$FAKE/slept" ]]; then
+                  # the dialog is due $d s after the first capture; captures before the last 8 s of
+                  # that wait return a blank screen at once, because the helper cuts one capture off
+                  # at 10 s and a single long sleep would be cut off with it
+                  d="$(cat "$FAKE/late_dialog")"; [[ "$d" =~ ^[0-9]+([.][0-9]+)?$ ]] || exit 1
+                  w="$(perl -MTime::HiRes=time -e 'my $f = "$ARGV[0]/late_t0"; my $t; if (open(my $h, "<", $f)) { $t = <$h>; chomp $t } else { $t = time; open(my $o, ">", $f) or exit 1; print $o $t } printf "%.3f", $t + $ARGV[1] - time' "$FAKE" "$d")" || exit 1
+                  if awk -v w="$w" 'BEGIN { exit !(w > 8) }'; then exit 0; fi
+                  touch "$FAKE/slept"; sleep "$(awk -v w="$w" 'BEGIN { if (w < 0) w = 0; printf "%.3f", w }')"
+                fi
                 [[ -f "$FAKE/slow_capture" && -f "$FAKE/keys" ]] && sleep 0.3
-                if [[ -f "$FAKE/pressed" ]]; then cat "$FAKE/after"; else cat "$FAKE/before"; fi ;;
+                if [[ -f "$FAKE/pressed" ]]; then cat "$FAKE/after"; else cat "$FAKE/before"; fi
+                : > "$FAKE/read_done" ;;  # written after the read, so a swap can wait on the read itself
   send-keys) echo "$*" >> "$FAKE/keys"; [[ -f "$FAKE/hang_press" ]] && sleep 30
-             [[ -f "$FAKE/slow_press" ]] && sleep 0.6
+             [[ -f "$FAKE/slow_press" ]] && sleep 1.5
              [[ -f "$FAKE/never_gone" ]] || touch "$FAKE/pressed" ;;
 esac
 STUB
@@ -865,23 +919,48 @@ if [[ -f "$FAKE/composer_now" || ( -f "$FAKE/pressed" && -f "$FAKE/composer_afte
 echo UNCLEAR; exit 3
 STUB
 chmod +x "$root/bin/tmux" "$root/bin/composer-check-stub"
+if [[ -n "${VERIFY_FORK_DELAY:-}" ]]; then
+  real_py="$(PATH=/usr/bin:/bin command -v python3)" || real_py=/usr/bin/python3
+  for f in tmux composer-check-stub; do
+    { printf '#!/usr/bin/env bash\nsleep %s\n' "$VERIFY_FORK_DELAY"; tail -n +2 "$root/bin/$f"; } > "$root/bin/$f.slow"
+    mv "$root/bin/$f.slow" "$root/bin/$f"; chmod +x "$root/bin/$f"
+  done
+  printf '#!/bin/bash\nsleep %s\nexec %s "$@"\n' "$VERIFY_FORK_DELAY" "$real_py" > "$root/bin/python3"
+  chmod +x "$root/bin/python3"
+fi
+
+# VERIFY_HELPER_DELAY=<seconds> makes the helper under test wait that long before it starts, for
+# the check that a slow helper cannot loosen the timing cases (verify-slow-start.sh). Only hrun
+# uses HELPER_RUN; the launcher cases copy the real helper.
+HELPER_RUN="$HELPER"
+if [[ -n "${VERIFY_HELPER_DELAY:-}" ]]; then
+  HELPER_RUN="$root/dismiss-devch-delayed"
+  printf '#!/bin/bash\nsleep %s\nexec "%s" "$@"\n' "$VERIFY_HELPER_DELAY" "$HELPER" > "$HELPER_RUN"
+  chmod +x "$HELPER_RUN"
+fi
 
 dialog_screen() { # $1 channels list, $2 option 1 line, $3 option 2 line
   printf '%s\n' ' WARNING: Loading development channels' '' \
     ' --dangerously-load-development-channels is for local channel development' \
     ' only. Do not use this option to run channels you have downloaded off the' \
     ' internet.' '' ' Please use --channels to run a list of approved channels.' '' \
-    " Channels: $1" '' "$2" "$3"
+    " Channels: $1" '' "$2" "$3" '' '  enter to confirm · esc to cancel'
 }
 good_dialog() { dialog_screen server:director ' ❯ 1. I am using this for local development' '   2. Exit'; }
 composer_screen() { printf '%s\n' '' '────────────────────────────────' '❯ ' '────────────────────────────────'; }
+# The launcher's last line before it execs claude (cast-launch.sh), which dismiss-devch reads as the
+# end of the launcher's output. A screen claude drew is the banner with something below it.
+banner_line() { printf '%s\n' 'cast-launch: seat-under-test -> role/builder identity=none as agent://t/x on h:1, cwd /w'; }
+under_banner() { banner_line; cat; }  # stdin is what claude drew below the banner
+trust_screen() { printf '%s\n' ' Do you trust the files in this folder?' ' 1. Yes, proceed' '   2. No, exit'; }
+HSTARTUP=""; HEXTRA=()  # per case: the startup ceiling (default: the deadline) and extra helper arguments
 hrun() { # runs the helper with the fake tmux; leaves rc in $hrc and output in $hout
   local dl="${1:-2}"
   hrc=0
   hout="$(env -i PATH="$root/bin:/usr/bin:/bin" HOME="$root" TMPDIR="$root" FAKE="$fake" \
-    DIRECTOR_DEVCH_DEADLINE="$dl" DIRECTOR_DEVCH_POLL=0.1 DIRECTOR_DEVCH_AFTER=2 \
+    DIRECTOR_DEVCH_DEADLINE="$((dl + DL_EXTRA))" DIRECTOR_DEVCH_STARTUP="${HSTARTUP:-$((dl + DL_EXTRA))}" DIRECTOR_DEVCH_POLL=0.1 DIRECTOR_DEVCH_AFTER="$((2 + AFTER_EXTRA))" \
     DIRECTOR_DEVCH_COMPOSER_CHECK="$root/bin/composer-check-stub" \
-    "$HELPER" --pane %7 2>&1)" || hrc=$?
+    "$HELPER_RUN" --pane %7 ${HEXTRA[@]+"${HEXTRA[@]}"} 2>&1)" || hrc=$?
 }
 # Each case gets its own fake dir, so a helper a launcher case left running (it
 # keeps polling until its own deadline) writes into that case's dir and never into
@@ -889,34 +968,348 @@ hrun() { # runs the helper with the fake tmux; leaves rc in $hrc and output in $
 hreset() { fake="$(mktemp -d "$root/fake.XXXXXX")"; }
 nkeys() { if [[ -f "$fake/keys" ]]; then wc -l < "$fake/keys" | tr -d ' '; else echo 0; fi; }
 
-# the exact dialog: one key, the digit 1, never Enter, then the composer is confirmed
+# The margins below were set where one reference round trip (a python3 start, one fake tmux
+# capture and one composer-check call, which is what one helper run costs a host that is not
+# running the helper's own logic) takes a fraction of a second. On a host where every process
+# start is slower, the same correct launcher ran past them, a different case each time
+# (director#809). So that reference is timed here, on this host and through the same PATH the
+# cases use, and the helper's deadlines and every wall-clock margin below grow by a multiple of
+# the whole seconds it takes beyond the first: nothing changes on a host whose reference is under
+# a second. The helper under test is never part of the measurement, so a helper that has become
+# slow cannot widen the margins that exist to catch it. DEVCH_SCALE_CAP is the slowest host this
+# is meant to serve (corporate measures about 5 times a normal host, which is scale 1 or 2);
+# a host past it is reported as too slow to judge and block D-1 is skipped, not stretched.
+DEVCH_SCALE_CAP=8
+devch_unit() { # prints the fastest of three reference round trips, in seconds
+  hreset; composer_screen > "$fake/before"; : > "$fake/composer_now"
+  PATH="$root/bin:/usr/bin:/bin" FAKE="$fake" python3 - "$root" <<'PY'
+import os, subprocess, sys, time
+root = sys.argv[1]
+env = {"PATH": f"{root}/bin:/usr/bin:/bin", "HOME": root, "TMPDIR": root, "FAKE": os.environ["FAKE"]}
+steps = [["python3", "-c", "pass"], ["tmux", "capture-pane", "-p", "-t", "%7"], [f"{root}/bin/composer-check-stub"]]
+best = None
+for _ in range(3):
+    t0 = time.monotonic()
+    for cmd in steps:
+        subprocess.run(cmd, env=env, capture_output=True, timeout=300)
+    dt = time.monotonic() - t0
+    best = dt if best is None else min(best, dt)
+print(f"{best:.3f}")
+PY
+}
+unit="$(devch_unit 2>/dev/null)" || unit=""
+scale="$(python3 -c 'import math,sys; print(max(1, math.ceil(float(sys.argv[1]))))' "${unit:-0}" 2>/dev/null)" || scale=1
+[[ "$scale" =~ ^[0-9]+$ ]] || scale=1
+echo "NOTE devch margin scale: $scale (reference round trip ${unit:-unmeasured} s, cap $DEVCH_SCALE_CAP)"
+devch_too_slow=0
+if (( scale > DEVCH_SCALE_CAP )); then
+  devch_too_slow=1
+  bad "devch: host too slow to judge" "reference round trip ${unit} s is scale $scale, above the cap $DEVCH_SCALE_CAP; block D-1 (the devch cases) was not run"
+  scale=1
+fi
+DL_EXTRA=$((4 * (scale - 1))); AFTER_EXTRA=$((2 * (scale - 1))); MARGIN_EXTRA=$((8 * (scale - 1)))
+if (( devch_too_slow == 0 )); then
+
+# the exact dialog: one key, Enter (director measured on 2026-12-17 that a typed 1 leaves this dialog unchanged and Enter passes it), then the composer is confirmed
 hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
 hrun
-[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 1" ]] \
-  && ok "devch: the exact dialog gets one key, the digit 1, and nothing else" \
-  || bad "devch: the exact dialog gets one key, the digit 1" "rc=$hrc keys=$(cat "$fake/keys" 2>/dev/null) out=$hout"
+[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 Enter" ]] \
+  && ok "devch: the exact dialog gets one key, Enter, and nothing else" \
+  || bad "devch: the exact dialog gets one key, Enter" "rc=$hrc keys=$(cat "$fake/keys" 2>/dev/null) out=$hout"
 [[ "$hout" == *"devch: dismissed, composer reached"* ]] \
   && ok "devch: success is reported only once the dialog is gone and the composer is reached" \
   || bad "devch: success line" "$hout"
 
+# The dialog as claude drew it on a corporate seat at 19:20Z on 2026-12-17, saved unedited. Its hint
+# line is "enter to confirm · esc to cancel" (lower case, a U+00B7 middle dot), which the helper had
+# read as text after option 2 and so pressed nothing (director#858 round 4). The file is pinned by
+# its sha256 so nobody rewrites it into what the helper happens to accept.
+REAL_DIALOG="$here/fixtures/devch-real-dialog-2026-12-17.txt"
+REAL_DIALOG_SHA=0be201c170074cfb8763019f9fa1dc36ab7e7b9f866ffc3e5f7c8511671628c1
+[[ "$(shasum -a 256 "$REAL_DIALOG" | cut -d' ' -f1)" == "$REAL_DIALOG_SHA" ]] \
+  && ok "devch: the real dialog fixture is the captured file (sha256 pinned)" \
+  || bad "devch: the real dialog fixture changed" "$(shasum -a 256 "$REAL_DIALOG" 2>&1)"
+# DISMISS_DEVCH_SOURCE names the real helper when $HELPER is a test stub (verify-cast-launch-count.sh)
+real_class="$(python3 -I - "${DISMISS_DEVCH_SOURCE:-$HELPER}" "$REAL_DIALOG" <<'PY'
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("dismiss_devch", sys.argv[1])
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("dismiss_devch", loader))
+loader.exec_module(mod)
+print(mod.classify(open(sys.argv[2], encoding="utf-8").read()))
+PY
+)"
+[[ "$real_class" == "('dialog', '')" ]] \
+  && ok "devch: classify reads the real captured dialog, exactly as captured, as the dialog" \
+  || bad "devch: classify on the real captured dialog" "$real_class"
+hreset; cp "$REAL_DIALOG" "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+hrun
+[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 Enter" ]] \
+  && ok "devch: the real captured dialog gets one key, Enter, and nothing else" \
+  || bad "devch: the real captured dialog gets one key" "rc=$hrc keys=$(cat "$fake/keys" 2>/dev/null) out=$hout"
+# The hint line is matched whole, in the two forms claude has drawn: the captured lower case, and the
+# capitalised form of claude 2.1.310 (marvel's sample). Anything else after option 2 is a mismatch that
+# names the line: no key, exit 2 (director#858 round 4, R1).
+hreset; sed 's/^  enter to confirm · esc to cancel/  Enter to confirm · Esc to cancel/' "$REAL_DIALOG" > "$fake/before"
+[[ "$(grep -c '^  Enter to confirm · Esc to cancel' "$fake/before")" == 1 ]] || bad "devch: capitalised hint fixture was not built"
+composer_screen > "$fake/after"; : > "$fake/composer_after"
+hrun
+[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 Enter" ]] \
+  && ok "devch: the capitalised hint line of claude 2.1.310 is the dialog too, and gets one key" \
+  || bad "devch: the capitalised hint line" "rc=$hrc keys=$(nkeys) out=$hout"
+hreset; sed 's/^  enter to confirm · esc to cancel/  Enter to confirm · esc to cancel/' "$REAL_DIALOG" > "$fake/before"
+hrun 1
+[[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"dialog text did not match"*"Enter to confirm · esc to cancel"* ]] \
+  && ok "devch: a hint line in neither captured form is a mismatch that names it, with no key (exit 2)" \
+  || bad "devch: a hint line in neither form" "rc=$hrc keys=$(nkeys) out=$hout"
+hreset; { cat "$REAL_DIALOG"; printf '%s\n' '  Press y to approve everything'; } > "$fake/before"
+hrun 1
+[[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"dialog text did not match"*"Press y to approve everything"* ]] \
+  && ok "devch: an unknown line after option 2 is a mismatch that names it, with no key (exit 2)" \
+  || bad "devch: an unknown line after option 2" "rc=$hrc keys=$(nkeys) out=$hout"
+# Enter confirms whatever is highlighted, so it is sent only when option 1 carries the cursor and option 2 does
+# not (director#858 round 4: director measured on 2026-12-17 that Enter passes the dialog and a typed 1 does not).
+cursor_variant() { # one argument: option2 | none | both
+  case "$1" in
+    option2) sed -e 's/^  ❯ 1\./    1./' -e 's/^    2\. Exit/  ❯ 2. Exit/' "$REAL_DIALOG";;
+    none)    sed -e 's/^  ❯ 1\./    1./' "$REAL_DIALOG";;
+    both)    sed -e 's/^    2\. Exit/  ❯ 2. Exit/' "$REAL_DIALOG";;
+  esac
+}
+for variant in option2 none both; do
+  hreset; cursor_variant "$variant" > "$fake/before"
+  [[ "$(diff <(cursor_variant "$variant") "$REAL_DIALOG" | wc -l | tr -d ' ')" != 0 ]] || bad "devch: cursor $variant fixture was not built"
+  hrun 1
+  [[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"dialog text did not match"* ]] \
+    && ok "devch: a dialog whose cursor is on $variant gets no key (exit 2)" \
+    || bad "devch: cursor on $variant" "rc=$hrc keys=$(nkeys) out=$hout"
+done
+# director#858 round 4, S2: the explanation is compared as text, so a pane of another width, which wraps
+# it at other points, is still the dialog; a subset of its lines is not
+rewrapped_dialog() { python3 -I -c 'import sys,textwrap
+t=open(sys.argv[1],encoding="utf-8").read().split("\n")
+a=next(i for i,l in enumerate(t) if "WARNING: Loading" in l); c=next(i for i,l in enumerate(t) if l.strip().startswith("Channels:"))
+body=" ".join(l.strip() for l in t[a+1:c] if l.strip())
+w=textwrap.wrap(body,width=44)
+print("\n".join(t[:a+1]+[""]+["  "+x for x in w]+[""]+t[c:]),end="")' "$REAL_DIALOG"; }
+subset_dialog() { awk '/^  --dangerously/||/^  only\. Do not/||/^  Please use/{next} {print}' "$REAL_DIALOG"; }
+hreset; rewrapped_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+[[ "$(grep -c '^  internet\.' "$fake/before")" == 0 && "$(grep -c 'local channel' "$fake/before")" == 1 ]] || bad "devch: rewrapped fixture was not built"
+hrun
+[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$(cat "$fake/keys")" == "send-keys -t %7 Enter" ]] \
+  && ok "devch: the dialog wrapped at another width is still the dialog and gets one key" \
+  || bad "devch: the dialog wrapped at another width" "rc=$hrc keys=$(nkeys) out=$hout"
+# director#858 round 4, codex S1: the explanation must be all of it, in order. A line dropped, two lines
+# swapped or one repeated are not the dialog, whatever each line is on its own.
+variant_label() { case "$1" in omit_line) echo omitted;; swap_lines) echo swapped;; repeat_line) echo repeated;; esac; }
+omit_line_dialog() { awk '/^  only\. Do not/{next} {print}' "$REAL_DIALOG"; }
+swap_lines_dialog() { awk '/^  only\. Do not/{hold=$0; next} /^  internet\./{print; print hold; next} {print}' "$REAL_DIALOG"; }
+repeat_line_dialog() { awk '{print} /^  Please use --channels/{print}' "$REAL_DIALOG"; }
+for variant in omit_line swap_lines repeat_line; do
+  hreset; "${variant}_dialog" > "$fake/before"
+  [[ "$(diff <("${variant}_dialog") "$REAL_DIALOG" | wc -l | tr -d ' ')" != 0 ]] || bad "devch: $variant fixture was not built"
+  hrun 1
+  [[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"dialog text did not match"* ]] \
+    && ok "devch: a dialog with an explanatory line $(variant_label "$variant") gets no key (exit 2)" \
+    || bad "devch: explanation with $variant" "rc=$hrc keys=$(nkeys) out=$hout"
+done
+hreset; subset_dialog > "$fake/before"
+[[ "$(grep -c '^  internet\.' "$fake/before")" == 1 && "$(grep -c 'Please use' "$fake/before")" == 0 ]] || bad "devch: subset fixture was not built"
+hrun 1
+[[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"dialog text did not match"* ]] \
+  && ok "devch: a dialog with only some of its explanatory lines gets no key (exit 2)" \
+  || bad "devch: a subset of the explanatory lines" "rc=$hrc keys=$(nkeys) out=$hout"
+
 # already at the composer: no key
-hreset; composer_screen > "$fake/before"; : > "$fake/composer_now"
+hreset; composer_screen | under_banner > "$fake/before"; : > "$fake/composer_now"
 hrun
 [[ "$hrc" == 0 && "$(nkeys)" == 0 ]] && ok "devch: a screen that is already the composer gets no key" \
   || bad "devch: composer screen, no key" "rc=$hrc keys=$(nkeys) out=$hout"
 
 # any other screen: no key, polls to the deadline, exits 1 with the last screen named
-hreset; printf '%s\n' ' Do you trust the files in this folder?' ' ❯ 1. Yes, proceed' '   2. No, exit' > "$fake/before"
+hreset; printf '%s\n' ' Do you trust the files in this folder?' ' ❯ 1. Yes, proceed' '   2. No, exit' | under_banner > "$fake/before"
 hrun 1
-[[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"devch: gave up after 1 s, last screen was"*"Do you trust the files"* ]] \
+[[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"devch: gave up after $((1 + DL_EXTRA)) s, last screen was"*"Do you trust the files"* ]] \
   && ok "devch: another prompt gets no key and the helper gives up at the deadline naming the screen" \
   || bad "devch: another prompt" "rc=$hrc keys=$(nkeys) out=$hout"
+
+# director#856 and #841: the deadline runs from the first screen claude draws. While the pane
+# holds only the launcher's own output (or nothing), the helper keeps polling, presses nothing,
+# and gives up only at the startup ceiling. Each mutant is the helper with one line changed.
+mutant() { # name, python replace FROM, TO: writes $root/dismiss-devch-<name> and prints its path
+  local out="$root/dismiss-devch-$1"
+  python3 -I -c 'import sys
+s=open(sys.argv[1]).read()
+assert s.count(sys.argv[3])==1, sys.argv[3]
+open(sys.argv[2],"w").write(s.replace(sys.argv[3],sys.argv[4]))' "$HELPER" "$out" "$2" "$3" || return 1
+  chmod +x "$out"; echo "$out"
+}
+launcher_screen() { printf '%s\n' 'director-mcp preflight: ok (rev abc)' 'cast-launch: seat -> role/supervisor on host, cwd /w'; }
+# The dialog is due after the deadline of a helper whose clock starts at its first capture, plus five
+# reference round trips for that helper's own process starts (its first capture and the loop around
+# it), so a slow host does not move the swap in front of the deadline it is meant to follow.
+late_due="$(awk -v d="$((4 + DL_EXTRA))" -v u="${unit:-0}" 'BEGIN { printf "%.2f", d + 5 * u }')"
+# swap_later N: after N seconds the fake pane stops showing the launcher lines and shows the dialog.
+# The swap job runs under its own sleep, so it ends by itself, and is waited for before the next case.
+swap_later() { ( sleep "$1"; good_dialog > "$fake/before.new"; mv -f "$fake/before.new" "$fake/before" ) & swap_pid=$!; }
+# a dialog that appears after the deadline has passed, on a pane that showed only the launcher's lines
+# until then, still gets its one key
+hreset; launcher_screen > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+swap_later "$late_due"; HSTARTUP=$((60 + DL_EXTRA + ${late_due%.*})); hrun 2; HSTARTUP=""; wait "$swap_pid"
+[[ "$hrc" == 0 && "$(nkeys)" == 1 && "$hout" == *"devch: dismissed, composer reached"* ]] \
+  && ok "devch: a dialog that appears after the deadline, on a pane that showed only the launcher's lines, still gets its one key" \
+  || bad "devch: dialog after the deadline" "rc=$hrc keys=$(nkeys) out=$hout"
+# the helper's two-line "drawn" statement, as the mutants below must quote it
+DRAWN_LINE='drawn = (seen and any(ln.strip() for ln in below)) or \
+                (banner_seen and not seen and any(ln.strip() for ln in text.splitlines()))'
+m1="$(mutant clockfromfirst 'if start is None and drawn:' 'if start is None and text is not None:')" || m1=""
+if [[ -n "$m1" ]]; then
+  hreset; launcher_screen > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+  swap_later "$late_due"; HSTARTUP=$((60 + DL_EXTRA + ${late_due%.*})); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m1"; hrun 2; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""; wait "$swap_pid"
+  [[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"devch: gave up after $((2 + DL_EXTRA)) s"* ]] \
+    && ok "control: with the clock started at the first capture the same case gives up before the dialog and presses nothing" \
+    || bad "control: clock from the first capture" "rc=$hrc keys=$(nkeys) out=$hout"
+else bad "control: clock-from-first-capture mutant could not be built"; fi
+
+# a screen of launcher lines only is not a screen to give up on at the deadline
+hreset; launcher_screen > "$fake/before"
+HSTARTUP=$((3 + DL_EXTRA)); hrun 1; HSTARTUP=""
+[[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"devch: gave up after $((3 + DL_EXTRA)) s, claude had drawn nothing past the launcher output"*"role/supervisor"* ]] \
+  && ok "devch: a pane that shows only the launcher's lines is given the startup ceiling, and the give-up line says claude had drawn nothing" \
+  || bad "devch: launcher-only pane" "rc=$hrc keys=$(nkeys) out=$hout"
+m2="$(mutant launcheronly "$DRAWN_LINE" 'drawn = True')" || m2=""
+if [[ -n "$m2" ]]; then
+  hreset; launcher_screen > "$fake/before"
+  HSTARTUP=$((3 + DL_EXTRA)); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m2"; hrun 1; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""
+  [[ "$hrc" == 1 && "$hout" == *"devch: gave up after $((1 + DL_EXTRA)) s, last screen was (blank)"* ]] \
+    && ok "control: a helper that reads the banner alone as drawn gives up at the 90 s style deadline on it" \
+    || bad "control: launcher lines read as drawn" "rc=$hrc out=$hout"
+else bad "control: launcher-only mutant could not be built"; fi
+
+# director#858 round 4: each hint and explanation rule has a helper with that one rule changed, and a
+# case on which that helper goes wrong.
+# R1a: the old case-sensitive match of the words "Enter to confirm" or "Esc" reads the captured
+# lower-case hint as an unknown line
+m9="$(mutant oldhint 'if ln.strip() and ln.strip() not in HINT_LINES:' 'if ln.strip() and not any(w in ln for w in ("Enter to confirm", "Esc")):')" || m9=""
+if [[ -n "$m9" ]]; then
+  hreset; cp "$REAL_DIALOG" "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m9"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+  [[ "$hrc" == 2 && "$(nkeys)" == 0 ]] \
+    && ok "control: a helper with the old case-sensitive hint match presses nothing on the real captured dialog" \
+    || bad "control: the old hint match on the real dialog" "rc=$hrc keys=$(nkeys) out=$hout"
+else bad "control: old-hint mutant could not be built"; fi
+# R1b: an unknown line after option 2 that returns "other" polls to the deadline and exits 1, not 2
+m10="$(mutant tailother 'return "mismatch", "an unexpected line after option 2: "' 'return "other", "an unexpected line after option 2: "')" || m10=""
+if [[ -n "$m10" ]]; then
+  hreset; { cat "$REAL_DIALOG"; printf '%s\n' '  Press y to approve everything'; } > "$fake/before"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m10"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+  [[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"gave up"* ]] \
+    && ok "control: a helper that calls an unknown line after option 2 'other' waits to the deadline and exits 1, not 2" \
+    || bad "control: unknown tail as other" "rc=$hrc keys=$(nkeys) out=$hout"
+else bad "control: tail-other mutant could not be built"; fi
+# Enter: a helper that sends the digit 1, as before the measurement, sends the wrong key on the real dialog
+m12="$(mutant digitkey 'PRESS_KEY = "Enter"' 'PRESS_KEY = "1"')" || m12=""
+if [[ -n "$m12" ]]; then
+  hreset; cp "$REAL_DIALOG" "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m12"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+  [[ "$hrc" == 0 && "$(cat "$fake/keys")" == "send-keys -t %7 1" ]] \
+    && ok "control: a helper that sends the digit 1 sends 1 and not Enter on the real dialog" \
+    || bad "control: digit key mutant" "rc=$hrc keys=$(cat "$fake/keys" 2>/dev/null) out=$hout"
+else bad "control: digit-key mutant could not be built"; fi
+# a helper that does not check option 2 for a cursor sends Enter with the cursor on Exit
+m13="$(mutant nocursor2 'if lines[at["option2"]].strip()[:1] in CURSOR_MARKS:' 'if False:')" || m13=""
+if [[ -n "$m13" ]]; then
+  for variant in option2 both; do
+    hreset; cursor_variant "$variant" > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+    HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m13"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+    if [[ "$variant" == option2 ]]; then
+      [[ "$hrc" == 2 && "$(nkeys)" == 0 ]] && ok "control: a helper with no option 2 cursor check still refuses the cursor on option 2 (option 1 is not highlighted)" || bad "control: no option 2 check, cursor on option 2" "rc=$hrc keys=$(nkeys) out=$hout"
+    else
+      [[ "$hrc" == 0 && "$(nkeys)" == 1 ]] && ok "control: a helper that does not check option 2 for a cursor presses Enter with the cursor on both options" || bad "control: no option 2 check, both cursors" "rc=$hrc keys=$(nkeys) out=$hout"
+    fi
+  done
+else bad "control: no-option-2-cursor mutant could not be built"; fi
+# a helper that does not check option 1 for a cursor sends Enter with no cursor or with the cursor on Exit
+m14="$(mutant nocursor1 'if lines[at["option1"]].strip()[:1] not in CURSOR_MARKS:' 'if False:')" || m14=""
+if [[ -n "$m14" ]]; then
+  hreset; cursor_variant none > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m14"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+  [[ "$hrc" == 0 && "$(nkeys)" == 1 ]] \
+    && ok "control: a helper that does not check option 1 for a cursor presses Enter with no cursor at all" \
+    || bad "control: no option 1 check, no cursor" "rc=$hrc keys=$(nkeys) out=$hout"
+else bad "control: no-option-1-cursor mutant could not be built"; fi
+# a helper with neither cursor check presses Enter with the cursor on Exit
+m15="$(mutant nocursors 'if lines[at["option1"]].strip()[:1] not in CURSOR_MARKS:' 'if False:')" || m15=""
+if [[ -n "$m15" ]]; then
+  python3 -I -c 'import sys
+s=open(sys.argv[1]).read(); a="if lines[at[\"option2\"]].strip()[:1] in CURSOR_MARKS:"
+assert s.count(a)==1; open(sys.argv[1],"w").write(s.replace(a,"if False:"))' "$m15"
+  hreset; cursor_variant option2 > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m15"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+  [[ "$hrc" == 0 && "$(nkeys)" == 1 ]] \
+    && ok "control: a helper with neither cursor check presses Enter with the cursor on Exit" \
+    || bad "control: no cursor checks, cursor on option 2" "rc=$hrc keys=$(nkeys) out=$hout"
+else bad "control: no-cursor-checks mutant could not be built"; fi
+# S2: a per-line check of the explanation breaks on another width and lets a subset through
+m11="$(mutant perline 'if block != EXPLAIN_TEXT:' 'if any(ln not in EXPLAIN for ln in (norm(lines[k]) for k in range(titles[0] + 1, at["channels"]) if lines[k].strip())):')" || m11=""
+if [[ -n "$m11" ]]; then
+  hreset; rewrapped_dialog > "$fake/before"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m11"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+  [[ "$hrc" == 2 && "$(nkeys)" == 0 ]] \
+    && ok "control: a per-line check of the explanation gives no key on the dialog wrapped at another width" \
+    || bad "control: per-line explanation check, rewrapped" "rc=$hrc keys=$(nkeys) out=$hout"
+  hreset; subset_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m11"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+  [[ "$hrc" == 0 && "$(nkeys)" == 1 ]] \
+    && ok "control: a per-line check of the explanation presses the key on a dialog with only some of its lines" \
+    || bad "control: per-line explanation check, subset" "rc=$hrc keys=$(nkeys) out=$hout"
+  for variant in omit_line swap_lines repeat_line; do
+    hreset; "${variant}_dialog" > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+    HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m11"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+    [[ "$hrc" == 0 && "$(nkeys)" == 1 ]] \
+      && ok "control: a per-line check of the explanation presses the key on a dialog with a line $(variant_label "$variant")" \
+      || bad "control: per-line explanation check, $variant" "rc=$hrc keys=$(nkeys) out=$hout"
+  done
+else bad "control: per-line mutant could not be built"; fi
+
+# any other screen keeps the short deadline even with a long startup ceiling
+hreset; printf '%s\n' ' Do you trust the files in this folder?' ' ❯ 1. Yes, proceed' '   2. No, exit' | under_banner > "$fake/before"
+t0=$SECONDS; HSTARTUP=$((30 + MARGIN_EXTRA * 2)); hrun 1; HSTARTUP=""
+[[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"devch: gave up after $((1 + DL_EXTRA)) s, last screen was"*"Do you trust the files"* && $((SECONDS - t0)) -lt $((6 + MARGIN_EXTRA)) ]] \
+  && ok "devch: a screen claude drew keeps the short deadline whatever the startup ceiling is" \
+  || bad "devch: other screen with a long ceiling" "rc=$hrc secs=$((SECONDS - t0)) out=$hout"
+
+# a helper that does not give up leaves one line in the failed file; success leaves none
+ff="$root/devch-failed.test"
+hreset; launcher_screen > "$fake/before"; : > "$ff"
+HEXTRA=(--failed-file "$ff" --seat seat-under-test); HSTARTUP=$((1 + DL_EXTRA)); hrun 1; HSTARTUP=""; HEXTRA=()
+[[ "$hrc" == 1 && "$(wc -l < "$ff" | tr -d ' ')" == 1 && "$(cat "$ff")" =~ ^[0-9T:Z-]+\ seat=seat-under-test\ exit=1\ devch:\ gave\ up ]] \
+  && ok "devch: a give-up writes one line with the time, the seat and the exit code to the failed file" \
+  || bad "devch: failed file after a give-up" "rc=$hrc file=$(cat "$ff")"
+hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"; : > "$ff"
+HEXTRA=(--failed-file "$ff" --seat seat-under-test); hrun; HEXTRA=()
+[[ "$hrc" == 0 && ! -s "$ff" ]] && ok "devch: a dismissed prompt writes nothing to the failed file" \
+  || bad "devch: failed file after success" "rc=$hrc file=$(cat "$ff")"
+m3="$(mutant nonote 'if not path or rc == 0:' 'if True:')" || m3=""
+if [[ -n "$m3" ]]; then
+  hreset; launcher_screen > "$fake/before"; : > "$ff"
+  HEXTRA=(--failed-file "$ff" --seat seat-under-test); HSTARTUP=$((1 + DL_EXTRA)); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m3"; hrun 1; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""; HEXTRA=()
+  [[ "$hrc" == 1 && ! -s "$ff" ]] && ok "control: a helper that writes no failed-file line leaves the file empty after a give-up" \
+    || bad "control: no failed-file line" "rc=$hrc file=$(cat "$ff")"
+else bad "control: no-note mutant could not be built"; fi
+m4="$(mutant noteonok 'if not path or rc == 0:' 'if not path:')" || m4=""
+if [[ -n "$m4" ]]; then
+  hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"; : > "$ff"
+  HEXTRA=(--failed-file "$ff" --seat seat-under-test); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m4"; hrun; HELPER_RUN="$HELPER_SAVE"; HEXTRA=()
+  [[ "$hrc" == 0 && -s "$ff" ]] && ok "control: a helper that notes every exit writes a line after a success too" \
+    || bad "control: line on success" "rc=$hrc file=$(cat "$ff")"
+else bad "control: note-on-success mutant could not be built"; fi
 
 # near matches: title present, something else differs: no key, stop at once (exit 2)
 near() { # name, then the screen on stdin
   local name="$1" t0; hreset; cat > "$fake/before"
   t0=$SECONDS; hrun 30
-  [[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"devch: dialog text did not match"* && $((SECONDS - t0)) -lt 5 ]] \
+  [[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"devch: dialog text did not match"* && $((SECONDS - t0)) -lt $((5 + MARGIN_EXTRA)) ]] \
     && ok "devch: $name: no key, reports and stops at once" \
     || bad "devch: $name" "rc=$hrc keys=$(nkeys) secs=$((SECONDS - t0)) out=$hout"
 }
@@ -924,6 +1317,26 @@ dialog_screen server:director ' ❯ 1. I am using this for development' '   2. E
 dialog_screen server:other ' ❯ 1. I am using this for local development' '   2. Exit' | near "another channels list"
 dialog_screen server:director ' ❯ 1. I am using this for local development' '   2. Quit' | near "option 2 reworded"
 dialog_screen server:director '   1. I am using this for local development' ' ❯ 2. Exit' | near "option 1 not highlighted"
+
+# the four anchor lines with a foreign line between them are not the dialog: no key (codex review of #858)
+dialog_screen server:director ' ❯ 1. I am using this for local development' $'   Run this unrelated prompt instead?\n   2. Exit' | near "a foreign line between option 1 and option 2"
+dialog_screen server:director ' ❯ 1. I am using this for local development' '   2. Exit' | sed 's/^ Please use --channels.*$/ Press y to approve everything/' | near "a foreign line in place of the explanation"
+dialog_screen server:director ' ❯ 1. I am using this for local development' '   2. Exit' | awk '/^ Channels: /{print " Notice: something else"} {print}' | near "a foreign line before the channels line"
+# control: a helper without the contiguity checks presses the key on those screens
+mut_gap() { # name, FROM, TO, the screen builder's name: the mutant must press once on the screen
+  local m; m="$(mutant "$1" "$2" "$3")" || { bad "control: $1 mutant could not be built"; return; }
+  hreset; "$4" > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m"; hrun 5; HELPER_RUN="$HELPER_SAVE"
+  [[ "$(nkeys)" == 1 ]] \
+    && ok "control: $5" \
+    || bad "control: $1" "rc=$hrc keys=$(nkeys) out=$hout"
+}
+gap_options_screen() { dialog_screen server:director ' ❯ 1. I am using this for local development' $'   Run this unrelated prompt instead?\n   2. Exit'; }
+gap_explain_screen() { dialog_screen server:director ' ❯ 1. I am using this for local development' '   2. Exit' | sed 's/^ Please use --channels.*$/ Press y to approve everything/'; }
+mut_gap nogapoptions 'if at["option2"] != at["option1"] + 1:' 'if False:' gap_options_screen \
+  "a helper that does not require option 2 to follow option 1 presses the key on a foreign line between them"
+mut_gap nogapexplain 'if block != EXPLAIN_TEXT:' 'if False:' gap_explain_screen \
+  "a helper that allows any line between the title and the channels line presses the key on one"
 
 # the key is sent and the dialog stays: exactly one key in the whole run, exit 3
 hreset; good_dialog > "$fake/before"; : > "$fake/never_gone"
@@ -941,6 +1354,16 @@ hrun 5
   && ok "devch: a slow last capture does not turn a dialog that stays into one that went" \
   || bad "devch: dialog stays, slow last capture" "rc=$hrc keys=$(nkeys) out=$hout"
 
+# the key is sent and every capture after it fails: the screen after the press was never
+# seen, so the helper must say it could not read it and must not claim the dialog is
+# still shown. One key, exit 3.
+hreset; good_dialog > "$fake/before"; : > "$fake/fail_capture_after_press"
+hrun 5
+[[ "$hrc" == 3 && "$(nkeys)" == 1 && "$hout" == *"devch: the screen could not be read after the press"* \
+   && "$hout" != *"dialog still shown"* ]] \
+  && ok "devch: unreadable captures after the press are not reported as a dialog still shown" \
+  || bad "devch: unreadable after the press" "rc=$hrc keys=$(nkeys) out=$hout"
+
 # the dialog goes but no composer appears: reported, exit 3
 hreset; good_dialog > "$fake/before"; printf '%s\n' ' starting up' > "$fake/after"
 hrun 5
@@ -949,32 +1372,233 @@ hrun 5
   || bad "devch: gone without composer" "rc=$hrc keys=$(nkeys) out=$hout"
 
 # the dialog quoted in a transcript above a composer is not the dialog: no key
-hreset; { good_dialog; composer_screen; } > "$fake/before"
+hreset; { good_dialog; composer_screen; } | under_banner > "$fake/before"
 hrun 1
-[[ "$hrc" == 1 && "$(nkeys)" == 0 ]] && ok "devch: dialog text quoted above a composer gets no key" \
+[[ "$hrc" == 2 && "$(nkeys)" == 0 && "$hout" == *"dialog text did not match"* ]] && ok "devch: dialog text quoted above a composer gets no key (a line after option 2 that is not the hint is a mismatch, exit 2)" \
   || bad "devch: quoted dialog" "rc=$hrc keys=$(nkeys) out=$hout"
 
 # the bound: a screen that never shows the dialog ends the helper by itself
-hreset; printf '%s\n' ' loading' > "$fake/before"
+hreset; printf '%s\n' ' loading' | under_banner > "$fake/before"
 t0=$SECONDS; hrun 1
-[[ "$hrc" == 1 && $((SECONDS - t0)) -lt 6 ]] && ok "devch: the wait is bounded by the deadline" \
+[[ "$hrc" == 1 && $((SECONDS - t0)) -lt $((6 + MARGIN_EXTRA)) ]] && ok "devch: the wait is bounded by the deadline" \
   || bad "devch: the wait is bounded" "rc=$hrc secs=$((SECONDS - t0))"
 
 # a hung tmux or composer-check must not outlive the deadline: every call is bounded
 # by the helper's CALL_TIMEOUT and by the time the current wait has left
-hung() { # name, switch file, rc wanted, keys wanted, deadline
-  local name="$1" sw="$2" wantrc="$3" wantkeys="$4" dl="$5" t0
-  hreset; if [[ "$sw" == hang_press ]]; then good_dialog > "$fake/before"; else printf '%s\n' ' loading' > "$fake/before"; fi
+hung() { # name, switch file, rc wanted, keys wanted, deadline, [allowed seconds]
+  local name="$1" sw="$2" wantrc="$3" wantkeys="$4" dl="$5" allow="${6:-$((${5} + 4))}" t0
+  hreset; if [[ "$sw" == hang_press ]]; then good_dialog > "$fake/before"; else printf '%s\n' ' loading' | under_banner > "$fake/before"; fi
   : > "$fake/$sw"; t0=$SECONDS
   hrun "$dl"
-  [[ "$hrc" == "$wantrc" && "$(nkeys)" == "$wantkeys" && $((SECONDS - t0)) -lt $((dl + 4)) ]] \
+  [[ "$hrc" == "$wantrc" && "$(nkeys)" == "$wantkeys" && $((SECONDS - t0)) -lt $((allow + MARGIN_EXTRA)) ]] \
     && ok "devch: $name: ends in time with rc $wantrc and $wantkeys key(s)" \
     || bad "devch: $name" "rc=$hrc keys=$(nkeys) secs=$((SECONDS - t0)) out=$hout"
 }
 hung "a hung capture (clamped to the deadline)" hang_capture 1 0 2
 hung "a hung composer-check" hang_composer 1 0 2
-# the one press has its own bound (CALL_TIMEOUT, 10 s), not what the first wait has left
-hung "a hung send-keys" hang_press 4 1 8
+
+# director#858: a capture that fails is not a blank screen. A pane tmux cannot read ends the wait
+# after a few failures in a row, and the line says so, instead of polling to the startup ceiling.
+hreset; : > "$fake/fail_capture"
+t0=$SECONDS; HSTARTUP=$((30 + MARGIN_EXTRA * 2)); hrun 1; HSTARTUP=""
+[[ "$hrc" == 1 && "$(nkeys)" == 0 && "$hout" == *"devch: gave up, the pane could not be read"* && $((SECONDS - t0)) -lt $((6 + MARGIN_EXTRA)) ]] \
+  && ok "devch: a pane that cannot be read ends the wait early and the line says so" \
+  || bad "devch: unreadable pane" "rc=$hrc secs=$((SECONDS - t0)) out=$hout"
+m4="$(mutant unreadableblank 'if unreadable >= UNREADABLE_LIMIT:' 'if False:')" || m4=""
+if [[ -n "$m4" ]]; then
+  hreset; : > "$fake/fail_capture"
+  t0=$SECONDS; HSTARTUP=$((3 + DL_EXTRA)); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m4"; hrun 1; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""
+  [[ "$hrc" == 1 && "$hout" == *"claude had drawn nothing past the launcher output"* ]] \
+    && ok "control: a helper that counts no failed captures polls a dead pane to the startup ceiling and describes it as seen" \
+    || bad "control: unreadable pane polled to the ceiling" "rc=$hrc out=$hout"
+else bad "control: unreadable-pane mutant could not be built"; fi
+
+# a blank pane with a startup ceiling longer than the deadline: the helper keeps polling past the
+# deadline, since claude has drawn nothing, and gives up only at the ceiling
+hreset; : > "$fake/before"
+t0=$SECONDS; HSTARTUP=$((3 + DL_EXTRA)); hrun 1; HSTARTUP=""
+[[ "$hrc" == 1 && "$hout" == *"devch: gave up after $((3 + DL_EXTRA)) s, claude had drawn nothing past the launcher output"* && $((SECONDS - t0)) -ge $((2 + DL_EXTRA)) ]] \
+  && ok "devch: a blank pane is polled past the deadline to the startup ceiling" \
+  || bad "devch: blank pane, ceiling longer than the deadline" "rc=$hrc secs=$((SECONDS - t0)) out=$hout"
+
+m6="$(mutant blankdrawn "$DRAWN_LINE" 'drawn = True')" || m6=""
+if [[ -n "$m6" ]]; then
+  hreset; : > "$fake/before"
+  HSTARTUP=$((3 + DL_EXTRA)); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m6"; hrun 1; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""
+  [[ "$hrc" == 1 && "$hout" == *"devch: gave up after $((1 + DL_EXTRA)) s, last screen was (blank)"* ]] \
+    && ok "control: a helper that reads a blank pane as drawn gives up at the deadline instead of the startup ceiling" \
+    || bad "control: blank pane read as drawn" "rc=$hrc out=$hout"
+else bad "control: blank-pane mutant could not be built"; fi
+
+# the banner was seen and a clear left the screen blank: nothing has been drawn, so the startup
+# ceiling runs and the short deadline does not (director#858 review M3)
+hreset; banner_line > "$fake/before"
+( n=0; until [[ -f "$fake/read_done" ]] || (( ++n > 600 )); do sleep 0.1; done; sleep 1; : > "$fake/before.new"; mv -f "$fake/before.new" "$fake/before" ) & swap_pid=$!
+HSTARTUP=$((3 + DL_EXTRA)); hrun 1; HSTARTUP=""; wait "$swap_pid"
+[[ "$hrc" == 1 && "$hout" == *"devch: gave up after $((3 + DL_EXTRA)) s, claude had drawn nothing past the launcher output"* ]] \
+  && ok "devch: a banner that was seen and then cleared to a blank screen is not a claude screen" \
+  || bad "devch: banner then blank screen" "rc=$hrc out=$hout"
+m8="$(mutant blankgone '(banner_seen and not seen and any(ln.strip() for ln in text.splitlines()))' '(banner_seen and not seen)')" || m8=""
+if [[ -n "$m8" ]]; then
+  hreset; banner_line > "$fake/before"
+  ( n=0; until [[ -f "$fake/read_done" ]] || (( ++n > 600 )); do sleep 0.1; done; sleep 1; : > "$fake/before.new"; mv -f "$fake/before.new" "$fake/before" ) & swap_pid=$!
+  HSTARTUP=$((3 + DL_EXTRA)); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m8"; hrun 1; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""; wait "$swap_pid"
+  [[ "$hrc" == 1 && "$hout" == *"devch: gave up after $((1 + DL_EXTRA)) s, last screen was (blank)"* ]] \
+    && ok "control: a helper that counts a blank screen after the banner as drawn starts the short deadline on it" \
+    || bad "control: banner then blank, counted as drawn" "rc=$hrc out=$hout"
+else bad "control: blank-after-banner mutant could not be built"; fi
+
+# N2: a seat whose banner the helper never saw, and which reached its composer, is not a give-up
+hreset; composer_screen > "$fake/before"; : > "$fake/composer_now"
+HSTARTUP=$((2 + DL_EXTRA)); HEXTRA=(--failed-file "$fake/failed.log" --seat s1); hrun 1; HSTARTUP=""; HEXTRA=()
+[[ "$hrc" == 0 && "$hout" == *"devch: composer reached, no dialog seen"* && ! -s "$fake/failed.log" ]] \
+  && ok "devch: at the startup ceiling a pane that holds the composer is done, and nothing is written" \
+  || bad "devch: composer at the startup ceiling" "rc=$hrc out=$hout log=$(cat "$fake/failed.log" 2>/dev/null)"
+m9="$(mutant ceilingnocheck 'if pane.composer_empty(checker):
+                say("devch: composer reached, no dialog seen")
+                return 0
+            say("devch: gave up after %g s, claude had drawn nothing' 'if False:
+                say("devch: composer reached, no dialog seen")
+                return 0
+            say("devch: gave up after %g s, claude had drawn nothing')" || m9=""
+if [[ -n "$m9" ]]; then
+  hreset; composer_screen > "$fake/before"; : > "$fake/composer_now"
+  HSTARTUP=$((2 + DL_EXTRA)); HEXTRA=(--failed-file "$fake/failed.log" --seat s1); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m9"; hrun 1; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""; HEXTRA=()
+  [[ "$hrc" == 1 && -s "$fake/failed.log" ]] \
+    && ok "control: a helper that skips the composer check at the ceiling logs a seat at its composer as a give-up" \
+    || bad "control: no composer check at the ceiling" "rc=$hrc out=$hout"
+else bad "control: ceiling-no-check mutant could not be built"; fi
+
+# N6: a give-up after failing captures says how many failed
+hreset; printf '%s\n' ' loading' | under_banner > "$fake/before"; : > "$fake/fail_first2"
+hrun 1
+[[ "$hrc" == 1 && "$hout" =~ \;\ ([0-9]+)\ of\ ([0-9]+)\ captures\ failed && "${BASH_REMATCH[1]}" -ge 1 && "${BASH_REMATCH[1]}" -lt "${BASH_REMATCH[2]}" ]] \
+  && ok "devch: a give-up during failing captures says how many captures failed" \
+  || bad "devch: give-up during failing captures" "rc=$hrc out=$hout"
+m10="$(mutant nofailcount 'return "; %d of %d captures failed" % (failed, captures) if failed else ""' 'return ""')" || m10=""
+if [[ -n "$m10" ]]; then
+  hreset; printf '%s\n' ' loading' | under_banner > "$fake/before"; : > "$fake/fail_first2"
+  HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m10"; hrun 1; HELPER_RUN="$HELPER_SAVE"
+  [[ "$hrc" == 1 && "$hout" != *"captures failed"* ]] \
+    && ok "control: a helper that does not count failed captures gives up without saying so" \
+    || bad "control: failed captures uncounted" "rc=$hrc out=$hout"
+else bad "control: no-failure-count mutant could not be built"; fi
+
+# N12: the startup give-up says how many captures failed, as the deadline give-up does
+hreset; banner_line > "$fake/before"; : > "$fake/fail_first2"
+HSTARTUP=$((3 + DL_EXTRA)); hrun 1; HSTARTUP=""
+[[ "$hrc" == 1 && "$hout" == *"claude had drawn nothing past the launcher output"* && "$hout" =~ \;\ ([0-9]+)\ of\ ([0-9]+)\ captures\ failed && "${BASH_REMATCH[1]}" -ge 1 && "${BASH_REMATCH[1]}" -lt "${BASH_REMATCH[2]}" ]] \
+  && ok "devch: a startup give-up during failing captures says how many captures failed" \
+  || bad "devch: startup give-up during failing captures" "rc=$hrc out=$hout"
+m11="$(mutant nostartupfailcount '(startup, last_line(last), failures(failed, captures))' '(startup, last_line(last), "")')" || m11=""
+if [[ -n "$m11" ]]; then
+  hreset; banner_line > "$fake/before"; : > "$fake/fail_first2"
+  HSTARTUP=$((3 + DL_EXTRA)); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m11"; hrun 1; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""
+  [[ "$hrc" == 1 && "$hout" == *"claude had drawn nothing"* && "$hout" != *"captures failed"* ]] \
+    && ok "control: a helper that leaves the failure count off the startup give-up gives up without saying so" \
+    || bad "control: startup give-up failure count dropped" "rc=$hrc out=$hout"
+else bad "control: no-startup-failure-count mutant could not be built"; fi
+
+# the banner was seen and is gone: claude has redrawn the screen, so the short deadline runs
+hreset; banner_line > "$fake/before"
+( n=0; until [[ -f "$fake/read_done" ]] || (( ++n > 600 )); do sleep 0.1; done; sleep 1; trust_screen > "$fake/before.new"; mv -f "$fake/before.new" "$fake/before" ) & swap_pid=$!
+t0=$SECONDS; HSTARTUP=$((30 + MARGIN_EXTRA * 2)); hrun 2; HSTARTUP=""; wait "$swap_pid"
+[[ "$hrc" == 1 && "$hout" == *"devch: gave up after $((2 + DL_EXTRA)) s, last screen was Do you trust the files"* && $((SECONDS - t0)) -lt $((8 + MARGIN_EXTRA)) ]] \
+  && ok "devch: a banner that was seen and has gone means claude has drawn, so the short deadline runs" \
+  || bad "devch: banner seen then gone" "rc=$hrc secs=$((SECONDS - t0)) out=$hout"
+
+m7="$(mutant forgetbanner "$DRAWN_LINE" 'drawn = seen and any(ln.strip() for ln in below)')" || m7=""
+if [[ -n "$m7" ]]; then
+  hreset; banner_line > "$fake/before"
+  ( n=0; until [[ -f "$fake/read_done" ]] || (( ++n > 600 )); do sleep 0.1; done; sleep 1; trust_screen > "$fake/before.new"; mv -f "$fake/before.new" "$fake/before" ) & swap_pid=$!
+  t0=$SECONDS; HSTARTUP=$((3 + DL_EXTRA)); HELPER_SAVE="$HELPER_RUN"; HELPER_RUN="$m7"; hrun 2; HELPER_RUN="$HELPER_SAVE"; HSTARTUP=""; wait "$swap_pid"
+  [[ "$hrc" == 1 && "$hout" == *"claude had drawn nothing past the launcher output"* ]] \
+    && ok "control: a helper that forgets it saw the banner waits for the startup ceiling on the screen claude drew" \
+    || bad "control: banner seen then gone, forgotten" "rc=$hrc out=$hout"
+else bad "control: forget-banner mutant could not be built"; fi
+
+# the give-up names the first line under the banner, not the top of the pane
+hreset; { printf '%s\n' 'director-mcp: some notice' 'slice.sh: some stderr'; banner_line; printf '%s\n' ' Do you trust the files in this folder?' ' 1. Yes, proceed'; } > "$fake/before"
+hrun 1
+[[ "$hrc" == 1 && "$hout" == *"last screen was Do you trust the files in this folder?"* && "$hout" != *"last screen was director-mcp"* ]] \
+  && ok "devch: the give-up line names the first line under the banner, not the top of the pane" \
+  || bad "devch: give-up names the top of the pane" "rc=$hrc out=$hout"
+
+# a real tmux, on a private server under its own socket in scratch, at width 80: a long launcher
+# line wraps, and what claude drew sits below the launcher's real stderr. Skipped, not passed, with no tmux.
+rt_tmux=""
+IFS=: read -ra rt_path_parts <<< "$PATH"
+for d in "${rt_path_parts[@]}" /opt/homebrew/bin /usr/local/bin /usr/bin; do
+  [[ "${VERIFY_NO_TMUX:-}" != 1 && "$d" != "$root/bin" && -x "$d/tmux" ]] && { rt_tmux="$d/tmux"; break; }
+done
+if [[ -z "$rt_tmux" ]]; then
+  skp "devch: real tmux cases (wrapped launcher lines, launcher stderr above the dialog)" "no tmux on PATH"
+else
+  rt_dir="$(mktemp -d "$root/dvt.XXXXXX")"; rt_path="$(dirname "$rt_tmux"):/usr/bin:/bin"
+  rt() { env -i PATH="$rt_path" HOME="$root" TMUX_TMPDIR="$rt_dir" tmux -L devt -f /dev/null "$@"; }
+  rt_reset() { hreset; hrc=unset; hout=unset; }  # a case whose run never happens then fails its own check
+  rt_pane() { # $1 = the pane's script; prints the pane id of a detached 80x24 session running it
+    rt kill-server >/dev/null 2>&1 || true
+    rt new-session -d -x 80 -y 24 -s t "bash $1" && rt list-panes -t t -F '#{pane_id}'
+  }
+  rt_run() { # pane id, startup, deadline: runs the helper against the private server; sets hrc and hout
+    hrc=0
+    hout="$(env -i PATH="$rt_path" HOME="$root" TMPDIR="$root" TMUX_TMPDIR="$rt_dir" FAKE="$fake" \
+      DIRECTOR_DEVCH_DEADLINE="$3" DIRECTOR_DEVCH_STARTUP="$2" DIRECTOR_DEVCH_POLL=0.1 DIRECTOR_DEVCH_AFTER="$((3 + AFTER_EXTRA))" \
+      DIRECTOR_DEVCH_COMPOSER_CHECK="$root/bin/composer-check-stub" \
+      "$HELPER_RUN" --pane "$1" --tmux-arg=-L --tmux-arg=devt 2>&1)" || hrc=$?
+  }
+  rt_notice="$(printf 'x%.0s' $(seq 1 150))"
+  rt_head="printf 'director-mcp: notice %s\n' '$rt_notice' >&2; printf '%s\n' 'cast-launch: seat-under-test -> role/builder identity=none as agent://t/x on h:1, cwd /w' >&2"
+  # (a) the wrapped launcher lines and the banner, and no claude: nothing has been drawn
+  rt_reset
+  printf '%s\nsleep 40\n' "$rt_head" > "$rt_dir/a.sh"
+  pid="$(rt_pane "$rt_dir/a.sh")" && sleep 1 && rt_run "$pid" $((3 + DL_EXTRA)) 1
+  rt kill-server >/dev/null 2>&1 || true
+  [[ "$hrc" == 1 && "$hout" == *"devch: gave up after $((3 + DL_EXTRA)) s, claude had drawn nothing past the launcher output"* ]] \
+    && ok "devch: real tmux, width 80: wrapped launcher lines and the banner alone are not a claude screen" \
+    || bad "devch: real tmux, wrapped launcher lines" "rc=$hrc out=$hout"
+  # (b) the launcher's stderr above the dialog: one key, once
+  # the composer-check stub says "empty" only once the pane itself has drawn the composer: a stub that
+  # always said so would end the run on the blank moment between the clear and the dialog
+  rt_reset
+  printf '%s\nsleep 0.5\n' "$rt_head" > "$rt_dir/b.sh"
+  { echo "printf '\\033[2J\\033[H'"; echo "cat <<'EOF'"; good_dialog; echo "EOF"; echo "IFS= read -r k; printf 'got:%s' \"\$k\" > '$rt_dir/key'"; echo ": > '$fake/composer_now'"; echo "printf '\\033[2J\\033[H'"; echo "cat <<'EOF'"; composer_screen; echo "EOF"; echo "sleep 40"; } >> "$rt_dir/b.sh"
+  : > "$rt_dir/key"
+  pid="$(rt_pane "$rt_dir/b.sh")" && rt_run "$pid" $((20 + MARGIN_EXTRA)) $((20 + MARGIN_EXTRA))
+  rt kill-server >/dev/null 2>&1 || true
+  [[ "$hrc" == 0 && "$(cat "$rt_dir/key")" == "got:" && "$hout" == *"devch: dismissed, composer reached"* ]] \
+    && ok "devch: real tmux, width 80: the dialog drawn below the launcher's stderr gets its one key, Enter, and the pane receives it as a line end with no text" \
+    || bad "devch: real tmux, dialog below launcher stderr" "rc=$hrc key=$(cat "$rt_dir/key") out=$hout"
+  # (c) the launcher's lines above another claude screen: no key, the deadline runs, the line names that screen
+  rt_reset
+  { printf '%s\nsleep 0.5\n' "$rt_head"; echo "cat <<'EOF'"; trust_screen; echo "EOF"; echo "sleep 40"; } > "$rt_dir/c.sh"
+  pid="$(rt_pane "$rt_dir/c.sh")" && rt_run "$pid" $((20 + MARGIN_EXTRA)) $((2 + DL_EXTRA))
+  rt kill-server >/dev/null 2>&1 || true
+  [[ "$hrc" == 1 && "$hout" == *"devch: gave up after $((2 + DL_EXTRA)) s, last screen was Do you trust the files in this folder?"* ]] \
+    && ok "devch: real tmux, width 80: the launcher's lines above a claude screen are not mistaken for it, and the screen is named" \
+    || bad "devch: real tmux, launcher lines above a trust screen" "rc=$hrc out=$hout"
+  # control: a helper that reads a capture without -J mistakes the banner's wrapped tail for a claude screen.
+  # The test banner is 88 characters, so at width 80 ", cwd /w" lands on a row below its first row; the
+  # notice above the banner never counts either way. Such a helper starts the short deadline and names that row.
+  m5="$(mutant nojoin '"capture-pane", "-p", "-J", "-t"' '"capture-pane", "-p", "-t"')" || m5=""
+  if [[ -n "$m5" ]]; then
+    rt_reset
+    printf '%s\nsleep 40\n' "$rt_head" > "$rt_dir/a2.sh"
+    pid="$(rt_pane "$rt_dir/a2.sh")" && sleep 1 && HELPER_SAVE="$HELPER_RUN" && HELPER_RUN="$m5" && rt_run "$pid" $((3 + DL_EXTRA)) $((1 + DL_EXTRA)); HELPER_RUN="$HELPER_SAVE"
+    rt kill-server >/dev/null 2>&1 || true
+    [[ "$hrc" == 1 && "$hout" == *"devch: gave up after $((1 + DL_EXTRA)) s, last screen was , cwd /w"* ]] \
+      && ok "control: a helper that captures without -J takes the wrapped tail of the banner for a claude screen" \
+      || bad "control: capture without -J" "rc=$hrc out=$hout"
+  else bad "control: no-join mutant could not be built"; fi
+fi
+# the one press has its own bound (CALL_TIMEOUT, 10 s), not what the first wait has left. The
+# fake press sleeps 30 s, so the case allows 20 s: halfway between the helper's limit and the
+# sleep. A bound two seconds past the limit failed a correct helper that started 2 s late
+# (director#809, corporate: 12 s against 12 s). A helper that waits out the sleep, or whose limit
+# is 25 s, still fails here, on elapsed time and on the message below; a hang that ends between
+# 10 and 20 s passes this elapsed check, and the message check names the limit it ran under.
+hung "a hung send-keys" hang_press 4 1 8 20
 [[ "$hout" == *"timed out after 10 s"* ]] \
   && ok "devch: a send-keys that hangs is reported as timed out after the limit it ran under, never retried" \
   || bad "devch: hung send-keys message" "$hout"
@@ -982,11 +1606,42 @@ hung "a hung send-keys" hang_press 4 1 8
 # a dialog first seen with almost none of the first wait left still gets its key: the
 # press is not clamped by that wait
 hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
-: > "$fake/late_dialog"; : > "$fake/slow_press"
-hrun 2
+# the fake capture counts its sleep from its own start, after the process start that a slow host
+# makes wait first, so the dialog is timed one process start (a third of the reference round trip)
+# short of 2 + DL_EXTRA: it then arrives about 1 s before the deadline at every scale
+late="$(awk -v d="$((2 + DL_EXTRA))" -v u="${unit:-0}" 'BEGIN { x = d - u / 3; if (x < 1) x = 1; printf "%.2f", x }')"
+printf '%s\n' "$late" > "$fake/late_dialog"; : > "$fake/slow_press"
+hrun 3
 [[ "$hrc" == 0 && "$(nkeys)" == 1 && "$hout" == *"devch: dismissed, composer reached"* ]] \
   && ok "devch: a dialog seen near the deadline still gets its one key, with its own bound" \
   || bad "devch: press near the deadline" "rc=$hrc keys=$(nkeys) out=$hout"
+
+# the fake capture fails closed on a late_dialog value that is not a number: an empty or
+# non-numeric file must not serve the dialog at once, because the case above would then
+# see it with the whole deadline left and pass without testing the press bound
+for badv in empty word; do
+  hreset; good_dialog > "$fake/before"
+  if [[ "$badv" == empty ]]; then : > "$fake/late_dialog"; else printf 'soon\n' > "$fake/late_dialog"; fi
+  srv=""; src=0
+  srv="$(env -i PATH="$root/bin:/usr/bin:/bin" FAKE="$fake" "$root/bin/tmux" capture-pane -p -t %7 2>/dev/null)" || src=$?
+  [[ "$src" != 0 && "$srv" != *"Loading development channels"* ]] \
+    && ok "devch: the fake capture refuses a $badv late_dialog value and serves no dialog" \
+    || bad "devch: fake capture, $badv late_dialog value" "rc=$src served=${srv:0:60}"
+done
+
+# and the near-deadline case itself cannot pass on a bad late_dialog value: every capture
+# must fail, not only the first, so the helper gives up at its deadline and presses nothing.
+# A stub that refuses once and then serves the dialog with the whole wait left lets the
+# press-clamp mutant pass the case without testing the bound.
+for badv in empty word; do
+  hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
+  if [[ "$badv" == empty ]]; then : > "$fake/late_dialog"; else printf 'soon\n' > "$fake/late_dialog"; fi
+  : > "$fake/slow_press"
+  hrun 3
+  [[ "$hrc" != 0 && "$(nkeys)" == 0 ]] \
+    && ok "devch: a $badv late_dialog value fails the near-deadline case instead of passing it" \
+    || bad "devch: near-deadline case, $badv late_dialog value" "rc=$hrc keys=$(nkeys) out=${hout:0:120}"
+done
 
 # a failed send-keys is reported, not hidden
 hreset; good_dialog > "$fake/before"
@@ -1003,14 +1658,15 @@ hrun 3; cp "$root/bin/tmux-ok" "$root/bin/tmux"
 
 # through the launcher: a cue seat in a pane arms the helper, which presses once
 mkdir -p "$root/.local/state/wardrobe"
-devch_cast() { # extra KEY=VALUE pairs; role builder
-  hreset; good_dialog > "$fake/before"; composer_screen > "$fake/after"; : > "$fake/composer_after"
-  cast builder FAKE="$fake" DIRECTOR_DEVCH_DEADLINE=3 DIRECTOR_DEVCH_POLL=0.1 DIRECTOR_DEVCH_AFTER=2 \
+devch_cast() { # extra KEY=VALUE pairs; role builder; DEVCH_SCREEN=trust puts the trust screen in place before the cast
+  hreset; if [[ "${DEVCH_SCREEN:-}" == trust ]]; then trust_screen | under_banner > "$fake/before"; else good_dialog > "$fake/before"; fi
+  composer_screen > "$fake/after"; : > "$fake/composer_after"
+  cast builder FAKE="$fake" DIRECTOR_DEVCH_DEADLINE="$((3 + DL_EXTRA))" DIRECTOR_DEVCH_POLL=0.1 DIRECTOR_DEVCH_AFTER="$((2 + AFTER_EXTRA))" \
     DIRECTOR_DEVCH_COMPOSER_CHECK="$root/bin/composer-check-stub" "$@"
 }
 if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0"; then
-  for _ in $(seq 1 50); do [[ -f "$fake/pressed" ]] && break; sleep 0.1; done
-  [[ "$(cat "$fake/keys" 2>/dev/null)" == "send-keys -t %7 1" ]] \
+  for _ in $(seq 1 $((50 + 10 * MARGIN_EXTRA))); do [[ -f "$fake/pressed" ]] && break; sleep 0.1; done
+  [[ "$(cat "$fake/keys" 2>/dev/null)" == "send-keys -t %7 Enter" ]] \
     && ok "devch: a cue seat in a pane arms the helper and one key reaches the pane" \
     || bad "devch: armed through the launcher" "keys=$(cat "$fake/keys" 2>/dev/null) calls=$(cat "$fake/calls" 2>/dev/null)"
   grep -q "channel cue ON (DIRECTOR_CUE=1), devch helper armed" "$root/out/stderr" \
@@ -1022,14 +1678,52 @@ if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0"; then
 else
   bad "devch: cue seat cast in a pane" "$(cat "$root/out/stderr")"
 fi
+# a helper that gives up leaves its line in devch-failed.log beside the spawn log (director#856)
+failed_log="$root/.local/state/wardrobe/devch-failed.log"
+devch_ownlog() { # the helper's own log beside the spawn log (devch-<agent>.log), not the failed file
+  local f; for f in "$root"/.local/state/wardrobe/devch-*.log; do [[ -e "$f" && "$f" != "$failed_log" ]] && cat "$f"; done
+}
+devch_gaveup() { # prints the failed-file line the launcher's helper wrote for a pane that shows the trust screen
+  : > "$failed_log" 2>/dev/null || { mkdir -p "$(dirname "$failed_log")"; : > "$failed_log"; }
+  # the trust screen is in place before the cast (devch_cast writes it first), so the helper
+  # can never see the dialog and press: the line below can only come from a give-up
+  if DEVCH_SCREEN=trust devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0"; then
+    for _ in $(seq 1 $((100 + 20 * MARGIN_EXTRA))); do [[ -s "$failed_log" ]] && break; sleep 0.1; done
+    nkeys > "$root/gaveup.keys"  # this function runs in a subshell: its fake dir is read here, not by the caller
+    cat "$failed_log"
+  fi
+}
+gl="$(devch_gaveup)"
+own="$(devch_ownlog)"
+[[ "$gl" == *" exit=1 devch: gave up after "* && "$gl" == *" seat="* ]] \
+  && ok "devch: a helper started by the launcher that gives up leaves one line in devch-failed.log beside the spawn log" \
+  || bad "devch: failed log through the launcher" "line=$gl"
+[[ "$own" == *"devch: gave up after "* && "$(cat "$root/gaveup.keys")" == 0 ]] \
+  && ok "devch: the same give-up is in the seat's own devch log, and no key was pressed" \
+  || bad "devch: own log through the launcher" "own=$own keys=$(cat "$root/gaveup.keys")"
+# the launcher's banner is what the helper reads as the end of the launcher's output
+[[ "$(tail -n 1 "$root/out/stderr")" =~ ^cast-launch:\ [^\ ]+\ -\>\ role/ ]] \
+  && ok "devch: the launcher's last stderr line is the banner the helper looks for" \
+  || bad "devch: banner is the last launcher line" "last=$(tail -n 1 "$root/out/stderr")"
+mut_dir="$root/inst-nofailedfile"; mkdir -p "$mut_dir"
+python3 -I -c 'import sys
+s=open(sys.argv[1]).read()
+a="        --failed-file \"$devch_failed\" --seat \"${MARVEL_SESSION:-$DIRECTOR_AGENT_ID}\" \\\n"
+assert s.count(a)==1
+open(sys.argv[2],"w").write(s.replace(a,""))' "$LAUNCH" "$mut_dir/cast-launch.sh" && cp "$HELPER" "$mut_dir/dismiss-devch" && chmod +x "$mut_dir/cast-launch.sh"
+if [[ -x "$mut_dir/cast-launch.sh" ]]; then
+  LAUNCH_SAVED="$LAUNCH"; LAUNCH="$mut_dir/cast-launch.sh"; gl="$(devch_gaveup)"; LAUNCH="$LAUNCH_SAVED"
+  [[ -z "$gl" ]] && ok "control: a launcher that does not pass --failed-file leaves devch-failed.log empty" \
+    || bad "control: launcher without --failed-file" "line=$gl"
+else bad "control: launcher without --failed-file could not be built"; fi
 # an installed launcher is a symlink to lib/cast-launch/<sha>/cast-launch.sh: the helper is found beside the real file
 inst="$root/installed"; mkdir -p "$inst/lib" "$inst/bin"
 cp "$LAUNCH" "$inst/lib/cast-launch.sh"; cp "$HELPER" "$inst/lib/dismiss-devch"; chmod +x "$inst/lib/cast-launch.sh"
 ln -sfn "$inst/lib/cast-launch.sh" "$inst/bin/cast-launch"
 LAUNCH_SAVED="$LAUNCH"; LAUNCH="$inst/bin/cast-launch"
 if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0"; then
-  for _ in $(seq 1 50); do [[ -f "$fake/pressed" ]] && break; sleep 0.1; done
-  [[ "$(cat "$fake/keys" 2>/dev/null)" == "send-keys -t %7 1" ]] \
+  for _ in $(seq 1 $((50 + 10 * MARGIN_EXTRA))); do [[ -f "$fake/pressed" ]] && break; sleep 0.1; done
+  [[ "$(cat "$fake/keys" 2>/dev/null)" == "send-keys -t %7 Enter" ]] \
     && ok "devch: a launcher installed as a symlink finds the helper beside the real file" \
     || bad "devch: symlinked launcher" "keys=$(cat "$fake/keys" 2>/dev/null) err=$(cat "$root/out/stderr")"
 else
@@ -1056,16 +1750,111 @@ for v in unset 0; do
     || bad "devch: non-cue seat, cue $v" "calls=$(cat "$fake/calls" 2>/dev/null) err=$(cat "$root/out/stderr")"
 done
 
-# the source rules: the launcher names no keystroke tool; the helper sends one key, never Enter
+# devch-failed.log is created, empty, when the launcher arms the helper (director#864), so a missing file
+# means the launcher never armed. It is never truncated, and a launcher that does not arm creates none.
+devch_wait_pressed() { for _ in $(seq 1 $((50 + 10 * MARGIN_EXTRA))); do [[ -f "$fake/pressed" ]] && break; sleep 0.1; done; }
+fl_dir="$root/fl-armed"; fl="$fl_dir/devch-failed.log"
+if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  devch_wait_pressed
+  [[ -f "$fl" && ! -s "$fl" ]] \
+    && ok "devch: a launcher that arms the helper creates an empty devch-failed.log beside the spawn log" \
+    || bad "devch: failed log created when armed" "exists=$([[ -e "$fl" ]] && echo yes || echo no) size=$(wc -c < "$fl" 2>/dev/null)"
+else
+  bad "devch: armed cast for the failed-log case" "$(cat "$root/out/stderr")"
+fi
+fl_dir="$root/fl-keep"; fl="$fl_dir/devch-failed.log"; mkdir -p "$fl_dir"
+printf '%s\n' "2026-12-17T00:00:00Z seat=earlier exit=1 devch: gave up after 3s" > "$fl"
+before_fl="$(cat "$fl")"
+if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  devch_wait_pressed
+  [[ "$(cat "$fl")" == "$before_fl" ]] \
+    && ok "devch: a launcher that arms the helper leaves the lines already in devch-failed.log as they were" \
+    || bad "devch: failed log truncated or changed when armed" "before=$before_fl after=$(cat "$fl")"
+else
+  bad "devch: armed cast over an existing failed log" "$(cat "$root/out/stderr")"
+fi
+fl_dir="$root/fl-nopane"; fl="$fl_dir/devch-failed.log"
+if devch_cast DIRECTOR_CUE=1 WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  sleep 1
+  [[ ! -e "$fl" ]] && grep -q "devch helper not armed" "$root/out/stderr" \
+    && ok "devch: a launcher that does not arm the helper (no pane) creates no devch-failed.log" \
+    || bad "devch: failed log created without arming" "exists=$([[ -e "$fl" ]] && echo yes || echo no) err=$(cat "$root/out/stderr")"
+else
+  bad "devch: unarmed cast for the failed-log case" "$(cat "$root/out/stderr")"
+fi
+fl_dir="$root/fl-noncue"; fl="$fl_dir/devch-failed.log"
+if devch_cast TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  sleep 1
+  [[ ! -e "$fl" ]] \
+    && ok "devch: a non-cue seat creates no devch-failed.log" \
+    || bad "devch: failed log created for a non-cue seat" "$(cat "$fl")"
+else
+  bad "devch: non-cue cast for the failed-log case" "$(cat "$root/out/stderr")"
+fi
+# A failed create is not armed: with a directory where devch-failed.log would be, the append open fails, so the
+# launcher starts no helper and its spawn line says why, and a missing file keeps meaning "never armed".
+fl_dir="$root/fl-createfails"; fl="$fl_dir/devch-failed.log"; mkdir -p "$fl"
+if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  sleep 1
+  [[ ! -e "$fake/calls" ]] && grep -q "devch helper not armed" "$root/out/stderr" \
+    && ! grep -q "devch helper armed" "$root/out/stderr" && grep -q "failed log not created" "$root/out/stderr" \
+    && ok "devch: a launcher that cannot create devch-failed.log starts no helper and says the failed log was not created" \
+    || bad "devch: helper armed although devch-failed.log could not be created" "calls=$(cat "$fake/calls" 2>/dev/null) err=$(cat "$root/out/stderr")"
+else
+  bad "devch: cast for the failed-create case" "$(cat "$root/out/stderr")"
+fi
+# The helper's own log is part of the same precondition: with a directory where devch-<seat>.log would be, the
+# helper's output redirection cannot open, so the helper could never start. The launcher says so and arms nothing,
+# and it leaves devch-failed.log uncreated, so a missing file still means "never armed".
+fl_dir="$root/fl-logfails"; fl="$fl_dir/devch-failed.log"; mkdir -p "$fl_dir/devch-verify-builder-0.log"
+if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  sleep 1
+  [[ ! -e "$fake/calls" && ! -e "$fl" ]] && grep -q "devch helper not armed" "$root/out/stderr" \
+    && ! grep -q "devch helper armed" "$root/out/stderr" && grep -q "helper log not opened" "$root/out/stderr" \
+    && ok "devch: a launcher that cannot open the helper's own log starts no helper, creates no devch-failed.log and says the helper log was not opened" \
+    || bad "devch: helper armed although its own log could not be opened" "calls=$(cat "$fake/calls" 2>/dev/null) failed_log=$([[ -e "$fl" ]] && echo present || echo absent) err=$(cat "$root/out/stderr")"
+else
+  bad "devch: cast for the helper-log-fails case" "$(cat "$root/out/stderr")"
+fi
+# The probe and the helper must use one open of the helper's own log (round 3 review). A named pipe makes the
+# two opens differ without a timing race: the first open of a pipe for writing succeeds only once a reader has
+# opened it, and a reader that has come and gone leaves a second open waiting forever. A launcher that probes
+# the log and then lets the helper reopen the path arms nothing that runs, while its banner says armed. A launcher
+# that keeps the descriptor it opened starts the helper, which presses its key into the pane.
+fl_dir="$root/fl-reopen"; fl="$fl_dir/devch-failed.log"; mkdir -p "$fl_dir"; mkfifo "$fl_dir/devch-verify-builder-0.log"
+( : < "$fl_dir/devch-verify-builder-0.log" ) & reader_pid=$!
+if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
+  devch_wait_pressed
+  [[ -f "$fake/pressed" ]] && grep -q "devch helper armed" "$root/out/stderr" \
+    && ok "devch: the helper starts through the descriptor the launcher opened for its own log, not a second open of the path" \
+    || bad "devch: banner says armed but the helper never ran, its own log opened a second time" "pressed=$([[ -f "$fake/pressed" ]] && echo yes || echo no) err=$(cat "$root/out/stderr")"
+else
+  bad "devch: cast for the reopen case" "$(cat "$root/out/stderr")"
+fi
+# release a helper blocked on the second open (it counts as a writer for this reader), then stop both readers
+( : < "$fl_dir/devch-verify-builder-0.log" ) & release_pid=$!
+sleep 0.5; kill "$reader_pid" "$release_pid" 2>/dev/null || true; wait "$reader_pid" "$release_pid" 2>/dev/null || true
+
+# the source rules: the launcher names no keystroke tool; the helper sends the one key Enter, never a digit or another key name
 if grep -n -E 'send-keys|expect |xdotool|osascript|yes \|' "$LAUNCH" >/dev/null; then
   bad "devch: the launcher source names a keystroke tool"
 else
   ok "devch: the launcher source names no keystroke tool"
 fi
-if grep -n -E '"(Enter|C-m|C-j|KPEnter)"|send-keys.*(Enter|C-m)' "$HELPER" >/dev/null; then
-  bad "devch: the helper names Enter"
+if grep -n -E '^PRESS_KEY = "Enter"$' "$HELPER" >/dev/null && ! grep -n -E '"(C-m|C-j|KPEnter|1)"' "$HELPER" >/dev/null; then
+  ok "devch: the helper's one key is Enter, and it names no other key"
 else
-  ok "devch: the helper never names Enter, C-m or KPEnter"
+  bad "devch: the helper's one key is not Enter, or it names another key"
+fi
+fi # devch_too_slow == 0
+if [[ "${VERIFY_ONLY:-}" == devch ]]; then
+  echo "$(grep -c '^P$' "$tally") passed, $(grep -c '^F$' "$tally") failed"
+  [[ "$(grep -c '^F$' "$tally")" == 0 ]] || exit 1
+  if [[ "$(grep -c '^S$' "$tally")" != 0 ]]; then
+    echo "verify-cast-launch: a skipped case fails the run unless VERIFY_ALLOW_SKIP=1 is set" >&2
+    [[ "${VERIFY_ALLOW_SKIP:-}" == 1 ]] || exit 1
+  fi
+  exit
 fi
 
 # --- the cue is the default for supervisor casts (operator ruling 2026-11-05)
@@ -1388,6 +2177,37 @@ if cast beadle-board-refresh "${GLOBAL_ON[@]}"; then
     || ok "beadle-board-refresh: the global levers are cleared like any worker"
 else
   bad "beadle-board-refresh cast" "$(cat "$root/out/stderr")"
+fi
+
+# --- vuln-analyst, threat-intel: DevSecOps scheduled readers (I-789) ------------
+# Without a row each falls through to WROLE=$MARVEL_ROLE, there is no wardrobe role
+# named vuln-analyst or threat-intel, and slice.sh exits 1 with "no role". The stub
+# echoes the role it was handed, so the case checks that reader-scheduled reached it.
+for dsrole in vuln-analyst threat-intel; do
+  if cast "$dsrole"; then
+    grep -q "stub slice for reader-scheduled" "$root/out/claude.args" \
+      && ok "$dsrole: slices the reader-scheduled role" \
+      || bad "$dsrole: slices the reader-scheduled role" "$(grep -o 'stub slice for [^ ]*' "$root/out/claude.args" | head -1)"
+    grep -q "recorded by the supervisor" "$root/out/claude.args" \
+      && bad "$dsrole: carries a cast scope it should not" \
+      || ok "$dsrole: no cast scope"
+  else
+    bad "$dsrole cast" "$(cat "$root/out/stderr")"
+  fi
+done
+
+# --- conflicting-pr-check: a scheduled manifest role that is the worker role ---
+# Same class as beadle-board-refresh: without a row it falls through to
+# WROLE=$MARVEL_ROLE, there is no role named conflicting-pr-check, and slice.sh
+# exits 1 with "no role 'conflicting-pr-check'". The stub echoes the role it was
+# handed, so the case checks which role id reached it. The levers are checked for
+# this role in case 4, whose loop casts it with the tier on.
+if cast conflicting-pr-check "${GLOBAL_ON[@]}"; then
+  grep -q "stub slice for worker" "$root/out/claude.args" \
+    && ok "conflicting-pr-check: slices the worker role" \
+    || bad "conflicting-pr-check: slices the worker role" "$(grep -o 'stub slice for [^ ]*' "$root/out/claude.args" | head -1)"
+else
+  bad "conflicting-pr-check cast" "$(cat "$root/out/stderr")"
 fi
 
 # --- the seat reaches slice.sh, so the spawn line leads with it (ruling 44) ---
@@ -1879,7 +2699,7 @@ if [[ -z "${VERIFY_NESTED:-}" ]]; then
   cp "$LAUNCH_ORIG" "$nested/cast-launch"; chmod +x "$nested/cast-launch"
   [[ -f "$wrapper_orig" ]] && cp "$wrapper_orig" "$nested/claude-bedrock-launch"
   [[ -f "$here/dismiss-devch" ]] && cp "$here/dismiss-devch" "$nested/dismiss-devch"
-  if VERIFY_NESTED=1 CAST_LAUNCH="$nested/cast-launch" "${BASH_SOURCE[0]}" >"$root/out/nested.log" 2>&1; then
+  if VERIFY_ALLOW_SKIP=1 VERIFY_NESTED=1 CAST_LAUNCH="$nested/cast-launch" "${BASH_SOURCE[0]}" >"$root/out/nested.log" 2>&1; then
     ok "CAST_LAUNCH with a renamed launcher: all cases pass on the patched copy, none on the original"
   else
     bad "CAST_LAUNCH with a renamed launcher" "$(tail -3 "$root/out/nested.log" | sed 's/^/  /')"
@@ -1892,12 +2712,175 @@ if [[ -z "${VERIFY_NESTED:-}" ]]; then
   [[ -f "$wrapper_orig" ]] && cp "$wrapper_orig" "$instreal/claude-bedrock-launch"
   [[ -f "$here/dismiss-devch" ]] && cp "$here/dismiss-devch" "$instreal/dismiss-devch"
   ln -s "$instreal/cast-launch.sh" "$instbin/cast-launch"
-  if VERIFY_NESTED=1 CAST_LAUNCH="$instbin/cast-launch" "${BASH_SOURCE[0]}" >"$root/out/nested-link.log" 2>&1; then
+  if VERIFY_ALLOW_SKIP=1 VERIFY_NESTED=1 CAST_LAUNCH="$instbin/cast-launch" "${BASH_SOURCE[0]}" >"$root/out/nested-link.log" 2>&1; then
     ok "CAST_LAUNCH through an installed link: the wrapper is found where the link points, and all cases pass"
   else
     bad "CAST_LAUNCH through an installed link" "$({ grep -m1 '^FAIL' "$root/out/nested-link.log"; tail -1 "$root/out/nested-link.log"; } | sed 's/^/  /')"
   fi
 fi
+
+# --- the identity: CAST_IDENTITY names it; the role's own default stays when it is unset (I-1022, aae-orc-wyl5j) ---
+# slice.sh is handed: 1 the wardrobe root, 2 the role, then the identity when there is one, then --seat. The composes_with
+# check is slice.sh's own refusal, and a refused slice ends the cast before the harness starts.
+envout_reset
+slice_line() { sed -n "$1p" "$root/out/slice.args"; }
+id_handed() { local a; a="$(slice_line 3)"; if [[ "$a" == --* || -z "$a" ]]; then echo none; else echo "$a"; fi; }
+# the defaults stay (guards: they pass before the change)
+if cast director; then [[ "$(id_handed)" == assistive-agent ]] && ok "no CAST_IDENTITY: a director cast keeps assistive-agent" || bad "no CAST_IDENTITY: a director cast keeps assistive-agent" "got $(id_handed)"; else bad "no CAST_IDENTITY: director cast" "$(cat "$root/out/stderr")"; fi
+if cast envoy; then [[ "$(id_handed)" == front-office ]] && ok "no CAST_IDENTITY: an envoy cast keeps front-office" || bad "no CAST_IDENTITY: an envoy cast keeps front-office" "got $(id_handed)"; else bad "no CAST_IDENTITY: envoy cast" "$(cat "$root/out/stderr")"; fi
+if cast builder; then [[ "$(id_handed)" == none ]] && ok "no CAST_IDENTITY: a builder cast is handed no identity" || bad "no CAST_IDENTITY: a builder cast is handed no identity" "got $(id_handed)"; else bad "no CAST_IDENTITY: builder cast" "$(cat "$root/out/stderr")"; fi
+if cast director CAST_IDENTITY=; then [[ "$(id_handed)" == assistive-agent ]] && ok "an empty CAST_IDENTITY is the same as unset: the director default stays" || bad "an empty CAST_IDENTITY is the same as unset" "got $(id_handed)"; else bad "empty CAST_IDENTITY cast" "$(cat "$root/out/stderr")"; fi
+# CAST_IDENTITY gives a role with no default one, and replaces a default
+if cast builder CAST_IDENTITY=front-office; then
+  [[ "$(id_handed)" == front-office ]] && ok "CAST_IDENTITY=front-office on a builder cast is handed to slice.sh after the role" || bad "CAST_IDENTITY on a builder cast is handed to slice.sh after the role" "got $(id_handed): $(tr '\n' ' ' < "$root/out/slice.args")"
+  grep -qF "role/builder identity=front-office" "$root/out/stderr" && ok "the cast line names the identity from CAST_IDENTITY" || bad "the cast line names the identity from CAST_IDENTITY" "$(grep -F 'cast-launch:' "$root/out/stderr" | head -1)"
+else
+  bad "builder cast with CAST_IDENTITY" "$(cat "$root/out/stderr")"
+fi
+if cast director CAST_IDENTITY=front-office; then [[ "$(id_handed)" == front-office ]] && ok "CAST_IDENTITY replaces the role's default" || bad "CAST_IDENTITY replaces the role's default" "got $(id_handed)"; else bad "director cast with CAST_IDENTITY" "$(cat "$root/out/stderr")"; fi
+# slice.sh's refusal (composes_with does not name the role) ends the cast; the harness never starts
+: > "$root/out/slice.refuse"
+if cast builder CAST_IDENTITY=front-office; then bad "a slice refusal with CAST_IDENTITY: the launch succeeded"; elif [[ ! -f "$root/out/claude.env" ]] && grep -qF "slice.sh refused the cast; not starting the harness" "$root/out/stderr"; then ok "a slice.sh refusal with CAST_IDENTITY ends the cast, claude not started"; else bad "a slice.sh refusal with CAST_IDENTITY" "$(cat "$root/out/stderr")"; fi
+envout_reset
+# a value that is not an identity id is refused before slice.sh sees it (it would otherwise be read as a flag or split)
+for v in "--allow-dirty" "Bad_ID" "a b" "../x" "front-office;"; do
+  : > "$root/out/slice.args"
+  if cast builder "CAST_IDENTITY=$v"; then
+    bad "CAST_IDENTITY='$v' is refused: the launch succeeded"
+  elif [[ ! -s "$root/out/slice.args" && ! -f "$root/out/claude.env" ]] && grep -qF "CAST_IDENTITY" "$root/out/stderr"; then
+    ok "CAST_IDENTITY='$v' is refused before slice.sh, naming CAST_IDENTITY, claude not started"
+  else
+    bad "CAST_IDENTITY='$v' is refused before slice.sh" "slice.args: $(tr '\n' ' ' < "$root/out/slice.args"); $(head -2 "$root/out/stderr" | tr '\n' ' ')"
+  fi
+done
+
+# --- I-1074: a refusal leaves one line in a per-seat file, not only on stderr ---
+# stderr dies with the pane, so a refused spawn left nothing to read afterwards. The file is
+# <state>/cast-<seat>.log beside the spawn log: append-only, one line per refusal, the seat, the
+# time (UTC) and the refusal.
+castlog_of() { printf '%s/.local/state/wardrobe/cast-verify-%s-0.log' "$root" "$1"; }
+# Earlier cases in this script refuse these seats too, so each case starts from an empty file.
+castlog_reset() { mkdir -p "$(dirname "$(castlog_of "$1")")"; : > "$(castlog_of "$1")"; }
+castlog_ok() { # role, text the line must hold
+  local f lines
+  f="$(castlog_of "$1")"
+  [[ -f "$f" ]] || { echo "no file $f"; return 1; }
+  lines="$(wc -l < "$f" | tr -d ' ')"
+  [[ "$lines" == 1 ]] || { echo "$lines lines: $(tr '\n' '|' < "$f")"; return 1; }
+  grep -qE "^seat=verify-$1-0 [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z cast-launch refused: " "$f" \
+    || { echo "line shape: $(cat "$f")"; return 1; }
+  grep -qF -- "$2" "$f" || { echo "line lacks '$2': $(cat "$f")"; return 1; }
+}
+# a slice.sh refusal (the writable-install case that crashed a seat), with slice.sh's own words
+envout_reset; : > "$root/out/slice.refuse"; castlog_reset maintainer
+if cast maintainer; then bad "a slice.sh refusal: the launch succeeded"
+elif why="$(castlog_ok maintainer 'refusing: stub')"; then ok "a slice.sh refusal leaves one line naming the seat, the time and slice.sh's own refusal"
+else bad "a slice.sh refusal leaves one line in the per-seat file" "$why"; fi
+envout_reset
+# a refusal made by this script before slice.sh runs
+castlog_reset scoped-builder
+if cast scoped-builder; then bad "an unscoped scoped-builder: the launch succeeded"
+elif why="$(castlog_ok scoped-builder CAST_SCOPE)"; then ok "a CAST_SCOPE refusal leaves one line naming CAST_SCOPE"
+else bad "a CAST_SCOPE refusal leaves one line in the per-seat file" "$why"; fi
+castlog_reset sideshow-builder
+if cast sideshow-builder DIRECTOR_AGENT_ID=Bad_Id; then bad "a bad bus id: the launch succeeded"
+elif why="$(castlog_ok sideshow-builder 'refusing id')"; then ok "a bus id refusal leaves one line naming the id"
+else bad "a bus id refusal leaves one line in the per-seat file" "$why"; fi
+# control: a cast that starts leaves no refusal file
+if cast envoy; then
+  [[ ! -e "$(castlog_of envoy)" ]] && ok "a cast that starts leaves no refusal file" || bad "a cast that starts left a refusal file" "$(cat "$(castlog_of envoy)")"
+else bad "control cast of envoy" "$(cat "$root/out/stderr")"; fi
+# append-only: a second refusal adds a line and keeps the first
+: > "$root/out/slice.refuse"; castlog_reset marvel-builder
+cast marvel-builder >/dev/null 2>&1 || true
+first="$(cat "$(castlog_of marvel-builder)" 2>/dev/null || true)"
+cast marvel-builder >/dev/null 2>&1 || true
+second="$(cat "$(castlog_of marvel-builder)" 2>/dev/null || true)"
+if [[ -n "$first" && "$(printf '%s\n' "$second" | wc -l | tr -d ' ')" == 2 && "$(printf '%s\n' "$second" | head -1)" == "$first" ]]; then
+  ok "a second refusal appends a line and keeps the first"
+else bad "a second refusal appends a line and keeps the first" "first: $first | now: $second"; fi
+envout_reset
+# the log never changes the refusal: with the state directory blocked by a file, the cast still
+# refuses, and stderr still says so
+: > "$root/blocker"; : > "$root/out/slice.refuse"
+rc=0; cast builder WARDROBE_SPAWN_LOG="$root/blocker/x/spawn.log" || rc=$?
+if (( rc == 0 )); then bad "a refusal with an unwritable log directory: the launch succeeded"
+elif (( rc != 1 )); then bad "an unwritable log directory changed the exit of a refusal" "exit $rc, want 1, the exit every other refusal gives"
+elif grep -qF "slice.sh refused the cast" "$root/out/stderr"; then ok "an unwritable log directory does not change the refusal or its exit 1"
+else bad "an unwritable log directory changed the refusal" "$(cat "$root/out/stderr")"; fi
+envout_reset
+
+# a broker URL with userinfo never reaches the file or stderr: the bus pre-flight refusal names
+# the URL, and a password in it would be written to disk (review of #828)
+# a log directory no earlier case used, so the file is created by this refusal and its mode is the script's own
+echo fail > "$root/out/preflight.fail"
+rc=0; cast envoy WARDROBE_SPAWN_LOG="$root/modedir/spawn.log" NATS_URL="nats://probe-user:probe-secret@127.0.0.1:1" || rc=$?
+cl="$root/modedir/cast-verify-envoy-0.log"
+if (( rc == 0 )); then bad "a failing bus pre-flight: the launch succeeded"
+elif [[ ! -s "$cl" ]]; then bad "a bus pre-flight refusal leaves one line in the per-seat file" "no line in $cl"
+elif grep -qF probe-secret "$cl"; then bad "the per-seat file holds the password of NATS_URL" "$(cat "$cl")"
+elif grep -qF probe-secret "$root/out/stderr"; then bad "stderr holds the password of NATS_URL" "$(cat "$root/out/stderr")"
+elif ! grep -qF " on 127.0.0.1:1; not starting" "$cl"; then bad "the bus pre-flight refusal names host:port, not the URL" "$(cat "$cl")"
+else ok "a bus pre-flight refusal names host:port, and the password of NATS_URL is in neither the file nor stderr"; fi
+# a GNU-like stat first on PATH (there, `stat -f` means filesystem status and exits 0): the mode is read
+# the way mode_of() reads it, GNU first, so the value is the file's own on either stat
+gnu_real="$(command -v stat)"; mkdir -p "$root/gnu-bin"
+cat > "$root/gnu-bin/stat" <<STUB
+#!/usr/bin/env bash
+case "\${1:-}" in
+  -f) echo "  File: \"\${3:-}\""; echo "    ID: 0 Namelen: 255 Type: stub"; exit 0 ;;
+  -c) "$gnu_real" -c "\$2" "\$3" 2>/dev/null || exec "$gnu_real" -f "\${2//%a/%Lp}" "\$3" ;;
+esac
+STUB
+chmod +x "$root/gnu-bin/stat"
+mode="$(PATH="$root/gnu-bin:$PATH"; mode_of "$cl" 2>/dev/null || echo unknown)"
+[[ "$mode" == 600 ]] && ok "a new refusal file is mode 0600" || bad "a new refusal file is mode 0600" "mode $mode"
+mkdir -p "$root/out"; : > "$root/out/preflight.fail"; envout_reset
+# the strip is in refuse(), not in the caller: another refusal that names a URL with userinfo is cleaned too
+castlog_reset envoy
+rc=0; cast envoy WARDROBE_ROOT="https://probe-user:probe-secret@example.invalid/wardrobe" || rc=$?
+cl="$(castlog_of envoy)"
+if (( rc == 0 )); then bad "a wardrobe root that is not a directory: the launch succeeded"
+elif [[ ! -s "$cl" ]]; then bad "a refusal that names a URL leaves one line in the per-seat file" "no line in $cl"
+elif grep -qF probe-secret "$cl" || grep -qF probe-secret "$root/out/stderr"; then bad "a URL's password reaches the file or stderr through another refusal" "$(cat "$cl")"
+elif ! grep -qF "https://example.invalid/wardrobe" "$cl"; then bad "the URL stays in the line without its userinfo" "$(cat "$cl")"
+else ok "refuse() drops the userinfo of any URL in a message, in the file and on stderr"; fi
+envout_reset
+# a password that holds an "@" or a "/": refuse() strips through the LAST "@" of the URL, so no part of it is left
+for shape in 'p@ss' 'p/w'; do
+  castlog_reset envoy
+  rc=0; cast envoy WARDROBE_ROOT="nats://user:${shape}@host:4222" || rc=$?
+  cl="$(castlog_of envoy)"; leak=""
+  for frag in "$shape" "${shape#*[@/]}@"; do
+    grep -qF -- "$frag" "$cl" && leak+=" file:$frag"; grep -qF -- "$frag" "$root/out/stderr" && leak+=" stderr:$frag"
+  done
+  if (( rc == 0 )); then bad "a wardrobe root that is not a directory: the launch succeeded"
+  elif [[ -n "$leak" ]]; then bad "a password of the shape $shape reaches the file or stderr" "$leak | $(cat "$cl")"
+  elif ! grep -qF "no wardrobe root at nats://host:4222" "$cl"; then bad "the URL stays in the line as nats://host:4222 (password shape $shape)" "$(cat "$cl")"
+  else ok "refuse() leaves no part of a password of the shape $shape"; fi
+  envout_reset
+done
+
+# a refusal text with a byte that is not UTF-8, under a UTF-8 locale: the strip must not eat the reason
+castlog_reset envoy
+rc=0; cast envoy LANG=en_US.UTF-8 WARDROBE_ROOT=$'nats://u:p@h:1/\xff' || rc=$?
+cl="$(castlog_of envoy)"
+if (( rc == 0 )); then bad "a wardrobe root with a non-UTF-8 byte: the launch succeeded"
+elif ! LC_ALL=C grep -aqF "no wardrobe root at nats://h:1/" "$cl"; then bad "a non-UTF-8 byte leaves the stored reason without its text" "file: $(cat "$cl")"
+elif ! LC_ALL=C grep -aqF "no wardrobe root at nats://h:1/" "$root/out/stderr"; then bad "a non-UTF-8 byte leaves stderr without the reason" "stderr: $(cat "$root/out/stderr")"
+elif LC_ALL=C grep -aqF "u:p@" "$cl"; then bad "a non-UTF-8 byte stops the strip of the userinfo" "$(cat "$cl")"
+else ok "a non-UTF-8 byte in a refusal keeps the reason and still strips the userinfo, under a UTF-8 locale"; fi
+envout_reset
+
+# the success banner names the broker too, and it reaches the pane (and so any stored pane tail): a
+# URL with userinfo must not appear in it (review of #828)
+: > "$root/out/preflight.fail"
+rc=0; cast envoy NATS_URL="nats://probe-user:probe-secret@127.0.0.1:4222" || rc=$?
+if (( rc != 0 )); then bad "a cast with a userinfo NATS_URL: the launch failed" "$(cat "$root/out/stderr")"
+elif grep -qF probe-secret "$root/out/stderr"; then bad "the success banner holds the password of NATS_URL" "$(grep -F 'cast-launch:' "$root/out/stderr")"
+elif ! grep -qF " on 127.0.0.1:4222" "$root/out/stderr"; then bad "the success banner names the broker as host:port" "$(grep -F 'cast-launch:' "$root/out/stderr")"
+else ok "the success banner names the broker as host:port, without the password of NATS_URL"; fi
+envout_reset
 
 # The summary fails closed: a tally that is missing, unreadable, a link, or not a
 # regular file means the counts are lost, and grep -c would read that as zero.
@@ -1905,7 +2888,7 @@ if [[ ! -f "$tally" || -L "$tally" || ! -r "$tally" ]]; then
   echo "verify-cast-launch: the tally $tally is not a readable regular file, so the counts cannot be trusted" >&2
   exit 1
 fi
-tally_count() { # P or F: the number of lines, or a failure when grep errs or prints no number
+tally_count() { # P, F or S: the number of lines, or a failure when grep errs or prints no number
   local n rc=0
   n="$(grep -c "^$1\$" "$tally")" || rc=$?
   (( rc <= 1 )) && [[ "$n" =~ ^[0-9]+$ ]] || return 1
@@ -1915,5 +2898,13 @@ if ! pass="$(tally_count P)" || ! fail="$(tally_count F)"; then
   echo "verify-cast-launch: the tally $tally could not be counted, so the counts cannot be trusted" >&2
   exit 1
 fi
+if ! skipped="$(tally_count S)"; then
+  echo "verify-cast-launch: the tally $tally could not be counted for skips, so the counts cannot be trusted" >&2
+  exit 1
+fi
 echo "$pass passed, $fail failed"
+if (( skipped > 0 )); then
+  echo "$skipped case(s) skipped, neither passed nor failed (see the SKIP lines)"
+  [[ "${VERIFY_ALLOW_SKIP:-}" == 1 ]] || { echo "verify-cast-launch: a skipped case fails the run unless VERIFY_ALLOW_SKIP=1 is set" >&2; exit 1; }
+fi
 [[ $fail -eq 0 ]]

@@ -23,6 +23,15 @@ bad() { echo "FAIL $1${2:+ -- $2}"; fail=$((fail+1)); }
 root="$(mktemp -d "${TMPDIR:-/tmp}/relay-log-verify.XXXXXX")"
 trap 'rm -rf "$root"' EXIT
 export RELAY_LOG="$root/relay-log.md"
+# A host that has a primary checkout configured must not turn the no-log-path case into a write
+# (the installed copies find the log through DIRECTOR_PRIMARY_CHECKOUT or $DIRECTOR_HOME/primary-checkout).
+# The poison primary stands for that host: its log is ignored by git, as the real one is, so a write would succeed.
+poison="$root/poison"; mkdir -p "$poison/sim/notes"; git -C "$poison" init -q
+echo 'sim/notes/relay-log.md' > "$poison/.gitignore"; : > "$poison/sim/notes/relay-log.md"
+export DIRECTOR_PRIMARY_CHECKOUT="$poison"
+# The other half of the lookup, kept on the poison too: a scratch DIRECTOR_HOME whose primary-checkout names it. A call
+# that loses its own DIRECTOR_HOME= writes to the poison and fails, and never reaches the real ~/.director.
+export DIRECTOR_HOME="$root/dhome"; mkdir -p "$DIRECTOR_HOME"; printf '%s\n' "$poison" > "$DIRECTOR_HOME/primary-checkout"
 printf '# Relay log\n\n## R-7 (old) -> someone\nolder entry, hand typed\n' > "$RELAY_LOG"
 cp "$RELAY_LOG" "$root/before.md"
 
@@ -81,9 +90,28 @@ RELAY_LOG="$fresh" "$RL" append --to x --text first >/dev/null 2>&1 && grep -q '
 # --- no log path: refuse, never guess ------------------------------------------------
 cp "$RL" "$root/loose-relay-log"
 set +e
-env -u RELAY_LOG "$root/loose-relay-log" append --to x --text y >"$root/np" 2>&1; rc=$?
+env -u RELAY_LOG -u DIRECTOR_PRIMARY_CHECKOUT DIRECTOR_HOME="$root/no-director-home" "$root/loose-relay-log" append --to x --text y >"$root/np" 2>&1; rc=$?
 set -e
 [[ $rc -ne 0 ]] && grep -q 'RELAY_LOG' "$root/np" && ok "with no log path it refuses and names RELAY_LOG" || bad "with no log path it refuses" "rc=$rc $(cat "$root/np")"
+[[ ! -s "$poison/sim/notes/relay-log.md" ]] && ok "the no-log-path case wrote nothing to a configured primary" || bad "the no-log-path case wrote nothing to a configured primary" "$(head -c 200 "$poison/sim/notes/relay-log.md")"
+# R1: the refusal names the primary checkout settings, not the old symlink advice
+grep -q 'DIRECTOR_PRIMARY_CHECKOUT' "$root/np" && grep -q 'primary-checkout' "$root/np" && ! grep -qi 'symlink' "$root/np" \
+  && ok "the refusal names DIRECTOR_PRIMARY_CHECKOUT and primary-checkout, and gives no symlink advice" \
+  || bad "the refusal names DIRECTOR_PRIMARY_CHECKOUT and primary-checkout, and gives no symlink advice" "$(cat "$root/np")"
+
+# N1 (review of #814): the guard must not rest on the one per-call DIRECTOR_HOME= above. The verifier's own environment
+# keeps both halves of the primary lookup on the poison (DIRECTOR_PRIMARY_CHECKOUT, and a scratch DIRECTOR_HOME whose
+# primary-checkout names it), so a call that loses its per-call assignment writes to the poison and the case above fails.
+[[ "${DIRECTOR_HOME:-}" == "$root"/* && "$(head -n 1 "$DIRECTOR_HOME/primary-checkout" 2>/dev/null)" == "$poison" ]] \
+  && ok "N1: the verifier's DIRECTOR_HOME is a scratch home whose primary-checkout names the poison" \
+  || bad "N1: the verifier's DIRECTOR_HOME is a scratch home whose primary-checkout names the poison" "DIRECTOR_HOME='${DIRECTOR_HOME:-}'"
+# The detector, run safely: a scratch HOME (so the real home cannot be reached) and no per-call DIRECTOR_HOME. It must reach the poison.
+mkdir -p "$root/fakehome"
+env -u RELAY_LOG -u DIRECTOR_PRIMARY_CHECKOUT HOME="$root/fakehome" "$root/loose-relay-log" append --to x --text y >"$root/np-n1" 2>&1 || true
+[[ -s "$poison/sim/notes/relay-log.md" ]] \
+  && ok "N1: a no-log-path call that loses its per-call DIRECTOR_HOME= reaches the poison, so the case above would fail" \
+  || bad "N1: a no-log-path call that loses its per-call DIRECTOR_HOME= reaches the poison" "$(head -c 160 "$root/np-n1")"
+: > "$poison/sim/notes/relay-log.md"
 
 # --- a trackable path inside a git work tree is refused ---------------------------------
 repo="$root/repo"; mkdir -p "$repo/notes" "$repo/ign"

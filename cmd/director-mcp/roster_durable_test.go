@@ -271,28 +271,36 @@ func TestRosterLookupsShareOneDeadline(t *testing.T) {
 }
 
 // The local half of the aae-orc-t77rr invariant: a local durable outlives the
-// mail AGENT_INBOX keeps. The setup instructions declare the stream's max age,
-// so the test reads it from there and from the README, which must agree.
+// mail AGENT_INBOX keeps. The stream's max age is declared in two places that
+// must agree: the getting-started command for a broker not started by start.sh,
+// and provision.sh, which start.sh runs and which creates the stream at
+// STREAM_MAX_AGE. The test reads both.
 func TestLocalInactiveOutlastsInboxMaxAge(t *testing.T) {
-	re := regexp.MustCompile(`(?s)stream add AGENT_INBOX.*?--max-age (\d+)h`)
+	sources := []struct {
+		path string
+		re   *regexp.Regexp
+	}{
+		{"../../docs/getting-started.md", regexp.MustCompile(`(?s)stream add AGENT_INBOX.*?--max-age (\d+)h`)},
+		{"../../probe/nats-phase-0/provision.sh", regexp.MustCompile(`(?m)^STREAM_MAX_AGE=(\d+)h$`)},
+	}
 	var declared []time.Duration
-	for _, p := range []string{"../../docs/getting-started.md", "../../README.md"} {
-		src, err := os.ReadFile(p)
+	for _, s := range sources {
+		src, err := os.ReadFile(s.path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		m := re.FindSubmatch(src)
+		m := s.re.FindSubmatch(src)
 		if m == nil {
-			t.Fatalf("%s declares no AGENT_INBOX --max-age in hours", p)
+			t.Fatalf("%s declares no AGENT_INBOX max age in hours", s.path)
 		}
 		hours, _ := strconv.Atoi(string(m[1]))
 		declared = append(declared, time.Duration(hours)*time.Hour)
 	}
 	if declared[0] != declared[1] {
-		t.Fatalf("getting-started.md declares %v and README.md %v for AGENT_INBOX", declared[0], declared[1])
+		t.Fatalf("getting-started.md declares %v and provision.sh %v for AGENT_INBOX", declared[0], declared[1])
 	}
 	if localConsumerInactive <= declared[0] {
-		t.Errorf("localConsumerInactive = %v, not above the setup example's max age %v: a durable would be cleaned up while the inbox still holds its unread mail", localConsumerInactive, declared[0])
+		t.Errorf("localConsumerInactive = %v, not above the setup max age %v: a durable would be cleaned up while the inbox still holds its unread mail", localConsumerInactive, declared[0])
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -84,9 +85,12 @@ func loadCueConfig() cueConfig {
 	cfg := defaultCueConfig()
 	v, set := os.LookupEnv("DIRECTOR_CUE")
 	cfg.Enabled = !set || v == "1"
-	// The class-aware cue is off unless DIRECTOR_CUE_CLASS is exactly 1 (read
-	// once, at shim start); off is today's cue.
-	cfg.ClassAware = os.Getenv("DIRECTOR_CUE_CLASS") == "1"
+	// The class-aware cue is on by default for the seat whose global role is
+	// director, so that seat wakes only for mail that needs an act
+	// (director#875), and off for every other seat. DIRECTOR_CUE_CLASS=1 turns
+	// it on and any other set value off. Read once, at shim start.
+	class, classSet := os.LookupEnv("DIRECTOR_CUE_CLASS")
+	cfg.ClassAware = class == "1" || (!classSet && os.Getenv("DIRECTOR_GLOBAL_ROLE") == roleDirector)
 	return cfg
 }
 
@@ -168,6 +172,10 @@ type cue struct {
 	nonce  func() string
 
 	active        bool
+	lastTickDone  time.Time    // when the watcher last finished a tick, or was switched on
+	abandoned     atomic.Int32 // ticks left running past their deadline
+	stallMu       sync.Mutex
+	stallNoteAt   time.Time
 	state, reason string
 	selfNonce     string
 	selfSent      int       // self-test notices sent this start
@@ -247,6 +255,7 @@ func (c *cue) handshake(clientVersion string) (version string, channel bool) {
 	defer c.mu.Unlock()
 	if c.cfg.Enabled && slices.Contains(c.cfg.Versions, clientVersion) {
 		c.active, c.state, c.reason = true, cueStateUnver, ""
+		c.lastTickDone = c.now()
 		return clientVersion, true
 	}
 	c.active, c.state = false, cueStateOff
@@ -342,13 +351,33 @@ func (c *cue) waitEnd() {
 	c.mu.Unlock()
 }
 
+// tickDone stamps the end of a tick, whatever way it ended.
+func (c *cue) tickDone() {
+	c.mu.Lock()
+	c.lastTickDone = c.now()
+	c.mu.Unlock()
+}
+
+// tickStaleAfter is how many polls without a finished tick make the watcher
+// stop counting as sampling.
+const tickStaleAfter = 3
+
 // sampling reports whether the watcher reads inbox state on every poll, which
 // also samples the seat's pending tracker. An inactive cue's tick returns
-// before the read, so the heartbeat samples instead.
+// before the read, so the heartbeat samples instead. So does a cue whose tick
+// has not finished for tickStaleAfter polls: the pending age is cleared only
+// by a later sample, and a tick that never returns would leave the age growing
+// on a seat with no mail (I-1074).
 func (c *cue) sampling() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.active
+	if !c.active {
+		return false
+	}
+	if c.cfg.Poll <= 0 || c.lastTickDone.IsZero() {
+		return true
+	}
+	return c.now().Sub(c.lastTickDone) < tickStaleAfter*c.cfg.Poll
 }
 
 // reconnected makes the next tick treat whatever is waiting as an arrival, so
@@ -483,6 +512,7 @@ func (c *cue) params(m *cueMeta, count uint64, now time.Time) map[string]any {
 // tick is one watcher pass: read the pending count, cue new arrivals with
 // coalescing, and run the receipt window (sections 3.4 and 3.5).
 func (c *cue) tick(ctx context.Context) {
+	defer c.tickDone()
 	c.mu.Lock()
 	if !c.active {
 		c.mu.Unlock()
@@ -543,10 +573,18 @@ func (c *cue) tick(ctx context.Context) {
 	if c.cs != nil && n == 0 {
 		c.cs.clear() // the seat read everything: nothing is held or waiting
 	}
+	// covered is the waiting count a reconnect puts under one cue.
+	var covered uint64
 	if c.reconnect {
 		c.reconnect = false
 		if n > 0 && c.openWaits == 0 {
 			c.lastSeen = 0
+			// Everything waiting is counted again, held mail included, so the
+			// hold ends here, before this tick's arrivals are classified.
+			if c.cs != nil {
+				c.cs.clearHeld()
+				covered = n
+			}
 		}
 	}
 	if c.out != nil && n < c.out.pending {
@@ -571,12 +609,24 @@ func (c *cue) tick(ctx context.Context) {
 			c.fold += add
 		}
 	}
+	if covered > 0 {
+		// The arrivals classified above can be more than the count, which
+		// would leave the held mail counted by neither: the cue covers at
+		// least the count, and nothing it covers stays held.
+		c.fold = max(c.fold, covered)
+		c.cs.clearHeld()
+	}
 	if cr != nil {
 		c.fireHeld(now)
 	}
 	if c.rearm && c.openWaits == 0 {
 		c.rearm = false
 		c.fold = max(c.fold, n)
+		// n covers everything waiting, held mail included, so none of it is
+		// cued again at its reply_by or the window's end.
+		if c.cs != nil {
+			c.cs.clearHeld()
+		}
 	}
 	sendNew := c.fold > 0 && (c.lastCueAt.IsZero() || now.Sub(c.lastCueAt) >= c.cfg.Floor)
 	var recue, warnOut, gaveUp *pendingCue
@@ -674,8 +724,78 @@ func (c *cue) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			c.tick(ctx)
+			c.runTick(ctx)
 		}
+	}
+}
+
+const (
+	// tickDeadlinePolls is how many polls one tick may run before the watcher
+	// leaves it behind and polls again.
+	tickDeadlinePolls = 2
+	// tickMaxAbandoned bounds the ticks left running at once, so a call that
+	// never returns costs a few goroutines and not one per poll.
+	tickMaxAbandoned = 3
+	// tickNoteEvery rate limits the log line for a tick that outlived its deadline.
+	tickNoteEvery = time.Minute
+)
+
+// runTick runs one tick under a deadline of tickDeadlinePolls polls. A tick that
+// is still running after it is logged and left behind, and the next poll starts
+// a fresh one: a call inside a tick that never returns (a read that ignores its
+// context) used to stop sampling and cues for good with nothing in any log
+// (I-1074). An abandoned tick that returns later only updates the watcher's
+// state, as a slow tick would.
+func (c *cue) runTick(ctx context.Context) {
+	if c.abandoned.Load() >= tickMaxAbandoned {
+		c.noteStall("cue tick: %d ticks are still blocked, not starting another", c.abandoned.Load())
+		return
+	}
+	limit := tickDeadlinePolls * c.cfg.Poll
+	tctx, cancel := context.WithTimeout(ctx, limit)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.tick(tctx)
+	}()
+	select {
+	case <-done:
+		cancel()
+		return
+	case <-tctx.Done():
+	}
+	select {
+	case <-done:
+		cancel()
+		return
+	default:
+	}
+	if ctx.Err() != nil {
+		cancel()
+		return
+	}
+	c.abandoned.Add(1)
+	c.noteStall("cue tick: still running after %s, polling again; %d tick(s) blocked", limit, c.abandoned.Load())
+	go func() {
+		<-done
+		cancel()
+		c.abandoned.Add(-1)
+	}()
+}
+
+// noteStall logs a stalled tick, at most once per tickNoteEvery.
+func (c *cue) noteStall(format string, a ...any) {
+	if c.logf == nil {
+		return
+	}
+	c.stallMu.Lock()
+	due := c.stallNoteAt.IsZero() || time.Since(c.stallNoteAt) >= tickNoteEvery
+	if due {
+		c.stallNoteAt = time.Now()
+	}
+	c.stallMu.Unlock()
+	if due {
+		c.logf(format, a...)
 	}
 }
 
@@ -698,7 +818,11 @@ type busCueSource struct{ b *Bus }
 // remaining(). The same read marks the seat's pending tracker, so with the cue
 // on the age is sampled every poll.
 func (s busCueSource) count(ctx context.Context) (uint64, error) {
-	c, err := s.b.pendingTiers(ctx)
+	// The tier read counts: it peeks first, so it is the read that meets the doubts. After a
+	// clean or full-limit peek it stores the slot, and the read below hits that entry and
+	// counts nothing. After a peek error or a roster doubt nothing is stored, so the read
+	// below peeks again, uncounted.
+	c, err := s.b.pendingTiersFor(ctx, true)
 	if err != nil {
 		return 0, err
 	}
@@ -816,6 +940,11 @@ type cueCounts struct {
 	BySender       map[string]uint64 `json:"by_sender"`
 	ByPerformative map[string]uint64 `json:"by_performative"`
 	ByRole         map[string]uint64 `json:"by_role"`
+	// Doubts is how often the cue's poll (busCueSource.count) met each doubt reason in
+	// the FOR-filter subtraction (cue_filter.go). The presence beat's reads are not
+	// counted; a poll's first hit on an entry the beat stored counts the stored reason,
+	// and later hits on a full-limit entry count cached_doubt. Empty with no global tier.
+	Doubts map[string]uint64 `json:"doubts,omitempty"`
 }
 
 func (c *cue) counts() cueCounts {

@@ -82,6 +82,11 @@ type Bus struct {
 	stateMu sync.Mutex
 	state   string
 
+	// hbBeforeWrite is a test seam: when set, the heartbeat calls it once per
+	// tick after its slow work and before it writes presence, so a test can hold
+	// a tick at that point. It is nil outside tests.
+	hbBeforeWrite func()
+
 	// globalFirst is which tier a call takes waiting mail from first. It
 	// flips on every call, so a backlog on one tier cannot starve the other.
 	turnMu      sync.Mutex
@@ -91,6 +96,9 @@ type Bus struct {
 	// what was waiting, reported once in the next wait_for_message result.
 	resumedMu sync.Mutex
 	resumed   []string
+	// startLines holds one "<tier> start: ..." line per tier, kept for every
+	// inbox_summary (aae-orc-lemdi), where resumed is taken once.
+	startLines []string
 	// expiry remembers which expired-unread gap was last reported (expiry.go).
 	expiry expiryWatch
 	// cueState reports the channel cue state for presence at an age of the
@@ -185,9 +193,21 @@ const localConsumerInactive = 8 * 24 * time.Hour
 // coordinated relaunch that flips the broker to require auth with every
 // session presenting a credential at once; the broker is not hot-reloaded with
 // auth under a live fleet.
+//
+// dial is the connection of the one-shot and reader subcommands and of the
+// preflight. When its credential is refused and the connection closes, it says
+// so on stderr and exits nonzero at once: it does not probe and it sends no
+// final beat, because a command-line call must never cause a seat to be shifted
+// (director ruling 01M9HX7C96). The long-lived shim connects with dialRing,
+// which keeps the probe.
 func dial(url string, self Sender) (*nats.Conn, jetstream.JetStream, error) {
-	return dialRing(url, self, nil)
+	return dialConn(url, self, nil, false)
 }
+
+// cliRefusedExit is the exit a subcommand takes when its credential is refused
+// and its connection closes. A variable so a test can see it; production never
+// changes it.
+var cliRefusedExit = os.Exit
 
 // The reconnect timing and the closed-connection report are variables so a test
 // can shorten the wait and capture the report; production never changes them
@@ -196,17 +216,33 @@ var (
 	dialReconnectWait      = nats.DefaultReconnectWait
 	dialReconnectJitter    = nats.DefaultReconnectJitter
 	dialReconnectJitterTLS = nats.DefaultReconnectJitterTLS
-	// closedReport says that a bus connection ended without being asked to.
-	closedReport = func(name string, err error) {
-		fmt.Fprintf(os.Stderr, "director-mcp: bus connection %s closed: %v\n", name, err)
-	}
 )
+
+// closedReportHook replaces closedReport in a test; production leaves it nil.
+// It is atomic because connection goroutines read it while a test swaps it.
+var closedReportHook atomic.Pointer[func(string, error)]
+
+// closedReport says that a bus connection ended without being asked to.
+func closedReport(name string, err error) {
+	if f := closedReportHook.Load(); f != nil {
+		(*f)(name, err)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "director-mcp: bus connection %s closed: %v\n", name, err)
+}
 
 // dialRing is dial with an error handler that records the broker's publish
 // permission violations in ring (nil keeps none). The violation is delivered
 // only on the async error callback; a denied JetStream publish itself returns a
 // bare timeout, so bus.go and global.go read the ring to say why.
 func dialRing(url string, self Sender, ring *violationRing) (*nats.Conn, jetstream.JetStream, error) {
+	return dialConn(url, self, ring, true)
+}
+
+// dialConn is the one connect. shim says the process is the long-lived shim:
+// only then does a refused credential start the probe (leaveOnRefusedCredential);
+// otherwise it ends the process with status 1 after the closed report.
+func dialConn(url string, self Sender, ring *violationRing, shim bool) (*nats.Conn, jetstream.JetStream, error) {
 	opts := []nats.Option{
 		nats.Name("director-mcp/" + self.AgentID),
 		nats.ReconnectWait(dialReconnectWait),
@@ -229,6 +265,14 @@ func dialRing(url string, self Sender, ring *violationRing) (*nats.Conn, jetstre
 		nats.ClosedHandler(func(c *nats.Conn) {
 			if err := c.LastError(); err != nil {
 				closedReport(c.Opts.Name, err)
+				if !refusedCredential(err) {
+					return
+				}
+				if shim {
+					leaveOnRefusedCredential(c)
+					return
+				}
+				cliRefusedExit(1)
 			}
 		}),
 	}
@@ -252,6 +296,29 @@ func dialRing(url string, self Sender, ring *violationRing) (*nats.Conn, jetstre
 		return nil, nil, err
 	}
 	return nc, js, nil
+}
+
+// closedError is nil while the connection is open or reconnecting, and the one
+// plain error every tool returns once it has closed. Since director#770 the
+// client redials forever, so a connection closes only when the client gives up
+// on its own, in practice when the broker refuses the credential; nothing then
+// redials, and the seat looks alive while it cannot send or receive
+// (director#768). A nil bus or connection is not closed (aae-orc I-927 A).
+func (b *Bus) closedError() error {
+	if b == nil || b.nc == nil || !b.nc.IsClosed() {
+		return nil
+	}
+	return busClosedError(b.nc.LastError())
+}
+
+// busClosedError is the message for a closed connection, with the error that
+// ended it. Item B (naming denial causes) reuses it.
+func busClosedError(last error) error {
+	why := "no error recorded"
+	if last != nil {
+		why = last.Error()
+	}
+	return fmt.Errorf("bus connection closed: %s; this seat cannot send or receive until it is restarted", why)
 }
 
 // preflight verifies the broker is reachable and provisioned before the
@@ -420,7 +487,9 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 	// read before either durable is created, and once per startup: after the
 	// first create call a durable may exist (a timed-out create can still have
 	// landed), so a retry reuses what the first attempt read.
-	if !plan.floorsSet {
+	// An explicit DIRECTOR_START replaces the floors, so they are not listed.
+	spec := startFromEnv()
+	if !plan.floorsSet && !spec.set() {
 		var ferr error
 		plan.floor, ferr = ownSubjectFloor(ctx, js, "AGENT_INBOX", "mcp_"+self.AgentID+"_", ownSubject, liveLocal)
 		if ferr != nil && plan.floor == 0 {
@@ -450,6 +519,15 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 		cfg.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
 		cfg.OptStartSeq = floor + 1
 	}
+	// DIRECTOR_START replaces the inherited start of a durable made now. The
+	// floors above are still read once (a retry reuses them) and then ignored.
+	if spec.set() {
+		spec.apply(&cfg)
+		floor = 0
+		if spec.mode == startAfter {
+			floor = spec.seq
+		}
+	}
 	// A failed attempt closes the connection and stops the keepalive the
 	// handled mode started above, so retries do not pile either up.
 	giveUp := func() {
@@ -472,6 +550,13 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 			roleCfg.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
 			roleCfg.OptStartSeq = roleFloor + 1
 		}
+		if spec.set() {
+			spec.apply(&roleCfg)
+			roleFloor = 0
+			if spec.mode == startAfter {
+				roleFloor = spec.seq
+			}
+		}
 		roleCons, err = createConsumer(ctx, js, "AGENT_INBOX", roleCfg)
 		if err != nil {
 			giveUp()
@@ -480,12 +565,51 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 		b.roleCons = roleCons
 		b.roleLocal = localState{cfg: baseRole, acked: roleFloor, checked: time.Now()}
 	}
+	if spec.set() {
+		b.seedExpiry(0, 0)
+	} else {
+		b.seedExpiry(floor, roleFloor)
+	}
 	b.armInherit(ctx)
-	b.noteResumed("local", floor, cons, localWhy, floorSource{})
-	if roleCons != nil {
-		b.noteResumed("local role", roleFloor, roleCons, roleWhy, floorSource{})
+	if spec.set() {
+		b.noteStart(spec.note("local"))
+		b.noteStartLine(spec.line("local"))
+		if roleCons != nil {
+			b.noteStart(spec.note("local role"))
+			b.noteStartLine(spec.line("local role"))
+		}
+	} else {
+		b.noteResumed("local", floor, cons, localWhy, floorSource{})
+		if roleCons != nil {
+			b.noteResumed("local role", roleFloor, roleCons, roleWhy, floorSource{})
+		}
 	}
 	return b, nil
+}
+
+// seedExpiry sets the local expiry position from the durables just made. A
+// predecessor's floor outlives a restart where the new durable's delivered
+// sequence does not, since the server moves it up to the stream's first, so
+// mail that aged out in between shows against the floor. A role seat takes the
+// lower floor. A DIRECTOR_START floor is passed as 0 by the caller.
+func (b *Bus) seedExpiry(floor, roleFloor uint64) {
+	var infos []*jetstream.ConsumerInfo
+	for _, c := range b.localConsumers() {
+		if info := c.CachedInfo(); info != nil {
+			infos = append(infos, info)
+		}
+	}
+	if len(infos) == 0 {
+		return
+	}
+	pos := lowestDelivered(infos)
+	// The lower of whichever floors exist.
+	for _, f := range []uint64{floor, roleFloor} {
+		if f > 0 {
+			pos = min(pos, f)
+		}
+	}
+	b.expiry.seed(pos)
 }
 
 // selfSubjects is what this session's durable reads: its own inbox, and its
@@ -509,6 +633,33 @@ func (b *Bus) noteResumed(tier string, floor uint64, cons jetstream.Consumer, wh
 	b.resumedMu.Lock()
 	b.resumed = append(b.resumed, msg)
 	b.resumedMu.Unlock()
+	b.noteStartLine(resumeLine(tier, floor, waiting, why, from))
+}
+
+// noteStartLine records the one-line start form of a tier, for inbox_summary and
+// the startup log.
+func (b *Bus) noteStartLine(line string) {
+	if line == "" {
+		return
+	}
+	b.resumedMu.Lock()
+	b.startLines = append(b.startLines, line)
+	b.resumedMu.Unlock()
+	log.Printf("director-mcp: %s", line)
+}
+
+// startLinesCopy returns the start lines noted so far.
+func (b *Bus) startLinesCopy() []string {
+	b.resumedMu.Lock()
+	defer b.resumedMu.Unlock()
+	return append([]string(nil), b.startLines...)
+}
+
+// noteStart adds a start note that DIRECTOR_START chose.
+func (b *Bus) noteStart(msg string) {
+	b.resumedMu.Lock()
+	b.resumed = append(b.resumed, msg)
+	b.resumedMu.Unlock()
 }
 
 // noteFreshHead records that a seat with no earlier durable started at the
@@ -518,6 +669,7 @@ func (b *Bus) noteFreshHead(tier, stream string, skipped, first, head uint64, kn
 	b.resumedMu.Lock()
 	b.resumed = append(b.resumed, msg)
 	b.resumedMu.Unlock()
+	b.noteStartLine(fmt.Sprintf("%s start: head (no earlier durable for this seat; %s)", tier, skippedPhrase(skipped, known)))
 }
 
 // noteProbeGap adds to the start note of a seat that started at the head only
@@ -528,6 +680,7 @@ func (b *Bus) noteProbeGap(tier, stream string, perr error, skipped uint64, know
 	b.resumedMu.Lock()
 	b.resumed = append(b.resumed, msg)
 	b.resumedMu.Unlock()
+	b.noteStartLine(fmt.Sprintf("%s start: head (looking for earlier durables failed (%v); %s)", tier, perr, skippedPhrase(skipped, known)))
 }
 
 // freshHeadNote is the start note for a durable created at the head. It names
@@ -561,17 +714,56 @@ func resumeNote(tier string, floor, waiting uint64, why string, from floorSource
 		return fmt.Sprintf("%s inbox resumed after stream sequence %d, %s, so mail already read is not replayed; %d message(s) waiting", tier, floor, who, waiting)
 	}
 	if why != "" {
-		return fmt.Sprintf("%s inbox could not read the seat's earlier position (%s), so it reads everything the stream still holds, a replay and never a loss; %d message(s) waiting", tier, why, waiting)
+		return withReplayCaution(fmt.Sprintf("%s inbox could not read the seat's earlier position (%s), so it reads everything the stream still holds, a replay and never a loss; %d message(s) waiting", tier, why, waiting))
 	}
 	return fmt.Sprintf("%s inbox has no earlier durable for this seat, so it reads everything the stream still holds; %d message(s) waiting", tier, waiting)
 }
 
-// takeResumed returns the pending resume notes once, then clears them.
+// resumeLine is the one-line start form of a resume: after the floor it resumed
+// from, or all with the reason and the count waiting.
+func resumeLine(tier string, floor, waiting uint64, why string, from floorSource) string {
+	if floor > 0 {
+		who := "the seat's last ack"
+		switch {
+		case from.pred != "":
+			who = "the last ack of its predecessor " + from.pred
+		case from.own:
+			who = "the last ack of this seat's own earlier durable"
+		}
+		return fmt.Sprintf("%s start: after %d (%s; %d waiting)", tier, floor, who, waiting)
+	}
+	if why != "" {
+		return fmt.Sprintf("%s start: all (%s; %d waiting)", tier, why, waiting)
+	}
+	return fmt.Sprintf("%s start: all (no earlier durable for this seat; %d waiting)", tier, waiting)
+}
+
+// replayCaution is the one line a start note carries when the start is not
+// after an acked floor, so the seat may read again mail that an earlier
+// instance already acted on (aae-orc-n4ghh).
+const replayCaution = "mail from before this seat's start may already have been acted on by an earlier instance; check the ask ledger or the handoff before acting on one"
+
+// withReplayCaution adds the replay line to a start note.
+func withReplayCaution(note string) string { return note + "; " + replayCaution }
+
+// takeResumed returns the pending resume notes once, then clears them. The
+// replay line is said once, on the first note that carries it, so a seat whose
+// tiers all replay is not told three times.
 func (b *Bus) takeResumed() []string {
 	b.resumedMu.Lock()
 	defer b.resumedMu.Unlock()
 	r := b.resumed
 	b.resumed = nil
+	seen := false
+	for i, n := range r {
+		if !strings.HasSuffix(n, "; "+replayCaution) {
+			continue
+		}
+		if seen {
+			r[i] = strings.TrimSuffix(n, "; "+replayCaution)
+		}
+		seen = true
+	}
 	return r
 }
 
@@ -1682,7 +1874,10 @@ func (b *Bus) globalReady(ctx context.Context) (*globalTier, error) {
 		})
 	}
 	b.global = g
-	if g.freshHead {
+	if g.startNote != "" {
+		b.noteStart(g.startNote)
+		b.noteStartLine(g.startLine)
+	} else if g.freshHead {
 		if g.probeErr != nil {
 			// The usual note says the seat has no earlier durable, which is not
 			// known here; the gap note says what was and was not checked.
@@ -1718,6 +1913,10 @@ type pollResult struct {
 // receiveTiered polls local first, then global, in slices until the budget is
 // spent. With the global tier off it is exactly the old single-tier poll.
 func (b *Bus) receiveTiered(ctx context.Context, timeout time.Duration) (pollResult, error) {
+	// Also here, for a caller that reads without toolWait.
+	if ctx.Value(lookedByCaller{}) == nil {
+		defer b.lookExpiry(ctx)
+	}
 	if b.globalCfg == nil {
 		e, seq, err := b.receive(ctx, timeout)
 		var polled polledTiers
@@ -1866,11 +2065,14 @@ func (b *Bus) setPresence(ctx context.Context, state string) (globalWarn string,
 	if b.holdRequestedState(state) {
 		state = stateCatchingUp
 	}
+	view := b.presenceView(ctx)
+	// The state and the local row change together under stateMu, so a heartbeat
+	// tick cannot write an older state after this call returns (director#866).
 	b.stateMu.Lock()
 	b.state = state
+	err = b.writePresenceView(ctx, state, view)
 	b.stateMu.Unlock()
-	view := b.presenceView(ctx)
-	if err := b.writePresenceView(ctx, state, view); err != nil {
+	if err != nil {
 		return "", err
 	}
 	return b.writeGlobalPresenceView(ctx, state, view), nil
@@ -2081,9 +2283,6 @@ func (b *Bus) heartbeat(ctx context.Context, every time.Duration, logf func(stri
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			b.stateMu.Lock()
-			s := b.state
-			b.stateMu.Unlock()
 			// A seat that has stopped polling still asks the broker whether its
 			// local durable exists, at the poll path's own rate (director#269).
 			b.inheritTick(ctx, logf)
@@ -2101,10 +2300,25 @@ func (b *Bus) heartbeat(ctx context.Context, every time.Duration, logf func(stri
 			if b.cueSampling == nil || !b.cueSampling() {
 				b.samplePending(ctx)
 			}
+			// Mail the FOR filter proves foreign is acked here, so an idle seat
+			// that never pulls does not hold it (director#843).
+			b.sweepForeignTick(ctx, logf)
+			if h := b.hbBeforeWrite; h != nil {
+				h()
+			}
 			view := b.presenceView(ctx)
+			// The state is read at the write, under the lock set_presence holds
+			// while it records a state and writes its row. A state read at the top
+			// of the tick, before the slow work above, could be older than a
+			// set_presence that landed during it and would overwrite it
+			// (director#866).
+			b.stateMu.Lock()
+			s := b.state
+			err := b.writePresenceView(ctx, s, view)
+			b.stateMu.Unlock()
 			// The bus beat to marvel rides this tick, and only a tick whose
 			// local presence Put succeeded sends it (aae-orc-z63a4).
-			if err := b.writePresenceView(ctx, s, view); err == nil {
+			if err == nil {
 				b.beat.send(ctx)
 			}
 			b.reportGlobalWarn(b.writeGlobalPresenceView(ctx, s, view), logf)

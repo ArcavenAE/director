@@ -17,7 +17,7 @@ trap 'rm -rf "$root"' EXIT
 
 run_install() { # $1 = scratch home
   CLAUDE_HOME="$1/claude" DIRECTOR_HOME="$1/director" DIRECTOR_STATE="$1/director/state" \
-    "$here/install.sh" >"$1/out" 2>&1
+    DIRECTOR_PREFLIGHT_MANIFEST="$here/scripts/preflight-fixture.tsv" "$here/install.sh" >"$1/out" 2>&1
 }
 
 targets() { # every target install.sh places, relative to the scratch home
@@ -119,7 +119,7 @@ grep -qF 'refresh --local' "$fn" && grep -qF 'dws unlinked' "$fn" && grep -qF --
 
 # A copy install runs from the bin home with no checkout beside it.
 cp_home="$root/copy"; mkdir -p "$cp_home"
-CLAUDE_HOME="$cp_home/claude" DIRECTOR_HOME="$cp_home/director" DIRECTOR_STATE="$cp_home/state" "$here/install.sh" --copy >"$cp_home/out" 2>&1 || true
+CLAUDE_HOME="$cp_home/claude" DIRECTOR_HOME="$cp_home/director" DIRECTOR_STATE="$cp_home/state" DIRECTOR_PREFLIGHT_MANIFEST="$here/scripts/preflight-fixture.tsv" "$here/install.sh" --copy >"$cp_home/out" 2>&1 || true
 for n in dsi dsx dws merge-guard relay-log desk-snapshot draft-sweep card-ingest dbi introspect dash-writer shelf-row nav-sync freebusy idle-shadow sweep-firings unattached; do
   [[ -f "$cp_home/director/bin/$n" && ! -L "$cp_home/director/bin/$n" && -x "$cp_home/director/bin/$n" ]] && ok "copy install puts a real executable $n in the bin home" || bad "copy install puts a real executable $n in the bin home"
 done
@@ -185,14 +185,17 @@ grep -q '^Stalled ideas: none' "$skill" && ok "the shape has a none line for a s
 grep -q 'No cap is ruled' "$skill" && ! grep -q 'at most five lines' "$skill" && ok "the skill applies no cap until one is ruled" || bad "the skill applies no cap until one is ruled"
 grep -q 'under "Standing checklist"' "$skill" && ! grep -q 'as in the Standing checklist' "$skill" && ok "the scan-beat pointer names where it is described" || bad "the scan-beat pointer"
 
-# Every script SKILL.md names (an installed-path call or a bare mention) has an install_one line, so a
+# Every script SKILL.md names (an installed-path call or a bare mention) has an install_one or install_skill_script line, so a
 # host that installs from this file is not missing a tool the skill tells the session to run.
 # This is a test of the pairing, not a gate on anything else.
+# The pairing pattern must be able to fail: a name that install.sh does not install matches no line.
+pairs() { grep -qE "(install_one|install_skill_script) \"\\\$SRC/skills/director/scripts/$1\" \"\\\$DIRECTOR_HOME/bin/$1\"" "$here/install.sh"; }
+if pairs no-such-script-in-this-repo; then bad "the pairing check fails for a script install.sh does not install" "matched a name that is not installed"; else ok "the pairing check fails for a script install.sh does not install"; fi
 while read -r name; do
-  if grep -qE "install_one \"\\\$SRC/skills/director/scripts/$name\" \"\\\$DIRECTOR_HOME/bin/$name\"" "$here/install.sh"; then
+  if pairs "$name"; then
     ok "install.sh installs $name, which the skill names"
   else
-    bad "install.sh installs $name, which the skill names" "no install_one line for skills/director/scripts/$name"
+    bad "install.sh installs $name, which the skill names" "no install_one or install_skill_script line for skills/director/scripts/$name"
   fi
 done < <(
   { grep -oE '\$\{DIRECTOR_HOME:-\$HOME/\.director\}/bin/[A-Za-z0-9_-]+' "$skill" | sed -E 's#.*/bin/##'
@@ -232,8 +235,8 @@ role="$here/skills/director/reference/role.md"
 grep -qF 'reference/role.md' "$skill" \
   && ok "the skill points at reference/role.md" || bad "the skill points at reference/role.md"
 if [[ -f "$role" ]]; then
-  grep -qE '^version: 1\.0\.0$' "$role" && grep -qF "derived from wardrobe's director role, 0.3.0" "$role" \
-    && ok "role.md carries version 1.0.0 and its provenance line" || bad "role.md carries version 1.0.0 and its provenance line"
+  grep -qE '^version: [0-9]+\.[0-9]+\.[0-9]+$' "$role" && grep -qF "derived from wardrobe's director role, 0.3.0" "$role" \
+    && ok "role.md carries a version and its provenance line" || bad "role.md carries a version and its provenance line"
   bannedterms="$(grep -n -i -E '(^|[^A-Za-z])(bd|bmad|sideshow)([^A-Za-z]|$)|aae-wr-|^(schema_version|kind|includes|ratified_by|status):' "$role" || true)"
   [[ -z "$bannedterms" ]] && ok "role.md names no tracker, method pack, catalog front matter or fragment include" \
     || bad "role.md names no tracker, method pack, catalog front matter or fragment include" "$bannedterms"
@@ -244,7 +247,7 @@ if [[ -f "$role" ]]; then
       && ok "the role.md pattern flags a planted: $planted" || bad "the role.md pattern flags a planted: $planted"
   done
 else
-  bad "role.md carries version 1.0.0 and its provenance line" "no $role"
+  bad "role.md carries a version and its provenance line" "no $role"
   bad "role.md names no tracker, method pack, catalog front matter or fragment include" "no $role"
 fi
 

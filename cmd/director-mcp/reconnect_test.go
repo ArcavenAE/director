@@ -123,19 +123,34 @@ func (c *closedReports) note(name string, err error) {
 	c.errs = append(c.errs, err)
 }
 
-func (c *closedReports) snapshot() ([]string, []error) {
+// snapshot returns the reports for this test's own connection, so a report from
+// a connection an earlier test left open is not counted.
+func (c *closedReports) snapshot(agentID string) (names []string, errs []error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return append([]string(nil), c.got...), append([]error(nil), c.errs...)
+	for i, name := range c.got {
+		if name == "director-mcp/"+agentID {
+			names, errs = append(names, name), append(errs, c.errs[i])
+		}
+	}
+	return names, errs
 }
 
 // captureClosedReports replaces the report for the test and restores it after.
 func captureClosedReports(t *testing.T) *closedReports {
 	t.Helper()
 	c := &closedReports{}
-	old := closedReport
-	closedReport = c.note
-	t.Cleanup(func() { closedReport = old })
+	note := c.note
+	old := closedReportHook.Swap(&note)
+	// A refused credential starts the leave-the-process probe (refusedexit.go);
+	// an in-process test must not end the test binary.
+	noExit := func(int) {}
+	oldExit := refusedExitHook.Swap(&noExit)
+	t.Cleanup(func() {
+		stopRefusedProbes() // before the real exit comes back, so no probe outlives the test
+		closedReportHook.Store(old)
+		refusedExitHook.Store(oldExit)
+	})
 	return c
 }
 
@@ -196,7 +211,7 @@ func TestAConnectionThatEndsUnaskedIsReported(t *testing.T) {
 		t.Fatalf("the connection was expected to end on the refused credential; status %v", nc.Status())
 	}
 	time.Sleep(500 * time.Millisecond)
-	names, errs := reports.snapshot()
+	names, errs := reports.snapshot("reconnect-closed")
 	if len(names) != 1 {
 		t.Fatalf("an unasked close must be reported once, got %d reports: %v", len(names), names)
 	}
@@ -217,7 +232,7 @@ func TestAnOrderlyCloseIsNotReported(t *testing.T) {
 	}
 	nc.Close()
 	time.Sleep(500 * time.Millisecond)
-	if names, _ := reports.snapshot(); len(names) != 0 {
+	if names, _ := reports.snapshot("reconnect-orderly"); len(names) != 0 {
 		t.Fatalf("a close the caller asked for must not be reported: %v", names)
 	}
 }
@@ -254,7 +269,7 @@ func TestAnOrderlyCloseAfterADeniedPublishIsNotReported(t *testing.T) {
 	}
 	nc.Close()
 	time.Sleep(500 * time.Millisecond)
-	if names, errs := reports.snapshot(); len(names) != 0 {
+	if names, errs := reports.snapshot("reconnect-denied"); len(names) != 0 {
 		t.Fatalf("a close the caller asked for must not be reported, got %v (%v)", names, errs)
 	}
 }

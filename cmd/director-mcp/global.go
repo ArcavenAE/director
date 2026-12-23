@@ -471,6 +471,10 @@ type globalTier struct {
 	// forFilter drops mail whose FOR line names a seat other than this one; nil when
 	// DIRECTOR_FOR_FILTER is not 1 (forfilter.go).
 	forFilter *forFilter
+	// noticed holds the ids of the messages whose off-roster notice this shim has
+	// sent (forfilter.go noticeOnce); noticeSent counts the notices it published.
+	noticed    noticeMemo
+	noticeSent atomic.Int64
 
 	// cueDrop is the cue count's last peek for a durable position
 	// (cue_filter.go).
@@ -478,6 +482,9 @@ type globalTier struct {
 	// drainDrop is the drain's own stored count (drain.go), apart from the cue's: the
 	// two key on different figures (director#733).
 	drainDrop cueFilterCache
+	// cueDoubts counts, for the cue's poll only (not the presence beat), each time leaveOutDroppedIn met a
+	// doubt and counted mail it could not rule out (cue_filter.go).
+	cueDoubts cueDoubts
 
 	// forDrops counts messages dropForeign has dropped, so a pull that came
 	// back empty only because it dropped can go on to the mail behind them.
@@ -503,7 +510,11 @@ type globalTier struct {
 	// sequence when it was read, and skippedKnown is false when the credential
 	// could not read it (the durable then starts at the head by policy).
 	freshHead    bool
-	probeErr     error // set when the head start was taken because the earlier-durable probe errored
+	earlier      []earlierInst // instances the earlier-durable probe found
+	startNote    string        // set when DIRECTOR_START chose where the durable began
+	startLine    string        // set with startNote: the one-line "global start: ..." form of the same start
+	earlierVia   string        // how the probe matched an earlier instance: "on the hub" or "by local name only"; empty when not read
+	probeErr     error         // set when the head start was taken because the earlier-durable probe errored
 	skipped      uint64
 	firstSeq     uint64
 	headSeq      uint64
@@ -574,6 +585,26 @@ func (g *globalTier) ensureConsumer(ctx context.Context, agentID, instance strin
 		g.mu.Unlock()
 		return nil
 	}
+	if spec := startFromEnv(); spec.set() {
+		// An explicit start replaces every lookup: the seat was told where to
+		// begin, so no floor is read and the probe does not run.
+		cfg := g.consumerConfig(agentID, instance, 0)
+		if spec.mode == startHead {
+			g.startAtHead(ctx, &cfg)
+			g.startNote = fmt.Sprintf("global inbox started at the stream head because DIRECTOR_START=head: %s on stream %s", skippedPhrase(g.skipped, g.skippedKnown), g.cfg.streamName())
+			g.startLine = fmt.Sprintf("global start: head (DIRECTOR_START=head; %s)", skippedPhrase(g.skipped, g.skippedKnown))
+		} else {
+			spec.apply(&cfg)
+			g.startNote = spec.note("global")
+			g.startLine = spec.line("global")
+		}
+		log.Printf("director-mcp: global durable for %s: %s", agentID, g.startNote)
+		var from uint64
+		if spec.mode == startAfter {
+			from = spec.seq // a recreate resumes after the acks, seeded here
+		}
+		return g.createGlobalDurable(ctx, cfg, from)
+	}
 	floor, why := g.seatFloor(ctx, agentID, instance)
 	var from floorSource
 	if floor > 0 {
@@ -619,8 +650,18 @@ func (g *globalTier) ensureConsumer(ctx context.Context, agentID, instance strin
 			log.Printf("director-mcp: global durable for %s starts at the stream head because looking for earlier durables failed (%v): %s", agentID, perr, skippedPhrase(g.skipped, g.skippedKnown))
 		case !found:
 			g.startAtHead(ctx, &cfg)
+		case len(g.earlier) > 0:
+			// An earlier instance was found: start where it started (DS6 b).
+			if f, ok := g.earlierStart(ctx, agentID, &cfg); ok {
+				floor = f
+			}
 		}
 	}
+	return g.createGlobalDurable(ctx, cfg, floor)
+}
+
+// createGlobalDurable creates the durable from cfg and records where it began.
+func (g *globalTier) createGlobalDurable(ctx context.Context, cfg jetstream.ConsumerConfig, floor uint64) error {
 	cons, err := g.js.CreateOrUpdateConsumer(ctx, g.cfg.streamName(), cfg)
 	if err != nil {
 		return fmt.Errorf("global durable on %s: %w (%s)", g.cfg.streamName(), err, hubHint(g.cfg))
@@ -630,6 +671,12 @@ func (g *globalTier) ensureConsumer(ctx context.Context, agentID, instance strin
 	g.noteAcked(floor)
 	if info := cons.CachedInfo(); info != nil {
 		g.noteAcked(info.AckFloor.Stream)
+		// As in seedExpiry: the predecessor's floor, where there is one.
+		pos := info.Delivered.Stream
+		if floor > 0 {
+			pos = min(pos, floor)
+		}
+		g.expiry.seed(pos)
 	}
 	g.mu.Lock()
 	g.checked = time.Now()
@@ -654,10 +701,12 @@ func (g *globalTier) startAtHead(ctx context.Context, cfg *jetstream.ConsumerCon
 
 // firstGenerationNoPredecessor reports whether the seat is generation 1 of its
 // replica and names no predecessor: the only seat for which a probe error
-// leaves nothing earlier that a head start could skip.
+// leaves nothing earlier that a head start could skip. A link that names the
+// seat itself is a restart in place, which does have an earlier session
+// (director ruling 01M7R30K4C), though predecessorID returns no link for it.
 func firstGenerationNoPredecessor(agentID string) bool {
 	me, ok := parseGenID(agentID)
-	return ok && me.gen == 1 && predecessorID(agentID) == ""
+	return ok && me.gen == 1 && predecessorName() != agentID && predecessorID(agentID) == ""
 }
 
 // skippedPhrase says how many earlier messages a head start did not deliver,
@@ -941,8 +990,12 @@ func (g *globalTier) restore(ctx context.Context, agentID, instance string) (boo
 // from here (both are "no responders", by design, because the hub pushes the
 // permission set down so the leaf refuses locally at once).
 func hubHint(cfg globalConfig) string {
-	return fmt.Sprintf("the hub is reached through the local broker's leaf link in domain %q; a down link and a credential that does not grant this cluster's stream both surface as no responders", cfg.Domain)
+	return fmt.Sprintf("the hub is reached through the local broker's leaf link in domain %q; a down link and a credential that does not grant this cluster's stream both surface as no responders, and a publish the local broker refuses for lack of permission surfaces as a timeout", cfg.Domain)
 }
+
+// localRefusalPhrase says a publish was refused by the broker the shim is
+// connected to, which is a permission on this cluster, not the hub or the link.
+const localRefusalPhrase = "permission denied by the local broker"
 
 // receive is the global long-poll. Two things differ from the local one, and
 // both are consequences of the hub stream being SHARED: the shim is not the
@@ -1214,7 +1267,12 @@ func (g *globalTier) publish(ctx context.Context, e *Envelope, body []byte) (*je
 	start := time.Now()
 	ack, err := g.js.PublishMsg(ctx, msg)
 	if err != nil {
-		err = g.violations.explain(msg.Subject, start, err)
+		// A publish the local broker refused is said so, and carries no hint
+		// about the link: the hint would send the diagnosis to the hub
+		// (director#157, aae-orc I-927 B).
+		if _, ok := g.violations.since(msg.Subject, start); ok {
+			return nil, fmt.Errorf("global publish to %s (%s) failed: %s: %w", e.Recipient.Address, msg.Subject, localRefusalPhrase, g.violations.explain(msg.Subject, start, err))
+		}
 		// No responders and a timeout are the two shapes a refused or
 		// unreachable hub takes, and both are a tool error: the send is not
 		// queued, not retried, and must not read as accepted (brief 8

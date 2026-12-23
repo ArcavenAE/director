@@ -78,6 +78,21 @@ type lookRead struct {
 // optional version, as in "Pre-GATE v2") and WORD. The line-start anchor keeps
 // a GATE quoted mid-sentence from matching.
 var gateLine = regexp.MustCompile(`(?m)^\s*(?:GATE|Pre-GATE(?:\s+v\d+)?|WORD)\b.*$`)
+
+// gateStart matches a line that starts with GATE: the GATE branch of gateLine.
+var gateStart = regexp.MustCompile(`^\s*GATE\b`)
+
+// gateBody reports whether the first non-empty line of a body starts with GATE,
+// the body a sender should send with wake: now.
+func gateBody(body string) bool {
+	for _, l := range strings.Split(body, "\n") {
+		if strings.TrimSpace(l) != "" {
+			return gateStart.MatchString(l)
+		}
+	}
+	return false
+}
+
 var gateStage = regexp.MustCompile(`(?i)\b(draft|ready)\b`)
 
 // lookClassify sorts one message into gate, request or other. A gate is a body
