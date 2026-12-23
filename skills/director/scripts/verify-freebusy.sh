@@ -170,6 +170,7 @@ fixtures() {
   printf '%s\n' 'class Marvel < Formula' '  version "0.1.0-alpha.1"' 'end' >"$FIX/marvel.rb"
   unread '[]'
   : >"$FIX/devch-failed.log"
+  rm -f "$FIX"/roster.*; echo '{"read_at":"2026-10-21T00:05:00Z","rows":[]}' >"$FIX/roster.json"
 }
 unread() { # unread ROWS: the durables director-mcp unread reports; each row is {agent_id, state, age, over}
   jq -n -c --argjson r "$1" '{stream: "AGENT_INBOX", read_at: "2026-10-21T00:05:00Z", older_than: "5m0s",
@@ -1060,12 +1061,44 @@ case_devch() {
   grep -q 'devch: .*not read without marvel' <<<"$out" && [[ -z "$(dv_class crew-builder-2)" ]] && ok "D10 with no marvel the log is not judged, and the output says so" || bad "D10 roster mode" "$out"
 }
 
+# aae-orc-0tr7z: a seat whose cue never proved is named "cue not bound". Ages are read_at minus
+# connected_at, both the roster's own times. A young seat is not named, an unjudgeable one is named apart.
+cue_rows() {
+  jq -n -c '{read_at: "2026-10-21T00:05:00Z", rows: [
+    {agent_id: "never", fresh: true, cue: "unverified", cue_nonces_sent: 3, connected_at: "2026-10-20T23:05:00Z"},
+    {agent_id: "young", fresh: true, cue: "unverified", cue_nonces_sent: 0, connected_at: "2026-10-21T00:00:01Z"},
+    {agent_id: "proved", fresh: true, cue: "unverified", cue_nonces_sent: 1, cue_proved_at: "2026-10-20T23:10:00Z", connected_at: "2026-10-20T23:05:00Z"},
+    {agent_id: "live", fresh: true, cue: "live", cue_nonces_sent: 0, cue_proved_at: "2026-10-20T23:10:00Z", connected_at: "2026-10-20T23:05:00Z"},
+    {agent_id: "old-shim", fresh: true, cue: "unverified", connected_at: "2026-10-20T23:05:00Z"},
+    {agent_id: "stale", fresh: false, cue: "unverified", cue_nonces_sent: 0, connected_at: "2026-10-20T23:05:00Z"},
+    {agent_id: "no-cue", fresh: true, connected_at: "2026-10-20T23:05:00Z"}]}' >"$FIX/roster.json"
+}
+cue_lines() { grep '^- cue not ' <<<"$1" | LC_ALL=C sort || true; }
+case_cue_bound() {
+  local want
+  want="$(printf '%s\n' '- cue not bound: never, connected 3600s ago' '- cue not judged: old-shim (its shim publishes no proof fields)')"
+  fixtures; new_state; conf3; cue_rows
+  out="$(run)"
+  [[ "$(cue_lines "$out")" == "$want" ]] && ok "C1 the never-proved seat is named, the unjudged one apart, no other" || bad "C1 cue lines" "$(cue_lines "$out")"
+  [[ "$(cat "$root/rc")" == 0 ]] && ok "C1 a diagnostic: exit 0" || bad "C1 rc" "$(cat "$root/rc")"
+  fixtures; new_state; conf3; touch "$FIX/roster.fail"
+  out="$(run)"; rm -f "$FIX/roster.fail"
+  grep -q '^- GAP cue: director-mcp roster' <<<"$out" && [[ -z "$(cue_lines "$out")" ]] && ok "C2 an unread roster is a GAP and names no seat" || bad "C2 cue gap" "$out"
+  fixtures; new_state; conf3; cue_rows
+  local nb="$root/bin-nomarvel-cue"
+  rm -rf "$nb"; mkdir -p "$nb"
+  for t in director-mcp bd gh ssh; do ln -s "$root/bin/$t" "$nb/$t"; done
+  jq -n -c '{durables: []}' >"$FIX/unread.plain.json"
+  out="$(run PATH="$nb:/usr/bin:/bin" FREEBUSY_DIRECTOR_MCP="$root/bin/director-mcp")"
+  [[ "$(cue_lines "$out")" == "$want" ]] && ok "C3 the same lines with no marvel on PATH" || bad "C3 cue lines" "$out"
+}
+
 for FB_BASH in $BASHES; do
   export FB_BASH
   echo "== $FB_BASH =="
   if ! "$FB_BASH" -n "$FB"; then bad "0  bash -n ($FB_BASH)"; else ok "0  bash -n passes ($FB_BASH)"; fi
   case_all_read; case_parked; case_cluster_down; case_asks; case_modes
-  case_no_writes; case_health; case_concurrent; case_hung_read; case_flow_and_turn; case_conf; case_formats; case_lock_age; case_empty_list; case_discovery; case_lock_min; case_over_bound; case_i467; case_no_marvel; case_devch
+  case_no_writes; case_health; case_concurrent; case_hung_read; case_flow_and_turn; case_conf; case_formats; case_lock_age; case_empty_list; case_discovery; case_lock_min; case_over_bound; case_i467; case_no_marvel; case_devch; case_cue_bound
 done
 
 echo "$pass passed, $fail failed"

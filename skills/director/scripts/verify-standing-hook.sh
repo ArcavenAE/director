@@ -313,6 +313,19 @@ status 5 "$NODUE" '[{"id":"a1","cue":"live","cue_reason":""},{"id":"b2","cue":"u
 status 5 "$NODUE" '[{"id":"s1","cue":"unverified","cue_reason":"r1"},{"id":"s2","cue":"unverified"},{"id":"s3","cue":"failed","cue_reason":"r3"},{"id":"s4","cue":"unverified"},{"id":"s5","cue":"unverified"}]'
 [[ "$(loopline)" == "loop: tick 5m ago; due: nothing; seats not live: s1 (r1), s2, s3 (r3), +2 more" ]] && ok "more than three seats not live: three, then +n more" || bad "seat cap" "$(loopline)"
 
+# cue not bound (aae-orc-0tr7z): the tick's cue_bound words; a never-bound seat is named once, under its own label
+pstatus() { # pstatus PRESENCE_STATUS SEATS_JSON
+  printf '{"schema": 1, "ran_at": "%s", "steps": {"presence": {"status": "%s"}}, "due": %s, "seats": %s}\n' "$(ago 5)" "$1" "$NODUE" "$2" >"$S"
+}
+pstatus ok '[{"id":"n1","cue":"unverified","cue_reason":"r","cue_bound":"no"},{"id":"y1","cue":"unverified","cue_reason":"r2","cue_bound":"starting"},{"id":"l1","cue":"live","cue_bound":"yes"}]'
+[[ "$(loopline)" == "loop: tick 5m ago; due: nothing; cue not bound: n1; seats not live: y1 (r2)" ]] && ok "a never-bound seat is named as cue not bound, and a starting one is not" || bad "cue not bound" "$(loopline)"
+pstatus ok '[{"id":"u1","cue":"unverified","cue_bound":"unknown"}]'
+[[ "$(loopline)" == "loop: tick 5m ago; due: nothing; cue not judged: u1; seats not live: u1" ]] && ok "a seat that cannot be judged is not called unbound" || bad "cue not judged" "$(loopline)"
+pstatus ok '[{"id":"n1","cue":"stalled","cue_bound":"no"},{"id":"n2","cue":"unverified","cue_bound":"no"},{"id":"n3","cue":"unverified","cue_bound":"no"},{"id":"n4","cue":"unverified","cue_bound":"no"}]'
+[[ "$(loopline)" == "loop: tick 5m ago; due: nothing; cue not bound: n1, n2, n3, +1 more" ]] && ok "more than three unbound seats: three, then +n more" || bad "unbound cap" "$(loopline)"
+pstatus gap '[]'
+[[ "$(loopline)" == "loop: tick 5m ago; due: nothing; cue not judged: presence not read" ]] && ok "an unread roster says the cue was not judged" || bad "unread roster" "$(loopline)"
+
 # placement: the loop line sits right after the stalled-ideas line; the waiting line stays last
 status 5 "$NODUE" '[]'
 out="$(hook)"
