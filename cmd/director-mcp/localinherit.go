@@ -289,14 +289,15 @@ func (b *Bus) startInherit(ctx context.Context, pred string) error {
 	b.inh.mu.Lock()
 	b.inh.cons, b.inh.durable = cons, cfg.Durable
 	b.inh.mu.Unlock()
-	b.expiry.adopt(floor)
 	// After its predecessor's floor where it left one, else from where the new
 	// durable starts.
-	if info := cons.CachedInfo(); floor > 0 {
-		b.expiry.lower(floor)
-	} else if info != nil {
-		b.expiry.lower(info.Delivered.Stream)
+	from := []uint64{}
+	if floor > 0 {
+		from = append(from, floor)
+	} else if info := cons.CachedInfo(); info != nil {
+		from = append(from, info.Delivered.Stream)
 	}
+	b.expiry.adopt(floor, from...)
 	b.resumedMu.Lock()
 	b.resumed = append(b.resumed, msg)
 	b.resumedMu.Unlock()

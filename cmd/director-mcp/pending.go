@@ -289,7 +289,7 @@ func (b *Bus) pendingTiersFor(ctx context.Context, counted bool) (tierCounts, er
 	}
 	if herr == nil {
 		b.expiry.sync(head.created)
-		looked := b.expiry.look(ctx, head, info.Delivered.Stream, info.NumPending != 0 || info.NumAckPending != 0, func() (streamHead, error) { return readStreamHeadOnce(ctx, b.js, "AGENT_INBOX") })
+		looked := b.expiry.look(ctx, head, info.Delivered.Stream, adopted, info.NumPending != 0 || info.NumAckPending != 0, func() (streamHead, error) { return readStreamHeadOnce(ctx, b.js, "AGENT_INBOX") })
 		if looked && info.NumPending == 0 && info.NumAckPending == 0 {
 			b.expiry.seen(head, info.Delivered.Stream, adopted, false, func() (streamHead, error) { return readStreamHeadOnce(ctx, b.js, "AGENT_INBOX") })
 		}
@@ -350,7 +350,7 @@ func (b *Bus) pendingTiersFor(ctx context.Context, counted bool) (tierCounts, er
 	}
 	if gherr == nil {
 		reread := func() (streamHead, error) { return readStreamHeadOnce(ctx, g.js, g.cfg.streamName()) }
-		looked := g.expiry.look(ctx, ghead, gi.Delivered.Stream, gi.NumPending != 0 || gi.NumAckPending != 0, reread)
+		looked := g.expiry.look(ctx, ghead, gi.Delivered.Stream, 0, gi.NumPending != 0 || gi.NumAckPending != 0, reread)
 		switch {
 		case !looked:
 		case gi.NumPending == 0 && gi.NumAckPending == 0:

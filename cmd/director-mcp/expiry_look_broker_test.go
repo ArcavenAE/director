@@ -81,7 +81,7 @@ func TestUndecidedRecheckLeavesThePosition(t *testing.T) {
 	}
 	w.seen(h, 0, w.adoptions(), true, func() (streamHead, error) { return h, nil },
 		keptDrops{envs: map[uint64]*Envelope{1: {}}, recheck: recheck})
-	w.look(context.Background(), streamHead{first: 3, last: 4, maxAge: time.Minute, created: created}, 4, true, reread)
+	w.look(context.Background(), streamHead{first: 3, last: 4, maxAge: time.Minute, created: created}, 4, w.adoptions(), true, reread)
 	if w.pos != 0 {
 		t.Fatalf("the position moved to %d past an undecided recheck", w.pos)
 	}

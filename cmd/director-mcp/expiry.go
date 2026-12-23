@@ -132,7 +132,7 @@ func (w *expiryWatch) checkFrom(ctx context.Context, js jetstream.JetStream, str
 		waiting = waiting || ci.NumPending != 0 || ci.NumAckPending != 0
 	}
 	reread := func() (streamHead, error) { return readStreamHeadOnce(ctx, js, stream) }
-	looked := w.look(ctx, h, delivered, waiting, reread)
+	looked := w.look(ctx, h, delivered, adopted, waiting, reread)
 	note := ""
 	if report {
 		note = w.take(stream, h.maxAge)
@@ -149,7 +149,7 @@ func (w *expiryWatch) checkFrom(ctx context.Context, js jetstream.JetStream, str
 // expire between the two reads and a later message be delivered, so the first
 // sequence is read again when delivered has moved. It answers false, with pos
 // unmoved, when it could not finish.
-func (w *expiryWatch) look(ctx context.Context, h streamHead, delivered uint64, waiting bool, reread func() (streamHead, error)) bool {
+func (w *expiryWatch) look(ctx context.Context, h streamHead, delivered, adopted uint64, waiting bool, reread func() (streamHead, error)) bool {
 	w.mu.Lock()
 	moved := w.seeded && delivered > w.pos
 	w.mu.Unlock()
@@ -165,6 +165,9 @@ func (w *expiryWatch) look(ctx context.Context, h streamHead, delivered uint64, 
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.adopted != adopted {
+		return false // the durables read are not all the seat has now
+	}
 	w.record(h.created, h.first, delivered)
 	return true
 }
@@ -217,12 +220,13 @@ func lowestDelivered(infos []*jetstream.ConsumerInfo) uint64 {
 func (w *expiryWatch) sync(created time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if created.IsZero() || created.Equal(w.created) {
+	if created.IsZero() || created.Equal(w.created) || created.Before(w.created) {
 		return
 	}
 	if !w.created.IsZero() {
 		w.reported, w.caughtUp, w.nextList = 0, 0, time.Time{}
-		w.pos, w.seeded = 0, false
+		// The new stream numbers from 1 and nothing of it has been passed.
+		w.pos, w.seeded = 0, true
 		w.lostShut = true
 		w.forgetDrops()
 	}
@@ -238,20 +242,16 @@ func (w *expiryWatch) adoptions() uint64 {
 }
 
 // adopt takes the position back to floor when the seat takes on a predecessor's
-// durable: a look made without it may have covered its mail.
-func (w *expiryWatch) adopt(floor uint64) {
+// durable: a look made without it may have covered its mail. from, where given,
+// is how far back pos goes. It is one step, so no look lands between its parts.
+func (w *expiryWatch) adopt(floor uint64, from ...uint64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.caughtUp = min(w.caughtUp, floor)
+	for _, p := range from {
+		w.pos = min(w.pos, p)
+	}
 	w.adopted++
-}
-
-// lower takes pos back to where an inherited durable starts, so its mail that
-// expires later shows as a gap.
-func (w *expiryWatch) lower(pos uint64) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.pos = min(w.pos, pos)
 }
 
 // behind reports whether the position is short of last.
