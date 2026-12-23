@@ -3,14 +3,16 @@ package main
 // bus-calls.tsv lists every call this package makes on the nats.go and
 // jetstream APIs that can put something on the wire, with the stream or bucket
 // it names. These tests type-check the package's own sources and fail when a
-// function's calls, or their count, differ from the list. The stream or bucket
-// column is not checked against the code; it is kept by hand.
+// function's calls, or their count, differ from the list, or a row lacks a
+// stream or bucket that a call spells as a constant. The rest of that column,
+// including every call on a handle already looked up, is kept by hand.
 
 import (
 	"bytes"
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -58,8 +60,9 @@ var localMethods = map[string]bool{
 }
 
 // busCalls returns, per "function|Type.Method", how many places in the
-// package's non-test sources use that method.
-func busCalls(t *testing.T) map[string]int {
+// package's non-test sources use that method, and the constant names those
+// calls pass: the stream or bucket, where the call site spells it as a constant.
+func busCalls(t *testing.T) (map[string]int, map[string][]string) {
 	t.Helper()
 	cmd := exec.Command("go", "list", "-export", "-deps", "-json=ImportPath,Export,GoFiles", ".")
 	var stderr bytes.Buffer
@@ -96,11 +99,12 @@ func busCalls(t *testing.T) map[string]int {
 	conf := types.Config{Importer: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
 		return os.Open(exports[path])
 	})}
-	info := &types.Info{Selections: map[*ast.SelectorExpr]*types.Selection{}}
+	info := &types.Info{Selections: map[*ast.SelectorExpr]*types.Selection{}, Types: map[ast.Expr]types.TypeAndValue{}}
 	if _, err := conf.Check(self.ImportPath, fset, files, info); err != nil {
 		t.Fatalf("type check: %v", err)
 	}
 	found := map[string]int{}
+	named := map[string][]string{}
 	for _, f := range files {
 		for _, decl := range f.Decls {
 			where := "(package)"
@@ -110,7 +114,14 @@ func busCalls(t *testing.T) map[string]int {
 					where = strings.TrimPrefix(types.ExprString(fn.Recv.List[0].Type), "*") + "." + where
 				}
 			}
+			// A call is visited before its selector, so its arguments are at hand.
+			args := map[*ast.SelectorExpr][]ast.Expr{}
 			ast.Inspect(decl, func(n ast.Node) bool {
+				if c, ok := n.(*ast.CallExpr); ok {
+					if sel, ok := c.Fun.(*ast.SelectorExpr); ok {
+						args[sel] = c.Args
+					}
+				}
 				sel, ok := n.(*ast.SelectorExpr)
 				if !ok {
 					return true
@@ -127,29 +138,37 @@ func busCalls(t *testing.T) map[string]int {
 				if p, ok := recv.(*types.Pointer); ok {
 					recv = p.Elem()
 				}
-				named, ok := recv.(*types.Named)
+				typ, ok := recv.(*types.Named)
 				if !ok {
 					return true
 				}
-				call := named.Obj().Name() + "." + m.Name()
-				if !localMethods[call] {
-					found[where+"|"+call]++
+				call := typ.Obj().Name() + "." + m.Name()
+				if localMethods[call] {
+					return true
+				}
+				found[where+"|"+call]++
+				// The lookups and consumer calls take the name right after the context.
+				if a := args[sel]; typ.Obj().Name() == "JetStream" && !strings.HasPrefix(m.Name(), "Publish") && len(a) > 1 {
+					if v := info.Types[a[1]].Value; v != nil && v.Kind() == constant.String {
+						named[where+"|"+call] = append(named[where+"|"+call], constant.StringVal(v))
+					}
 				}
 				return true
 			})
 		}
 	}
-	return found
+	return found, named
 }
 
 // listedBusCalls reads bus-calls.tsv: function, call, count, stream or bucket.
-func listedBusCalls(t *testing.T) map[string]int {
+func listedBusCalls(t *testing.T) (map[string]int, map[string]string) {
 	t.Helper()
 	body, err := os.ReadFile(busCallsFile)
 	if err != nil {
 		t.Fatalf("the list of bus calls: %v", err)
 	}
 	listed := map[string]int{}
+	column := map[string]string{}
 	for i, line := range strings.Split(strings.TrimRight(string(body), "\n"), "\n") {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -167,8 +186,24 @@ func listedBusCalls(t *testing.T) map[string]int {
 			t.Fatalf("%s line %d: %s is listed twice", busCallsFile, i+1, key)
 		}
 		listed[key] = n
+		column[key] = cols[3]
 	}
-	return listed
+	return listed, column
+}
+
+// busNameDrift reports a row whose fourth column lacks a name that a call site
+// passes as a constant.
+func busNameDrift(named map[string][]string, column map[string]string) []string {
+	var drift []string
+	for k, names := range named {
+		for _, name := range names {
+			if !strings.Contains(column[k], name) {
+				drift = append(drift, fmt.Sprintf("%s: the call names %s, the row says %q", k, name, column[k]))
+			}
+		}
+	}
+	sort.Strings(drift)
+	return drift
 }
 
 // busCallDrift says where the code and the list disagree, one line each.
@@ -189,7 +224,16 @@ func busCallDrift(found, listed map[string]int) []string {
 }
 
 func TestEveryBusCallHasARowOnTheList(t *testing.T) {
-	for _, d := range busCallDrift(busCalls(t), listedBusCalls(t)) {
+	found, named := busCalls(t)
+	listed, column := listedBusCalls(t)
+	if len(named) == 0 {
+		t.Fatal("no call was found to pass a constant name, so the fourth column was checked against nothing")
+	}
+	t.Logf("%d of %d rows have a constant name to check", len(named), len(listed))
+	for _, d := range busNameDrift(named, column) {
+		t.Errorf("wrong stream or bucket in %s: %s", busCallsFile, d)
+	}
+	for _, d := range busCallDrift(found, listed) {
 		t.Errorf("bus call not matching %s: %s. Add, remove or recount the row for that function and call, "+
 			"and read the call site for its stream or bucket, which no test checks", busCallsFile, d)
 	}
@@ -207,6 +251,16 @@ func TestBusCallDriftIsReported(t *testing.T) {
 	}
 	got := busCallDrift(found, listed)
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("drift = %q, want %q", got, want)
+	}
+}
+
+// A row naming the wrong bucket is reported; a row that has each name is not.
+func TestBusNameDriftIsReported(t *testing.T) {
+	named := map[string][]string{"f|JetStream.KeyValue": {"AGENT_STATE"}, "g|JetStream.Stream": {"AGENT_INBOX", "AGENT_AUDIT"}}
+	column := map[string]string{"f|JetStream.KeyValue": "AGENT_INBOX", "g|JetStream.Stream": "AGENT_AUDIT, AGENT_INBOX"}
+	want := `f|JetStream.KeyValue: the call names AGENT_STATE, the row says "AGENT_INBOX"`
+	if got := strings.Join(busNameDrift(named, column), "\n"); got != want {
 		t.Errorf("drift = %q, want %q", got, want)
 	}
 }

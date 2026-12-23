@@ -1,7 +1,8 @@
 # Every call director-mcp makes on the nats.go and jetstream APIs that names a
 # stream or bucket, or publishes. buscalls_test.go fails when a function's calls
-# or their count differ from the rows. It does not check the fourth column, the
-# stream or bucket: read the call and keep that by hand. Columns, tab-separated: function, Type.Method, number of call
+# or their count differ from the rows. Of the fourth column, the stream or
+# bucket, it checks only a name the call spells as a constant; the rest, and
+# every call on a handle already looked up, is kept by hand. Columns, tab-separated: function, Type.Method, number of call
 # sites in that function, stream or bucket. GLOBAL_TO_<own> is this seat's own
 # hub stream (GLOBAL_TO_<cluster>, or GLOBAL_TO_DIRECTOR for the director).
 (package)	JetStream.CreateOrUpdateConsumer	1	AGENT_INBOX
