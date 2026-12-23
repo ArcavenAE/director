@@ -141,3 +141,64 @@ func TestDurableAdoptedAfterTheListIsNotCovered(t *testing.T) {
 		t.Fatalf("mail of a durable adopted after the list aged out unread: %d warnings, want 1", n)
 	}
 }
+
+func publishDroppedFor(t *testing.T, r *pipeRig, id, name string) {
+	t.Helper()
+	pubEnv(t, r.ctx, r.gjs, r.bus.global.cfg.inboxSubject(), id, "INFORM", "FOR "+name+"\nnot for you")
+}
+
+// One dropped message expiring as another's does not settle the later ones.
+func TestLaterDroppedMailThatBecomesTheSeatsIsReported(t *testing.T) {
+	longSampleRead(t)
+	r := foreignSeat(t)
+	publishDroppedFor(t, r, "older", "alpha-supervisor")
+	time.Sleep(3 * time.Second)
+	publishDroppedFor(t, r, "later", "alpha-supervisor")
+	sample(t, r) // lists and covers both
+
+	time.Sleep(2 * time.Second) // the older one has expired, the later one waits
+	sample(t, r)
+	r.bus.global.forFilter.roster = rowsGone
+	time.Sleep(3 * time.Second)
+	sample(t, r)
+	if _, ok := globalNote(t, r); !ok {
+		t.Fatal("the later dropped message became this seat's, aged out, and no poll said so")
+	}
+}
+
+// Every covered message is asked about again, not only the last one.
+func TestOlderDroppedMailThatBecomesTheSeatsIsReported(t *testing.T) {
+	longSampleRead(t)
+	r := foreignSeat(t)
+	publishDroppedFor(t, r, "older", "alpha-supervisor")
+	publishDroppedFor(t, r, "later", "ops-builder")
+	sample(t, r)
+
+	// Only the row the older message names goes.
+	r.bus.global.forFilter.roster = func(context.Context) ([]map[string]any, error) { return forTestRows()[1:], nil }
+	time.Sleep(pastMaxAge)
+	sample(t, r)
+	if _, ok := globalNote(t, r); !ok {
+		t.Fatal("the older dropped message became this seat's, aged out, and no poll said so")
+	}
+}
+
+// A check that began on a stream since made again does not record its report,
+// which would silence the new stream's losses.
+func TestReportFromAnOldStreamDoesNotSilenceANewOne(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	bus, js := caughtUpSeat(t, ctx)
+	publishOwnLocal(t, ctx, js)
+	otherSeatsMail(t, ctx, js)
+	time.Sleep(pastMaxAge)
+	n := 0
+	remade := time.Now().Add(time.Hour)
+	bus.expiry.check(ctx, bus.js, "AGENT_INBOX", hookConsumer{Consumer: bus.cons(), calls: &n, before: func(int) { bus.expiry.sync(remade) }})
+	if n != 1 {
+		t.Fatalf("control: the durable was read %d times, want 1", n)
+	}
+	if bus.expiry.note("AGENT_INBOX", 3, 0, time.Minute) == "" {
+		t.Fatal("the old stream's report silenced the new stream's gap")
+	}
+}
