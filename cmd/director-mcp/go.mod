@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/nats-io/nats.go v1.56.0
-	github.com/nats-io/nkeys v0.5.0
+	github.com/nats-io/nkeys v0.5.1
 	github.com/oklog/ulid/v2 v2.1.2
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 )
