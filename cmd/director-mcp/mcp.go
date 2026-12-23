@@ -521,7 +521,11 @@ func (s *Server) cueBefore(name string, args json.RawMessage) func(any) {
 		return func(res any) {
 			if m, ok := res.(map[string]any); ok {
 				m["cue"] = s.cue.status()
-				m["cue_counts"] = s.cue.counts()
+				cc := s.cue.counts()
+				if b := s.cur(); b != nil && b.global != nil {
+					cc.Doubts = b.global.cueDoubts.snapshot()
+				}
+				m["cue_counts"] = cc
 			}
 		}
 	}

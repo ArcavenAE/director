@@ -499,6 +499,26 @@ tier. The count moves when a pull drops mail, never when `inbox_summary` runs, w
 reads without pulling and so still lists FOR-other mail that no pull has reached.
 The field never carries the variable's value.
 
+A session with a global tier also gets `cue_counts.doubts`: how often the cue's own
+poll met a doubt while subtracting the FOR filter's drops from the global count.
+It is a diagnostic, and nothing reads it to decide a count, a cue or a cache. The
+counts live in memory since the shim started, and the field is absent with no
+global tier. The presence beat's and the drain's reads are not counted, except
+that the reason a beat's count was stored for is counted once, by the first poll
+that reads it. A read of a stored count moves at most one key; one peek can move
+`maybe_consumed` and a roster key together. It always carries six keys:
+
+| Key | Counts |
+|---|---|
+| `peek_error` | a peek that failed, so the durable's whole number was counted |
+| `peek_full` | a peek that returned its whole limit, so the whole number was counted |
+| `roster_deadline` | a peek that delivered a message the roster could not place, after the shared read deadline had passed |
+| `roster_unread` | the same before the deadline: the roster could not be read, or did not place the name |
+| `maybe_consumed` | a peek where listed messages the durable no longer counts cancelled drops |
+| `cached_doubt` | a later read of a stored full-limit count, answered with no peek |
+
+A failed off-roster notice keeps its message counted and moves no key.
+
 ```json
 {
   "summary": {
