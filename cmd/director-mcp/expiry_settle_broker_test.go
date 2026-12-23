@@ -202,3 +202,36 @@ func TestReportFromAnOldStreamDoesNotSilenceANewOne(t *testing.T) {
 		t.Fatal("the old stream's report silenced the new stream's gap")
 	}
 }
+
+// Another look can cover mail past the head this one read, while that mail still
+// waits. This look does not make that coverage permanent.
+func TestOlderLookDoesNotSettleLaterCoverage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	bus, js := caughtUpSeat(t, ctx)
+	n := 0
+	var later streamHead
+	bus.expiry.check(ctx, bus.js, "AGENT_INBOX", hookConsumer{Consumer: bus.cons(), calls: &n, after: func(int) {
+		// Mail lands after this check read the head, and another look lists it
+		// as dropped and covers it.
+		otherSeatsMail(t, ctx, js)
+		h, err := readStreamHead(ctx, bus.js, "AGENT_INBOX")
+		if err != nil {
+			t.Fatal(err)
+		}
+		later = h
+		bus.expiry.seen(h, 0, bus.expiry.adoptions(), true, func() (streamHead, error) { return h, nil }, keptDrops{
+			envs:    map[uint64]*Envelope{h.last: {}},
+			recheck: func(context.Context, []*Envelope) bool { return true },
+		})
+		if bus.expiry.dropped != h.last {
+			t.Fatalf("control: covered to %d, want %d", bus.expiry.dropped, h.last)
+		}
+	}})
+	if n != 1 {
+		t.Fatalf("control: the durable was read %d times, want 1", n)
+	}
+	if bus.expiry.caughtUp >= later.last || bus.expiry.dropped != later.last {
+		t.Fatalf("an older look settled later coverage: caughtUp %d, dropped %d, coverage to %d", bus.expiry.caughtUp, bus.expiry.dropped, later.last)
+	}
+}
