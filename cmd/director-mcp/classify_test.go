@@ -130,7 +130,7 @@ func TestClassifyReplyToOpenAsk(t *testing.T) {
 	c.noteSent("ASK2", "QUERY")
 	c.noteSent("INF1", "INFORM")
 	reply := func(seq uint64, to string) msgClass {
-		return c.classify("local", seq, classifyEnvReply(t, "AGREE", "ok", "", to), classifyNow)
+		return c.classify("local", seq, classifyEnvReply(t, "INFORM", "ok", "", to), classifyNow)
 	}
 	if got := reply(1, "ASK1"); got != classAct {
 		t.Errorf("first reply to an open REQUEST: %q, want act", got)
@@ -145,7 +145,7 @@ func TestClassifyReplyToOpenAsk(t *testing.T) {
 		t.Errorf("reply to an id the seat cannot match: %q, want act (fail open)", got)
 	}
 	if got := reply(6, ""); got != classRoutine {
-		t.Errorf("AGREE that replies to nothing: %q, want routine", got)
+		t.Errorf("INFORM that replies to nothing: %q, want routine", got)
 	}
 }
 
@@ -198,7 +198,7 @@ func TestClassifyBacklogIsClassifiedOnceAndKeepsItsClass(t *testing.T) {
 func TestClassifyFirstReplySurvivesEviction(t *testing.T) {
 	c := newClassifier()
 	c.noteSent("ASK1", "REQUEST")
-	first := classifyEnvReply(t, "AGREE", "ok", "", "ASK1")
+	first := classifyEnvReply(t, "INFORM", "ok", "", "ASK1")
 	if got := c.classify("local", 1, first, classifyNow); got != classAct {
 		t.Fatalf("first reply: %q, want act", got)
 	}
@@ -209,7 +209,7 @@ func TestClassifyFirstReplySurvivesEviction(t *testing.T) {
 	if got := c.classify("local", 1, first, classifyNow); got != classAct {
 		t.Fatalf("first reply reclassified after eviction: %q, want act", got)
 	}
-	if got := c.classify("local", 50000, classifyEnvReply(t, "AGREE", "again", "", "ASK1"), classifyNow); got != classRoutine {
+	if got := c.classify("local", 50000, classifyEnvReply(t, "INFORM", "again", "", "ASK1"), classifyNow); got != classRoutine {
 		t.Fatalf("second reply after the first was evicted: %q, want routine", got)
 	}
 }
@@ -244,7 +244,7 @@ func TestClassifyReplyToOwnNonAsk(t *testing.T) {
 	if got := reply(4, "INFORM", "done\nGATE ArcavenAE/director#9 @abc ready", "INF1"); got != classAct {
 		t.Errorf("body GATE line replying to the seat's own INFORM: %q, want act", got)
 	}
-	if got := reply(5, "AGREE", "ok", "NEVER-SENT"); got != classAct {
+	if got := reply(5, "INFORM", "ok", "NEVER-SENT"); got != classAct {
 		t.Errorf("reply to an id the seat never recorded: %q, want act (fail open)", got)
 	}
 }
@@ -255,10 +255,10 @@ func TestClassifySentRecordEvictionFallsBackToAct(t *testing.T) {
 	for i := 0; i < 5000; i++ {
 		c.noteSent(fmt.Sprintf("NEW%d", i), "INFORM")
 	}
-	if got := c.classify("local", 1, classifyEnvReply(t, "AGREE", "ok", "", "OLD"), classifyNow); got != classAct {
+	if got := c.classify("local", 1, classifyEnvReply(t, "INFORM", "ok", "", "OLD"), classifyNow); got != classAct {
 		t.Fatalf("reply to an evicted sent id: %q, want act", got)
 	}
-	if got := c.classify("local", 2, classifyEnvReply(t, "AGREE", "ok", "", "NEW4999"), classifyNow); got != classRoutine {
+	if got := c.classify("local", 2, classifyEnvReply(t, "INFORM", "ok", "", "NEW4999"), classifyNow); got != classRoutine {
 		t.Fatalf("reply to a recent sent INFORM: %q, want routine", got)
 	}
 }
@@ -283,7 +283,7 @@ func TestClassifyWorkingSignalIsRoutineAndKeepsTheAskOpen(t *testing.T) {
 	if got := c.classify("local", 1, classifySignal(t, "working", "ASK1"), classifyNow); got != classRoutine {
 		t.Fatalf("working signal: %q, want routine", got)
 	}
-	if got := c.classify("local", 2, classifyEnvReply(t, "AGREE", "done", "", "ASK1"), classifyNow); got != classAct {
+	if got := c.classify("local", 2, classifyEnvReply(t, "INFORM", "done", "", "ASK1"), classifyNow); got != classAct {
 		t.Fatalf("the answer after a working signal: %q, want act (still the first reply)", got)
 	}
 }
@@ -294,7 +294,7 @@ func TestClassifyBlockedOnSignalIsAct(t *testing.T) {
 	if got := c.classify("local", 1, classifySignal(t, "blocked-on agent://cue/x", "ASK1"), classifyNow); got != classAct {
 		t.Fatalf("blocked-on signal: %q, want act", got)
 	}
-	if got := c.classify("local", 2, classifyEnvReply(t, "AGREE", "done", "", "ASK1"), classifyNow); got != classAct {
+	if got := c.classify("local", 2, classifyEnvReply(t, "INFORM", "done", "", "ASK1"), classifyNow); got != classAct {
 		t.Fatalf("the answer after a blocked-on signal: %q, want act", got)
 	}
 }

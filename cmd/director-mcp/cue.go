@@ -85,9 +85,12 @@ func loadCueConfig() cueConfig {
 	cfg := defaultCueConfig()
 	v, set := os.LookupEnv("DIRECTOR_CUE")
 	cfg.Enabled = !set || v == "1"
-	// The class-aware cue is off unless DIRECTOR_CUE_CLASS is exactly 1 (read
-	// once, at shim start); off is today's cue.
-	cfg.ClassAware = os.Getenv("DIRECTOR_CUE_CLASS") == "1"
+	// The class-aware cue is on by default for the seat whose global role is
+	// director, so that seat wakes only for mail that needs an act
+	// (director#875), and off for every other seat. DIRECTOR_CUE_CLASS=1 turns
+	// it on and any other set value off. Read once, at shim start.
+	class, classSet := os.LookupEnv("DIRECTOR_CUE_CLASS")
+	cfg.ClassAware = class == "1" || (!classSet && os.Getenv("DIRECTOR_GLOBAL_ROLE") == roleDirector)
 	return cfg
 }
 
@@ -570,10 +573,18 @@ func (c *cue) tick(ctx context.Context) {
 	if c.cs != nil && n == 0 {
 		c.cs.clear() // the seat read everything: nothing is held or waiting
 	}
+	// covered is the waiting count a reconnect puts under one cue.
+	var covered uint64
 	if c.reconnect {
 		c.reconnect = false
 		if n > 0 && c.openWaits == 0 {
 			c.lastSeen = 0
+			// Everything waiting is counted again, held mail included, so the
+			// hold ends here, before this tick's arrivals are classified.
+			if c.cs != nil {
+				c.cs.clearHeld()
+				covered = n
+			}
 		}
 	}
 	if c.out != nil && n < c.out.pending {
@@ -598,12 +609,24 @@ func (c *cue) tick(ctx context.Context) {
 			c.fold += add
 		}
 	}
+	if covered > 0 {
+		// The arrivals classified above can be more than the count, which
+		// would leave the held mail counted by neither: the cue covers at
+		// least the count, and nothing it covers stays held.
+		c.fold = max(c.fold, covered)
+		c.cs.clearHeld()
+	}
 	if cr != nil {
 		c.fireHeld(now)
 	}
 	if c.rearm && c.openWaits == 0 {
 		c.rearm = false
 		c.fold = max(c.fold, n)
+		// n covers everything waiting, held mail included, so none of it is
+		// cued again at its reply_by or the window's end.
+		if c.cs != nil {
+			c.cs.clearHeld()
+		}
 	}
 	sendNew := c.fold > 0 && (c.lastCueAt.IsZero() || now.Sub(c.lastCueAt) >= c.cfg.Floor)
 	var recue, warnOut, gaveUp *pendingCue

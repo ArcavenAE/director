@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -136,6 +137,34 @@ func (r *pipeRig) untilInFlight(n int, d time.Duration) bool {
 		time.Sleep(10 * time.Millisecond)
 	}
 	return r.s.inFlight() == n
+}
+
+// localDurable is the rig's own handle on the local inbox durable, for watching
+// the pulls waiting on it. Take it before sending the call to be watched.
+func (r *pipeRig) localDurable() jetstream.Consumer {
+	r.t.Helper()
+	ci := r.bus.consOf(false).CachedInfo()
+	c, err := r.js.Consumer(r.ctx, ci.Stream, ci.Name)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return c
+}
+
+// untilPulling waits until a pull is waiting on c. A wait first takes what is
+// already there with non-blocking pulls, local then global, and a pull that
+// waits on the local durable is its blocking poll, begun after both.
+func (r *pipeRig) untilPulling(c jetstream.Consumer, d time.Duration) bool {
+	end := time.Now().Add(d)
+	for {
+		if i, err := c.Info(r.ctx); err == nil && i.NumWaiting > 0 {
+			return true
+		}
+		if !time.Now().Before(end) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func idOf(m map[string]any) string {
@@ -323,12 +352,14 @@ func TestCancelAfterTheFetchIsNotAnsweredAndRedelivers(t *testing.T) {
 func TestCancelAfterTheGlobalFetchIsNotAnsweredAndRedelivers(t *testing.T) {
 	r := newPipeRig(t, true)
 	var once sync.Once
+	var cancelSent atomic.Bool
 	r.bus.global.testAfterAck = func(ctx context.Context) {
 		fired := false
 		once.Do(func() { fired = true })
 		if !fired {
 			return
 		}
+		cancelSent.Store(true)
 		r.cancel(`23`)
 		select {
 		case <-ctx.Done():
@@ -336,14 +367,21 @@ func TestCancelAfterTheGlobalFetchIsNotAnsweredAndRedelivers(t *testing.T) {
 			t.Error("the cancel did not reach the call")
 		}
 	}
+	local := r.localDurable()
 	r.wait(`23`, 10, 1)
-	if !r.untilInFlight(1, 2*time.Second) {
-		t.Fatal("the wait is not in flight")
+	// Publish only once the blocking poll has begun. Before that a non-blocking
+	// pull can take the message, the seam never runs and no cancel is sent, so
+	// the wait is rightly answered (director#633).
+	if !r.untilPulling(local, 3*time.Second) {
+		t.Fatal("the wait did not begin its blocking poll")
 	}
 	r.publishGlobal("keep-me-global")
 	// The global fetch starts only after the 5 s local slice (tierPollSlice).
 	if !r.untilInFlight(0, 12*time.Second) {
 		t.Fatalf("the cancelled wait is still in flight: %d", r.s.inFlight())
+	}
+	if !cancelSent.Load() {
+		t.Fatal("the global fetch seam never ran, so no cancel was sent")
 	}
 	r.send(`{"jsonrpc":"2.0","id":"p23","method":"ping"}`)
 	if got := idOf(r.next(2 * time.Second)); got != `"p23"` {

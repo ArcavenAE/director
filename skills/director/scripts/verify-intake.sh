@@ -296,5 +296,23 @@ export DIRECTOR_STATE="$saved_state"
 }
 export DIRECTOR_STATE="$saved_state"
 
+# --- close kinds written before the vocabulary was fixed (done, noted) read as answered, flagged legacy ---------
+export DIRECTOR_STATE="$root/legacy-state"; mkdir -p "$DIRECTOR_STATE"
+{ printf '{"ask_id":"I-%s","received_at":"2026-10-19T08:00:00Z","text":"a","source":"operator"}\n' 1 2 3 4 5 6
+  printf '{"event":"close","ask_id":"I-%s","closed_at":"2026-10-19T09:00:00Z","as":"%s"}\n' 1 done 2 noted 3 answered 4 carded 5 whatever
+} >"$DIRECTOR_STATE/asks.jsonl"
+legacy_before="$(shasum -a 256 <"$DIRECTOR_STATE/asks.jsonl")"
+"$DWS" asks --json >"$root/legacy.json" 2>"$root/legacy.err"
+python3 -I - "$root/legacy.json" <<'P' && ok "legacy done and noted closes read as answered and are flagged; current kinds are as before" || bad "legacy close kinds" "$(cat "$root/legacy.json")"
+import json,sys
+got=[(e["ask_id"],e["closed"],e.get("closed_legacy")) for e in json.load(open(sys.argv[1]))]
+assert got==[("I-1","answered","done"),("I-2","answered","noted"),("I-3","answered",None),("I-4","carded",None),("I-5","none",None),("I-6","none",None)], got
+P
+"$DWS" asks >"$root/legacy.txt" 2>/dev/null
+grep -q 'I-1 .*answered (legacy)' "$root/legacy.txt" && ! grep -q 'I-3 .*legacy' "$root/legacy.txt" && ok "the text table flags only a legacy close" || bad "legacy table" "$(cat "$root/legacy.txt")"
+"$DWS" ask-close I-1 --as done >/dev/null 2>&1 && bad "ask-close refuses a legacy kind" || ok "ask-close refuses a legacy kind"
+[[ "$(shasum -a 256 <"$DIRECTOR_STATE/asks.jsonl")" == "$legacy_before" ]] && ok "reading legacy closes writes nothing to asks.jsonl" || bad "asks.jsonl changed"
+export DIRECTOR_STATE="$saved_state"
+
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

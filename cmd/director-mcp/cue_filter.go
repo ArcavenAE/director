@@ -5,6 +5,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // The cue wakes a seat for mail it will read. With the FOR filter on, a global
@@ -340,4 +342,58 @@ func (g *globalTier) leaveOutForeign(ctx context.Context, items []summaryItem) (
 		kept = append(kept, it)
 	}
 	return kept, len(items) - len(kept)
+}
+
+// onlyDroppedWaits reports that every waiting global message at or below last is
+// one the FOR filter drops, by listing them. sure is false when it could not
+// decide: an unreadable or short list, or a notice that cannot be sent, which
+// keeps the message for the seat. Unacked mail and a message that does not
+// decode are the seat's. When only, kept is what was listed.
+func (g *globalTier) onlyDroppedWaits(ctx context.Context, ci *jetstream.ConsumerInfo, last uint64) (kept keptDrops, only, sure bool) {
+	if g.forFilter == nil || ci.NumAckPending != 0 {
+		return kept, false, true
+	}
+	kept = keptDrops{envs: map[uint64]*Envelope{}, recheck: g.stillDropped}
+	pctx, cancel := context.WithTimeout(ctx, streamReadTimeout)
+	defer cancel()
+	items, _, _, err := peekWaiting(pctx, g.js, g.cons(), "global", cueFilterPeekMax)
+	if err != nil || len(items) >= cueFilterPeekMax || uint64(len(items)) < ci.NumPending {
+		return kept, false, false
+	}
+	roster := rosterOnce(g.forFilter.roster)
+	for _, it := range items {
+		if it.Seq > last {
+			continue // arrived after the head was read: not covered anyway
+		}
+		if it.Env == nil {
+			return kept, false, true
+		}
+		drop, text, doubt, off := g.forFilter.decideOff(pctx, it.Env, roster)
+		if !drop {
+			return kept, false, !doubt
+		}
+		if off && g.noticeOnce(pctx, it.Env, text, noticeCueBudget) != nil {
+			return kept, false, false
+		}
+		kept.envs[it.Seq] = it.Env
+	}
+	return kept, true, true
+}
+
+// stillDropped reports that the filter still drops every one of envs, on a fresh
+// read of the roster. A doubt delivers, so it answers false.
+func (g *globalTier) stillDropped(ctx context.Context, envs []*Envelope) bool {
+	if g.forFilter == nil {
+		return false
+	}
+	pctx, cancel := context.WithTimeout(ctx, streamReadTimeout)
+	defer cancel()
+	roster := rosterOnce(g.forFilter.roster)
+	for _, e := range envs {
+		drop, text, _, off := g.forFilter.decideOff(pctx, e, roster)
+		if !drop || (off && g.noticeOnce(pctx, e, text, noticeCueBudget) != nil) {
+			return false
+		}
+	}
+	return true
 }
