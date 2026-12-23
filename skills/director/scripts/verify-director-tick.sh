@@ -491,6 +491,10 @@ d="$(fresh_state oi_askclose)"; intakes "$d"; printf '{"event":"close","ask_id":
 [[ "$(ost "$d")" == gap\|*unreadable* ]] \
   && okay "open_intakes_ask_row_with_a_close_event_is_gap" || miss "open_intakes_ask_row_with_a_close_event_is_gap: an ask row that no reader takes should be a gap"
 
+d="$(fresh_state oi_blank)"; intakes "$d"; printf '\n  \n' >"$d/state/asks.jsonl"; itick "$d"
+[[ "$(ost "$d")" == gap\|*asks.jsonl* && ! -e "$d/state/intakes-triage.json" ]] \
+  && okay "open_intakes_blank_lines_asks_is_gap" || miss "open_intakes_blank_lines_asks_is_gap: a file of blank lines should be a gap, as an empty one is"
+
 # --- due-flags-from-stamps ------------------------------------------------------------------------------------
 due() { pyq "$(status "$1")" "d[\"due\"][\"$2\"]"; }
 d="$(fresh_state due0)"; tick "$d"
