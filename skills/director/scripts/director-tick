@@ -40,7 +40,8 @@ reviewed_unmerged asks GitHub, not the ledger, for PRs that passed review and st
 It lists an open, non-draft PR by a [loop] watch_authors login, in a repo matching a [loop] watch_repos
 pattern, with a review at the current head by someone other than the author, or by a [loop]
 reviewer_identities login, and whose latest such review is more than 24 hours old. Dismissed and
-pending reviews do not count. A change request stands until that reviewer approves or it is
+pending reviews do not count. A change request made at any head, earlier ones included, blocks
+(stricter than dws waiting, which reads the current head only) until that reviewer approves or it is
 dismissed, so a later COMMENT does not clear it, and while one stands the PR is not listed. gh output
 of another shape is a gap, and a timeout or a rate limit ends the step's calls. A COMMENT that was a fail is listed
 too, since no verdict field exists. With watch_authors or watch_repos absent the step is skipped.
@@ -50,7 +51,7 @@ intake received at or after [loop] intakes_since (a UTC time, 2026-01-31T00:00:0
 event and is more than 24 hours past the later of its receipt and its last relay entry. A card, a relay
 or a ledger row does not excuse one. Open intakes received before intakes_since are written once to
 $DIRECTOR_STATE/intakes-triage.json and never listed as overdue. An unread relay log, or an absent or empty
-asks.jsonl, is a gap with no list; so is a relay entry naming an intake whose heading or stamp cannot be read. A damaged asks.jsonl
+asks.jsonl, is a gap with no list; so is a relay entry naming an intake whose heading, Intake line or stamp cannot be read. A damaged asks.jsonl
 line, or a triage file that cannot be read or written, is a gap that keeps the rows, and the triage file
 is written only from a pass with no such fault. An open
 older intake that the triage file does not hold (intakes_since moved later, for one) is a gap naming
