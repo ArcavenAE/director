@@ -282,13 +282,14 @@ func (b *Bus) pendingTiersFor(ctx context.Context, counted bool) (tierCounts, er
 	// Each tier's stream head is read before its consumer, so the sample can
 	// record that the seat is caught up (expiry.go).
 	adopted := b.expiry.adoptions()
+	since := b.expiry.streamChanges()
 	head, herr := readStreamHeadOnce(ctx, b.js, "AGENT_INBOX")
 	info, err := b.readLocalTier(ctx)
 	if err != nil {
 		return tierCounts{}, err
 	}
 	if herr == nil {
-		b.expiry.sync(head.created)
+		b.expiry.sync(head.created, since)
 		looked := b.expiry.look(ctx, head, info.Delivered.Stream, adopted, info.NumPending != 0 || info.NumAckPending != 0, func() (streamHead, error) { return readStreamHeadOnce(ctx, b.js, "AGENT_INBOX") })
 		if looked && info.NumPending == 0 && info.NumAckPending == 0 {
 			b.expiry.seen(head, info.Delivered.Stream, adopted, false, func() (streamHead, error) { return readStreamHeadOnce(ctx, b.js, "AGENT_INBOX") })
@@ -307,6 +308,7 @@ func (b *Bus) pendingTiersFor(ctx context.Context, counted bool) (tierCounts, er
 	var gdel uint64
 	gset := false
 	filtered := g.forFilter != nil
+	gsince := g.expiry.streamChanges()
 	ghead, gherr := readStreamHeadOnce(ctx, g.js, g.cfg.streamName())
 	gi, err := b.readTierWith(ctx, "global", g.js, g.cfg.streamName(), g.cons(), func(info *jetstream.ConsumerInfo, s *pendingSample) {
 		// Mail the FOR filter will drop is not mail the seat will be handed, so the
@@ -343,7 +345,7 @@ func (b *Bus) pendingTiersFor(ctx context.Context, counted bool) (tierCounts, er
 		gdel = gi.NumPending + uint64(gi.NumAckPending)
 	}
 	if gherr == nil {
-		g.expiry.sync(ghead.created)
+		g.expiry.sync(ghead.created, gsince)
 	}
 	if gdel > 0 {
 		g.expiry.uncover()

@@ -194,8 +194,9 @@ func TestAnOlderStreamDoesNotReplaceANewerOne(t *testing.T) {
 	var w expiryWatch
 	old, remade := time.Unix(1000, 0), time.Unix(2000, 0)
 	w.sync(old)
+	since := w.streamChanges() // the slow look begins here
 	w.sync(remade)
-	w.sync(old)
+	w.sync(old, since)
 	if !w.created.Equal(remade) {
 		t.Fatal("an older stream replaced the newer one")
 	}

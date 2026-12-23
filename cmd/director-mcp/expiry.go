@@ -48,6 +48,7 @@ type expiryWatch struct {
 	covers   uint64    // counts changes to kept, so a slow recheck can tell
 	adopted  uint64    // counts inherited durables taken on
 	created  time.Time // when the stream was made; a new one numbers from 1
+	changes  uint64    // counts changes of created, so a slow look can tell
 	nextList time.Time // the waiting mail is not listed for dropped mail before this
 }
 
@@ -114,11 +115,12 @@ func (w *expiryWatch) checkFrom(ctx context.Context, js jetstream.JetStream, str
 	if len(cons) == 0 || js == nil {
 		return ""
 	}
+	since := w.streamChanges()
 	h, err := readStreamHead(ctx, js, stream)
 	if err != nil {
 		return ""
 	}
-	w.sync(h.created)
+	w.sync(h.created, since)
 	var infos []*jetstream.ConsumerInfo
 	for _, c := range cons {
 		ci, err := c.Info(ctx)
@@ -215,14 +217,30 @@ func lowestDelivered(infos []*jetstream.ConsumerInfo) uint64 {
 	return low
 }
 
-// sync forgets what is held about a stream that has been made again, except a
-// loss not yet reported, which keeps its own numbers.
-func (w *expiryWatch) sync(created time.Time) {
+// streamChanges is read before a head, so sync can tell the head is from before
+// a change.
+func (w *expiryWatch) streamChanges() uint64 {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if created.IsZero() || created.Equal(w.created) || created.Before(w.created) {
+	return w.changes
+}
+
+// sync forgets what is held about a stream that has been made again, except a
+// loss not yet reported, which keeps its own numbers.
+func (w *expiryWatch) sync(created time.Time, since ...uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if created.IsZero() || created.Equal(w.created) {
 		return
 	}
+	// A head read before the last change is a slow look's and is left alone. An
+	// older time alone is not: a stream restored from a backup keeps its own.
+	for _, s := range since {
+		if s != w.changes {
+			return
+		}
+	}
+	w.changes++
 	if !w.created.IsZero() {
 		w.reported, w.caughtUp, w.nextList = 0, 0, time.Time{}
 		// The new stream numbers from 1 and nothing of it has been passed.
