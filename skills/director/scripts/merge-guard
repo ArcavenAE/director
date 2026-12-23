@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # merge-guard - the fail-closed read before any merge (R-152).
 #
-#   merge-guard [--allow-base <branch>] <owner/repo> <number>
+#   merge-guard [--allow-base <branch>] [--allow-no-checks] <owner/repo> <number>
 #
 # Prints one line and exits:
 #   PROCEED <repo>#<n> @<head sha>: ...   exit 0. Merge with
@@ -41,11 +41,19 @@
 # a different name, or the default's own name for another base, does not allow it. The
 # flag waives this check alone. A default branch that cannot be read STOPs.
 #
-# An empty check list after a successful read is an answer, not a failed read:
-# the repo reports no checks, and CLEAN already covers any required ones; the PROCEED
-# line then says "no checks configured". A list that has checks where none ran (every
-# check-run SKIPPED) is not a pass and STOPs "no check ran". A NEUTRAL check ran and
-# reported, so it counts as ran. The PROCEED line counts only the checks that ran.
+# Some check must have passed. An empty check list, or one where every check-run is
+# SKIPPED or NEUTRAL, STOPs "no check ran": CLEAN covers only required checks, so on a
+# branch with none it can mean nothing was tested (aae-orc-z73jw). --allow-no-checks is
+# for a repo that has no CI by design. It waives this stop alone, never a failed or
+# pending check, and the PROCEED line then says "no check ran (allowed by
+# --allow-no-checks)". Beside a SUCCESS, a NEUTRAL check-run counts as ran and a SKIPPED
+# one does not; the PROCEED line counts only the checks that ran.
+#
+# A check list the guard cannot read STOPs before any of that, with or without the flag:
+# every entry is a check-run with a name, a status GitHub defines and a conclusion that is
+# text, null or absent (SUCCESS, NEUTRAL and SKIPPED only when COMPLETED), or a status
+# context with a context and a state, and a jq read of the list that fails is a failed read. PROCEED says that
+# some check passed, not that the tests ran.
 #
 # Operator merge exclusions (R-153) are checked first. The exclusion records are
 # read before gh is asked anything, from rulings.jsonl (MERGE_GUARD_RULINGS,
@@ -76,10 +84,11 @@
 set -uo pipefail
 
 usage() { sed -n '4,/^#   usage error/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
-allow_base=""; pos=()
+allow_base=""; allow_no_checks=""; pos=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --allow-base) [[ $# -ge 2 && -z "$allow_base" && -n "$2" ]] || usage; allow_base="$2"; shift 2 ;;
+    --allow-no-checks) [[ -z "$allow_no_checks" ]] || usage; allow_no_checks=1; shift ;;
     *) pos+=("$1"); shift ;;
   esac
 done
@@ -222,20 +231,38 @@ head_sha="$(field headRefOid)"
 # SUCCESS. Anything else, including a run still going, stops.
 jq -e '.statusCheckRollup | type == "array"' >/dev/null <<<"$json" \
   || stop "the check rollup is not a list; cannot read the checks"
+# Only the two shapes gh returns, each with the fields the reads below use.
+# A check still running has an empty conclusion: readable, and not passing below.
+jq -e 'def named($k): (.[$k] | type) == "string" and (.[$k] | length) > 0;
+  def agrees: (.conclusion == null or (.conclusion | type) == "string")
+    and (.status | IN("REQUESTED","QUEUED","IN_PROGRESS","COMPLETED","WAITING","PENDING"))
+    and ((.conclusion | IN("SUCCESS","NEUTRAL","SKIPPED") | not) or .status == "COMPLETED");
+  all(.statusCheckRollup[]; type == "object" and
+    ((.__typename == "CheckRun" and named("name") and agrees)
+     or (.__typename == "StatusContext" and named("context") and named("state"))))' >/dev/null <<<"$json" \
+  || stop "cannot read the checks: an entry is not a check-run with a name and a known status and conclusion that agree, or a status context with a context and a state"
+# Every read below stops if jq fails: an empty answer would read as "nothing failed".
+unread() { stop "cannot read the checks: jq failed on the $1"; }
 not_passing="$(jq -r '.statusCheckRollup[]
   | if .__typename == "StatusContext" then
       select(.state != "SUCCESS") | "\(.context) \(.state)"
     else
       select((.conclusion // "") as $c | ["SUCCESS","NEUTRAL","SKIPPED"] | index($c) | not)
       | "\(.name) \(.conclusion // .status)"
-    end' <<<"$json")"
+    end' <<<"$json")" || unread "failed-check list"
 [[ -z "$not_passing" ]] || stop "checks not passing: $(tr '\n' ';' <<<"$not_passing" | sed 's/;$//')"
-ntotal="$(jq '.statusCheckRollup | length' <<<"$json")"
-# A SKIPPED check-run passes but did not run; every other passing check did (director ruling 01M8Z5FS69).
-nchecks="$(jq '[.statusCheckRollup[] | select((.__typename == "StatusContext") or ((.conclusion // "") != "SKIPPED"))] | length' <<<"$json")"
-[[ "$ntotal" -eq 0 || "$nchecks" -gt 0 ]] \
-  || stop "no check ran: all $ntotal check-run(s) were SKIPPED, and a skipped check is not a pass"
-if [[ "$ntotal" -eq 0 ]]; then checks_note="no checks configured"; else checks_note="$nchecks check(s) passing"; fi
+# A SKIPPED check-run passes but did not run (director ruling 01M8Z5FS69).
+nchecks="$(jq '[.statusCheckRollup[] | select((.__typename == "StatusContext") or ((.conclusion // "") != "SKIPPED"))] | length' <<<"$json")" || unread "count of checks that ran"
+# NEUTRAL alone does not show that anything was tested, so one SUCCESS is required (aae-orc-z73jw).
+nsuccess="$(jq '[.statusCheckRollup[] | select((.__typename == "StatusContext") or (.conclusion == "SUCCESS"))] | length' <<<"$json")" || unread "count of checks that passed"
+if [[ "$nsuccess" -gt 0 ]]; then
+  checks_note="$nchecks check(s) passing"
+elif [[ -n "$allow_no_checks" ]]; then
+  checks_note="no check ran (allowed by --allow-no-checks)"
+else
+  ntotal="$(jq '.statusCheckRollup | length' <<<"$json")" || unread "count of checks"
+  stop "no check ran: $ntotal check(s) reported and none succeeded (empty, SKIPPED or NEUTRAL is not a pass). For a repo with no CI by design, pass --allow-no-checks"
+fi
 
 # Approval at the current head (director#159). A merge proceeds only on a
 # non-author approval of the commit being merged, given after that commit
