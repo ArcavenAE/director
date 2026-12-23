@@ -144,6 +144,9 @@ grep -qx 'cue not bound: none' "$root/bound-none.out" && ok "every seat judged a
 printf '{"schema": 1, "ran_at": "%s", "steps": {"presence": {"status": "ok"}}, "due": {}, "seats": [{"id":"a1","cue":"unverified"}]}\n' "$(ago_min 5)" >"$ST/loop-status.json"
 run bound-old "$DH/bin/director" doctor
 grep -qx 'cue not bound: unknown (the status has no cue_bound; the tick is older)' "$root/bound-old.out" && ok "a status from an older tick reads unknown, never none" || bad "cue bound old tick" "$(grep cue "$root/bound-old.out" || true)"
+printf '{"schema": 1, "ran_at": "%s", "steps": {"presence": {"status": "gap"}}, "due": {}, "seats": []}\n' "$(ago_min 5)" >"$ST/loop-status.json"
+run bound-gap "$DH/bin/director" doctor
+grep -qx 'cue not bound: unknown (presence not read)' "$root/bound-gap.out" && ok "an unread roster reads unknown, never none" || bad "cue bound presence gap" "$(grep cue "$root/bound-gap.out" || true)"
 rm -f "$ST/loop-status.json"
 run seats-unknown "$DH/bin/director" doctor
 grep -qx 'seats not live: unknown (no loop-status.json)' "$root/seats-unknown.out" && ok "no loop-status.json: unknown" || bad "seats unknown" "$(grep seats "$root/seats-unknown.out" || true)"

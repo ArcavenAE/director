@@ -6,7 +6,7 @@
 # The tick is one pass. It reads and computes, and writes $DIRECTOR_STATE/loop-status.json:
 #   {"schema":1,"ran_at":"<UTC>","steps":{"<step>":{"status":"ok|skipped|gap","reason":"..."}},
 #    "due":{"drain":bool,"desk_read":bool,"dashboard":bool},
-#    "seats":[{"id","cue","cue_reason"}],
+#    "seats":[{"id","cue","cue_reason","cue_bound"}],
 #    "overdue":{"requests":[{"ask","owner","line","age_seconds","why"}],
 #               "reviewed_unmerged":[{"pr","author","reviewed_at"}],
 #               "intakes":[{"intake","due_at","last_relay"}],
@@ -92,6 +92,10 @@ JSON
 fi
 case "${FAKE_ROSTER:-ok}" in
   fail) echo "director-mcp roster: connect refused" >&2; exit 1 ;;
+  badread) cat <<'JSON'
+{"read_at":"yesterday","rows":[{"agent_id":"never","fresh":true,"cue":"unverified","cue_nonces_sent":4,"connected_at":"2026-11-18T11:00:00Z"}]}
+JSON
+  ;;
   bound) cat <<'JSON'
 {"read_at":"2026-11-18T12:00:00Z","rows":[
  {"agent_id":"never","fresh":true,"cue":"unverified","cue_nonces_sent":4,"connected_at":"2026-11-18T11:00:00Z"},
@@ -182,6 +186,8 @@ want_bound future-start unknown
 want_bound stale n/a
 want_bound no-cue n/a
 want_bound cue-off n/a
+d="$(fresh_state badread)"; tick "$d" FAKE_ROSTER=badread; s="$(status "$d")"
+want_bound never unknown
 
 # --- no-tmux-or-nats-call ----------------------------------------------------------------------------
 if [[ -f "$s" ]] && ! grep -Eq '^(tmux|nats|nats-server) ' "$calls" && ! grep -E '^director-mcp ' "$calls" | grep -Evqx 'director-mcp (roster --json|asks --json --all)' ; then

@@ -123,8 +123,8 @@ STARTUP_CLASS = "at the startup prompt"
 NO_MCP_CLASS = "no director MCP configured"
 SEARCH_LIMIT = 200
 CALL_TIMEOUT = 120
-# The self-test's last resend is at 70 s (cmd/director-mcp/cue.go) and the echo takes a model turn, which a
-# long first turn delays, so a seat is not "not bound" until it has been connected this long.
+# The self-test's last resend is at 70 s (cmd/director-mcp/cue.go) and an echo counts for 120 s after it, so the
+# self-test cannot prove the cue after 190 s. The wait leaves room for a long first turn before "not bound".
 CUE_BIND_GRACE_SECONDS = 300
 HERE = os.path.dirname(os.path.realpath(__file__))
 

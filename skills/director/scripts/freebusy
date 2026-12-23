@@ -29,7 +29,8 @@
 #                  older than the 300 s receipt window. This script never opens a bus connection itself
 #     cue          director-mcp roster --json: a seat whose cue never reached live prints as
 #                  "- cue not bound: <seat>, connected <n>s ago", one the record cannot judge as
-#                  "- cue not judged: <seat> (<why>)", and an unread roster as a GAP cue line
+#                  "- cue not judged: <seat> (<why>)", and an unread roster as a GAP cue line. A seat still
+#                  inside the wait (the tick's "starting") is not listed
 #     over-bound   the same reader's pending-age bound, read twice: once as above, once more
 #                  with --global, because one call returns only one tier. A row with over_bound true is
 #                  a live seat whose oldest unread message is older than the reader's bound (600 s by
@@ -974,9 +975,9 @@ health_counts="$(jq -s -r --arg mail "$mail_part" '"\(map(select(.kind == "seat"
 # --- cue not bound (aae-orc-0tr7z) ------------------------------------------
 # A seat whose cue never reached live is not woken by mail, and nothing else here says so until its mail
 # is old. From the roster's own times: a fresh row, no cue_proved_at, connected cue_bind_grace seconds or
-# more before the read. The self-test's last resend is at 70 s and the echo takes a model turn, so a
-# younger seat is not named. A record that cannot say is "not judged". The roster covers this host's
-# broker only, so a seat on another bus is not judged here.
+# more before the read. The self-test's last resend is at 70 s and an echo counts for 120 s after it, so
+# the self-test cannot prove the cue after 190 s; a younger seat is not named. A record that cannot say is
+# "not judged". The roster covers this host's broker only, so a seat on another bus is not judged here.
 cue="$tmp/cue"
 : >"$cue"
 cue_bind_grace=300
