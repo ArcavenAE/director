@@ -606,6 +606,12 @@ d="$(fresh_state oi_blank)"; intakes "$d"; printf '\n  \n' >"$d/state/asks.jsonl
 [[ "$(ost "$d")" == gap\|*asks.jsonl* && ! -e "$d/state/intakes-triage.json" ]] \
   && okay "open_intakes_blank_lines_asks_is_gap" || miss "open_intakes_blank_lines_asks_is_gap: a file of blank lines should be a gap, as an empty one is"
 
+d="$(fakegap us_nocount 'roster-gap: c/held-old team t running 200 min, at the startup prompt
+roster-gap: a line in a new shape
+roster-gap: checked 2 claude seat(s) past 10 min, two without a roster row, 0 cluster gap(s)')"
+[[ "$(ust "$d")" == gap\|*"count"* && "$(seats "$d")" == "[('held-old', 'at the startup prompt')]" ]] \
+  && okay "unjoined_seats_unreadable_count_is_gap" || miss "unjoined_seats_unreadable_count_is_gap: a checked line with no readable count should be a gap that keeps the row read"
+
 # --- due-flags-from-stamps ------------------------------------------------------------------------------------
 due() { pyq "$(status "$1")" "d[\"due\"][\"$2\"]"; }
 d="$(fresh_state due0)"; tick "$d"
