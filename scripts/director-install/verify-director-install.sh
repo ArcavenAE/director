@@ -43,6 +43,13 @@ g commit -q -am C
 C="$(g rev-parse HEAD)"
 g switch -q main
 
+# The verify that runs at install reads files under sim/twin/fixtures, so the source repo has to carry them all.
+want="$(git -C "$repo" ls-files sim/twin/fixtures)"
+got="$(g ls-tree -r --name-only "$A" sim/twin/fixtures)"
+[[ -n "$want" && "$got" == "$want" ]] \
+  && ok "the source repo carries every tracked file under sim/twin/fixtures" \
+  || bad "the source repo lacks fixtures" "$(printf '%s\n' "$want" | grep -c .) tracked, $(printf '%s\n' "$got" | grep -c .) in the source repo"
+
 # Run the installer with a controlled environment.
 di() {
   env DIRECTOR_HOME="$home" DIRECTOR_SRC_URL="$src" \
