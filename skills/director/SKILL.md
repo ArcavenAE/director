@@ -109,7 +109,7 @@ The skill's scripts (`dsi`, `dsx`, `dws`, `merge-guard`, `draft-sweep`, `dbi`, `
    (`freebusy: clusters: N of M read; ...`) in the sweep reply under Drafts, outside the fence above, as the Away line
    is: they are not appended to `board.md`, and the fence is unchanged. If `marvel config list` fails or names no cluster it prints `GAP clusters`;
    show that line, never skip the step silently. NOTE lines (an excluded cluster, an exclude name marvel does not
-   know, the retired `freebusy-clusters.conf`) are shown too. It never sets `MARVEL_SOCKET` or `MARVEL_HOME`; to read
+   know, the retired `freebusy-clusters.conf`) are shown too. Show its `- cue not bound` and `- cue not judged` lines too. It never sets `MARVEL_SOCKET` or `MARVEL_HOME`; to read
    another home, set `MARVEL_HOME` where you run the sweep. A cluster it could not read shows its seats as unknown, never as 0.
    `not run: sweep in progress` means another run holds it; show that line too. It exits 0 whether it finds nothing
    or a lot, so read its lines, never its exit code.

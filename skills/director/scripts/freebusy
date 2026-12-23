@@ -27,6 +27,9 @@
 #                  works from each seat durable's ack floor, creates no consumer, acks nothing and
 #                  writes no presence row; a row with over_threshold true is a live seat holding mail
 #                  older than the 300 s receipt window. This script never opens a bus connection itself
+#     cue          director-mcp roster --json: a seat whose cue never reached live prints as
+#                  "- cue not bound: <seat>, connected <n>s ago", one the record cannot judge as
+#                  "- cue not judged: <seat> (<why>)", and an unread roster as a GAP cue line
 #     over-bound   the same reader's pending-age bound, read twice: once as above, once more
 #                  with --global, because one call returns only one tier. A row with over_bound true is
 #                  a live seat whose oldest unread message is older than the reader's bound (600 s by
@@ -968,6 +971,55 @@ else mg="global not read"; fi
 mail_part="mail: $ml, $mg"
 health_counts="$(jq -s -r --arg mail "$mail_part" '"\(map(select(.kind == "seat")) | length) blocked, \(map(select(.kind == "cluster" and .state == "not_reached")) | length) unreached, \($mail), drift \(if (map(select(.kind == "version") | .version) | unique | length) > 1 then "yes" else "no" end)"' "$tmp/health.new")"
 
+# --- cue not bound (aae-orc-0tr7z) ------------------------------------------
+# A seat whose cue never reached live is not woken by mail, and nothing else here says so until its mail
+# is old. From the roster's own times: a fresh row, no cue_proved_at, connected cue_bind_grace seconds or
+# more before the read. The self-test's last resend is at 70 s and the echo takes a model turn, so a
+# younger seat is not named. A record that cannot say is "not judged". The roster covers this host's
+# broker only, so a seat on another bus is not judged here.
+cue="$tmp/cue"
+: >"$cue"
+cue_bind_grace=300
+if [[ ! -x "$mcp" ]]; then
+  gap "cue: director-mcp not found at $mcp, so no seat's cue was judged"
+else
+  if [[ "$roster_mode" == 0 ]]; then
+    set -m
+    (
+      set +e
+      "$mcp" roster --json </dev/null >"$tmp/roster.out" 2>"$tmp/roster.err"
+      echo $? >"$tmp/roster.rc"
+    ) &
+    qpid=$!
+    set +m
+    wait_limit="$call_timeout" wait_jobs "$qpid"
+  fi
+  if [[ ! -f "$tmp/roster.rc" ]]; then
+    gap "cue: director-mcp roster gave no answer within ${call_timeout}s, so no seat's cue was judged"
+  elif [[ "$(cat "$tmp/roster.rc")" != 0 ]] || ! jq -e '(.rows | type) == "array"' "$tmp/roster.out" >/dev/null 2>&1; then
+    gap "cue: director-mcp roster was not read ($(first_line "$tmp/roster.err")), so no seat's cue was judged"
+  else
+    if [[ "$roster_mode" == 0 ]]; then
+      while IFS= read -r rw; do
+        if [[ -n "$rw" ]]; then gap "cue: $(printf '%s' "$rw" | tr -d '[:cntrl:]')"; fi
+      done < <(jq -r '(.warnings // [])[]' "$tmp/roster.out" 2>/dev/null)
+    fi
+    jq -r --argjson grace "$cue_bind_grace" '
+      def when: try fromdateiso8601 catch null;
+      (.read_at | when) as $now
+      | [ .rows[]
+          | select(.fresh == true and (.agent_id | type) == "string" and (.cue | type) == "string"
+                   and .cue != "" and .cue != "off" and .cue != "live" and (.cue_proved_at // "") == "")
+          | (.agent_id | gsub("[[:cntrl:]]"; "")) as $id
+          | (.connected_at | when) as $start
+          | if (.cue_nonces_sent | type) != "number" then "- cue not judged: \($id) (its shim publishes no proof fields)"
+            elif $now == null or $start == null or $now < $start then "- cue not judged: \($id) (no usable start time)"
+            elif $now - $start >= $grace then "- cue not bound: \($id), connected \($now - $start)s ago"
+            else empty end ]
+      | unique[]' "$tmp/roster.out" >"$cue" || gap "cue: the roster rows could not be judged"
+  fi
+fi
+
 # --- write and report -------------------------------------------------------
 seat_counts="$(jq -s -r '[.[].state] | "\(map(select(. == "free")) | length) free, \(map(select(. == "busy")) | length) busy, \(map(select(. == "waiting")) | length) waiting, \(map(select(. == "unknown")) | length) unknown"' "$seats_new")"
 lane_counts="$(jq -s -r '[.[].state] | "\(map(select(. == "free")) | length) free, \(map(select(. == "busy")) | length) busy, \(map(select(. == "waiting")) | length) waiting, \(map(select(. == "unknown")) | length) unknown"' "$lanes_new")"
@@ -987,6 +1039,7 @@ chmod 600 "$dir/flow.jsonl"
 cat "$gaps"
 cat "$notes"
 cat "$overbound"
+cat "$cue"
 if [[ "$roster_mode" == 1 ]]; then
   line="freebusy: $roster_note; seats: $seat_counts; lanes: $lane_counts; asks: $asks_note; health: $health_counts"
 else

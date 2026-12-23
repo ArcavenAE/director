@@ -92,6 +92,22 @@ JSON
 fi
 case "${FAKE_ROSTER:-ok}" in
   fail) echo "director-mcp roster: connect refused" >&2; exit 1 ;;
+  bound) cat <<'JSON'
+{"read_at":"2026-11-18T12:00:00Z","rows":[
+ {"agent_id":"never","fresh":true,"cue":"unverified","cue_nonces_sent":4,"connected_at":"2026-11-18T11:00:00Z"},
+ {"agent_id":"never-stalled","fresh":true,"cue":"stalled","cue_nonces_sent":0,"connected_at":"2026-11-18T11:00:00Z"},
+ {"agent_id":"at-the-wait","fresh":true,"cue":"unverified","cue_nonces_sent":0,"connected_at":"2026-11-18T11:55:00Z"},
+ {"agent_id":"young","fresh":true,"cue":"unverified","cue_nonces_sent":0,"connected_at":"2026-11-18T11:55:01Z"},
+ {"agent_id":"proved","fresh":true,"cue":"unverified","cue_nonces_sent":1,"cue_proved_at":"2026-11-18T11:10:00Z","connected_at":"2026-11-18T11:00:00Z"},
+ {"agent_id":"live","fresh":true,"cue":"live","cue_nonces_sent":0,"cue_proved_at":"2026-11-18T11:10:00Z","connected_at":"2026-11-18T11:00:00Z"},
+ {"agent_id":"old-shim","fresh":true,"cue":"unverified","connected_at":"2026-11-18T11:00:00Z"},
+ {"agent_id":"no-start","fresh":true,"cue":"unverified","cue_nonces_sent":0},
+ {"agent_id":"future-start","fresh":true,"cue":"unverified","cue_nonces_sent":0,"connected_at":"2026-11-18T12:05:00Z"},
+ {"agent_id":"stale","fresh":false,"cue":"unverified","cue_nonces_sent":0,"connected_at":"2026-11-18T11:00:00Z"},
+ {"agent_id":"no-cue","fresh":true,"connected_at":"2026-11-18T11:00:00Z"},
+ {"agent_id":"cue-off","fresh":true,"cue":"off","connected_at":"2026-11-18T11:00:00Z"}]}
+JSON
+  ;;
   *) cat <<'JSON'
 {"read_at":"2026-11-18T12:00:00Z","rows":[
  {"agent_id":"alpha-1","team":"t","role":"builder","instance":"i1","fresh":true,"age_seconds":5,"cue":"live"},
@@ -149,6 +165,23 @@ s="$(status "$d")"
   && okay "due names drain, desk_read, dashboard as booleans" || miss "due names drain, desk_read, dashboard as booleans"
 [[ "$(pyq "$s" '[(x["id"],x["cue"],x.get("cue_reason","")) for x in d["seats"]]')" == "[('alpha-1', 'live', ''), ('beta-2', 'unverified', 'no nonce echo after self-test')]" ]] \
   && okay "seats carry id, cue and cue_reason from the roster" || miss "seats carry id, cue and cue_reason from the roster"
+
+# --- cue_bound: which seats never proved their cue (aae-orc-0tr7z) ------------------------------------------
+d="$(fresh_state bound)"; tick "$d" FAKE_ROSTER=bound; s="$(status "$d")"
+bound() { pyq "$s" '{x["id"]: x.get("cue_bound") for x in d["seats"]}["'"$1"'"]'; }
+want_bound() { [[ "$(bound "$1")" == "$2" ]] && okay "cue_bound: $1 is $2" || miss "cue_bound: $1 should be $2, got $(bound "$1")"; }
+want_bound never no
+want_bound never-stalled no
+want_bound at-the-wait no
+want_bound young starting
+want_bound proved yes
+want_bound live yes
+want_bound old-shim unknown
+want_bound no-start unknown
+want_bound future-start unknown
+want_bound stale n/a
+want_bound no-cue n/a
+want_bound cue-off n/a
 
 # --- no-tmux-or-nats-call ----------------------------------------------------------------------------
 if [[ -f "$s" ]] && ! grep -Eq '^(tmux|nats|nats-server) ' "$calls" && ! grep -E '^director-mcp ' "$calls" | grep -Evqx 'director-mcp (roster --json|asks --json --all)' ; then
