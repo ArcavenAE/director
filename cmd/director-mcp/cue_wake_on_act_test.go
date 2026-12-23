@@ -435,3 +435,40 @@ func TestClassAwareHeldMailKeepsItsCueWhenTheReconnectPollShowsMore(t *testing.T
 	tickTo(400)
 	wantNamedCues(t, r, "past the old window", "held")
 }
+
+// reconnectShowingMore holds one routine message, then reconnects on a poll
+// where the look at what waits shows a second one that the count leaves out.
+func reconnectShowingMore(t *testing.T) (*classRig, func(int)) {
+	t.Helper()
+	r, _, tickTo := datedRig(t)
+	r.arrive("INFORM", "held")
+	tickTo(10)
+	r.c.reconnected()
+	r.seq++
+	r.src.items = append(r.src.items, classEnvItem("local", r.seq, "INFORM", "extra"))
+	tickTo(11)
+	return r, tickTo
+}
+
+func TestClassAwareExtraMailIsCuedWhenTheCountCatchesUp(t *testing.T) {
+	r, tickTo := reconnectShowingMore(t)
+	r.src.n = 2
+	tickTo(20)
+	r.c.answered()
+	tickTo(400)
+	wantCovered(t, r, "each covered once", 2, 2, "held")
+}
+
+func TestClassAwareExtraMailIsCuedAfterAWaitTakesTheHeldOne(t *testing.T) {
+	r, tickTo := reconnectShowingMore(t)
+	r.c.waitBegin()
+	takeFirst(r)
+	tickTo(13)
+	r.c.waitEnd()
+	tickTo(20)
+	r.c.answered()
+	tickTo(400)
+	if cues, _, _ := cueTotals(t, r); cues != 2 {
+		t.Fatalf("%d cues, want 2: the held one and the one left by the wait", cues)
+	}
+}
