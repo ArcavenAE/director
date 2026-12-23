@@ -404,8 +404,17 @@ consumer info and the stream's info, so it needs no consumer listing, and a
 read that fails adds nothing. With the FOR filter on, an inbox sample where
 all the waiting global mail is mail the filter drops also counts as caught up.
 Deciding that lists the waiting mail, at most once every 30 s, or 5 s after a
-listing that could not decide. That coverage is taken back when anything counts
-as waiting, so a changed roster answer is not held against the mail; after it is
+listing that could not decide. Once nothing waits, the filter is asked again,
+with a fresh roster, about every dropped message that coverage stands for, and
+only if all are still dropped does it become permanent; otherwise, or if the
+roster cannot be read, the loss is reported. The record holds at most 1000
+messages, nothing past it counts as covered, and it is kept in memory, so a
+restarted process covers none of it. The cost is that a seat can be warned about
+mail that was never its own, when the roster changes or cannot be read after the
+mail expired and before that look. With the cue running that is about one 2 s
+poll; a seat that samples nothing looks only at its next empty poll, which can be
+hours later. Coverage is also taken back when anything counts
+as waiting; after it is
 taken back the next sample may list at once, for example each time the seat's
 own mail arrives and is read while dropped mail waits. Mail kept
 for the seat because its failure notice could not be sent counts as waiting. The
