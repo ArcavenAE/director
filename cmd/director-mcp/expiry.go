@@ -119,7 +119,7 @@ func (w *expiryWatch) checkFrom(ctx context.Context, js jetstream.JetStream, str
 		waiting = waiting || ci.NumPending != 0 || ci.NumAckPending != 0
 	}
 	if !waiting {
-		w.settle(ctx)
+		w.settle(ctx, h)
 	}
 	note := w.noteAt(h.created, stream, h.first, delivered, h.maxAge)
 	if !waiting {
@@ -217,10 +217,12 @@ func (w *expiryWatch) forgetDrops() {
 // settle is for a look that found nothing waiting, so the covered mail is gone.
 // The filter's answer may have changed while it waited, so every kept message is
 // asked about again: all still dropped makes the coverage permanent, anything
-// else takes it back and the loss is reported.
-func (w *expiryWatch) settle(ctx context.Context) {
+// else takes it back and the loss is reported. h is the head the look read
+// first: coverage past it came from a later look, or h is of a stream since made
+// again, and either way that mail may still wait, so the next look settles it.
+func (w *expiryWatch) settle(ctx context.Context, h streamHead) {
 	w.mu.Lock()
-	if w.dropped == 0 {
+	if w.dropped == 0 || w.dropped > h.last || w.stale(h.created) {
 		w.mu.Unlock()
 		return
 	}

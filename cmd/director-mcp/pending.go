@@ -351,7 +351,7 @@ func (b *Bus) pendingTiersFor(ctx context.Context, counted bool) (tierCounts, er
 		reread := func() (streamHead, error) { return readStreamHeadOnce(ctx, g.js, g.cfg.streamName()) }
 		switch {
 		case gi.NumPending == 0 && gi.NumAckPending == 0:
-			g.expiry.settle(ctx)
+			g.expiry.settle(ctx, ghead)
 			g.expiry.seen(ghead, gi.Delivered.Stream, 0, false, reread)
 		// The count of dropped mail can be a stored one, so it only says
 		// whether to look: the listing decides.
