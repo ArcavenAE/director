@@ -34,7 +34,8 @@ not-installed when every source it reads is unreadable.
 Every count is anchored: a tool result that opens with the marker string, or a director tool result
 flagged is_error. A substring match is only ever used to print the weekly precision gap.
 Transcripts whose most common agentName is research-supervisor, introspector or retrospector, bare or as a
-seat id (<team>-<role>-gN-M), are skipped by identity (subagent files take their parent session's name), and
+seat id (<team>-<role>-gN-M), are skipped by identity (subagent files at any depth take their parent session's name; research-supervisor-gN-M
+is read as the role, even if a team named research has a supervisor), and
 research-supervisor and retrospector denials print as `(+N research)`. So a research supervisor seat is not
 on the for-filter line either.
 
@@ -662,7 +663,7 @@ def scan_transcripts(cfg, since, t_now):
     supervisors = {}
     for p in files:
         if "/subagents/" in p:
-            parent = os.path.dirname(os.path.dirname(p)) + ".jsonl"
+            parent = p.split("/subagents/", 1)[0] + ".jsonl"  # at any depth under the session
             nm = names.get(parent) if parent in names else agent_name(p)
         else:
             nm = names.get(p)
