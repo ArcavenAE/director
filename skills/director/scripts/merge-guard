@@ -165,6 +165,9 @@ view
 jq -e '(.labels | type == "array") and all(.labels[]; (.name | type == "string") and (.name | length) > 0)' >/dev/null <<<"$json" \
   || stop "the view has no readable label list (labels missing, not a list, or a label with no name); cannot tell whether an operator exclusion applies (R-153)"
 if [[ -n "$excl" ]]; then
+  # Read the names first, so that a failed read stops before any label is matched (R-153).
+  lnames="$(jq -r '.labels[].name' <<<"$json")" \
+    || stop "cannot read the labels: jq failed; cannot tell whether an operator exclusion applies (R-153)"
   shopt -s nocasematch
   hits=""
   while IFS=$'\t' read -r xrepo xlabel; do
@@ -174,7 +177,7 @@ if [[ -n "$excl" ]]; then
     while IFS= read -r lname; do
       # shellcheck disable=SC2053
       [[ -n "$lname" && "$lname" == $xlabel ]] && hits="${hits:+$hits; }label $lname matches exclusion $xrepo $xlabel"
-    done < <(jq -r '.labels[].name' <<<"$json")
+    done <<<"$lnames"
   done <<<"$excl"
   shopt -u nocasematch
   [[ -z "$hits" ]] || stop "excluded by an operator merge exclusion (R-153): $hits; no seat merges this, whatever its review or check state"
@@ -297,7 +300,8 @@ latest="$(jq -c --arg a "$author" '
    | select((.author.login // "") != $a)
    | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")]
   | group_by(.author.login) | map(max_by(.submittedAt))' <<<"$json")"
-blocking="$(jq -r '.[] | select(.state == "CHANGES_REQUESTED") | "\(.author.login) at \((.commit.oid // "?")[:7])"' <<<"$latest" | tr '\n' ';')"
+blocking="$(jq -r '.[] | select(.state == "CHANGES_REQUESTED") | "\(.author.login) at \((.commit.oid // "?")[:7])"' <<<"$latest" | tr '\n' ';')" \
+  || stop "cannot read the change requests: jq failed"
 [[ -z "$blocking" ]] || stop "changes requested by ${blocking%;}; a change request stands until that reviewer re-reviews"
 
 # The anchor: the earliest check suite at the head, when later than the commit.
@@ -306,7 +310,8 @@ jq -e '(.check_suites | type == "array") and (.total_count | type == "number")' 
   || stop "the check-suite read has no check_suites list; cannot date the push of $head_sha"
 [[ "$(jq '.total_count <= (.check_suites | length)' <<<"$json")" == true ]] \
   || stop "the check-suite read is paged; cannot see the earliest suite at $head_sha"
-suite_at="$(jq -r '[.check_suites[].created_at // empty] | min // empty' <<<"$json")"
+suite_at="$(jq -r '[.check_suites[].created_at // empty] | min // empty' <<<"$json")" \
+  || stop "cannot read the check-suite times: jq failed; cannot date the push of $head_sha"
 anchor="$head_at"; anchor_note="its commit ($head_at)"
 if [[ -z "$suite_at" ]]; then
   anchor_note="its commit ($head_at); no check suite, so the push time is unknown"
