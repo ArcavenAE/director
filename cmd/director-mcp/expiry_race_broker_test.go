@@ -95,7 +95,7 @@ func publishOwnGlobal(t *testing.T, ctx context.Context, js jetstream.JetStream)
 
 // The loss is reported once, by the check that raced or by the next poll.
 func TestOwnMailExpiringBetweenTheTwoReadsIsStillReported(t *testing.T) {
-	parallelExpiry(t)
+	longSampleRead(t)
 	t.Run("local empty poll", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()

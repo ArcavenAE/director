@@ -44,7 +44,7 @@ func globalWaitOut(t *testing.T, ctx context.Context, bus *Bus, raw string) map[
 }
 
 func TestEmptyGlobalPollReportsMailThatMayHaveExpired(t *testing.T) {
-	parallelExpiry(t)
+	longSampleRead(t)
 	shortFloorList(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
