@@ -573,6 +573,8 @@ func (c *cue) tick(ctx context.Context) {
 	if c.cs != nil && n == 0 {
 		c.cs.clear() // the seat read everything: nothing is held or waiting
 	}
+	// covered is the waiting count a reconnect puts under one cue.
+	var covered uint64
 	if c.reconnect {
 		c.reconnect = false
 		if n > 0 && c.openWaits == 0 {
@@ -581,6 +583,7 @@ func (c *cue) tick(ctx context.Context) {
 			// hold ends here, before this tick's arrivals are classified.
 			if c.cs != nil {
 				c.cs.clearHeld()
+				covered = n
 			}
 		}
 	}
@@ -605,6 +608,13 @@ func (c *cue) tick(ctx context.Context) {
 		if add := c.applyClasses(cr, 0, now); c.openWaits == 0 {
 			c.fold += add
 		}
+	}
+	if covered > 0 {
+		// The arrivals classified above can be more than the count, which
+		// would leave the held mail counted by neither: the cue covers at
+		// least the count, and nothing it covers stays held.
+		c.fold = max(c.fold, covered)
+		c.cs.clearHeld()
 	}
 	if cr != nil {
 		c.fireHeld(now)
