@@ -216,11 +216,20 @@ var (
 	dialReconnectWait      = nats.DefaultReconnectWait
 	dialReconnectJitter    = nats.DefaultReconnectJitter
 	dialReconnectJitterTLS = nats.DefaultReconnectJitterTLS
-	// closedReport says that a bus connection ended without being asked to.
-	closedReport = func(name string, err error) {
-		fmt.Fprintf(os.Stderr, "director-mcp: bus connection %s closed: %v\n", name, err)
-	}
 )
+
+// closedReportHook replaces closedReport in a test; production leaves it nil.
+// It is atomic because connection goroutines read it while a test swaps it.
+var closedReportHook atomic.Pointer[func(string, error)]
+
+// closedReport says that a bus connection ended without being asked to.
+func closedReport(name string, err error) {
+	if f := closedReportHook.Load(); f != nil {
+		(*f)(name, err)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "director-mcp: bus connection %s closed: %v\n", name, err)
+}
 
 // dialRing is dial with an error handler that records the broker's publish
 // permission violations in ring (nil keeps none). The violation is delivered
