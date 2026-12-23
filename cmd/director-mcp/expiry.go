@@ -106,7 +106,7 @@ func (w *expiryWatch) checkFrom(ctx context.Context, js jetstream.JetStream, str
 			return ""
 		}
 	}
-	if len(cons) == 0 {
+	if len(cons) == 0 || js == nil {
 		return ""
 	}
 	h, err := readStreamHead(ctx, js, stream)
