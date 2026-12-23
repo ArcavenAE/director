@@ -189,6 +189,24 @@ refuse "P22 idea_roots must be a list of strings" "loop.idea_roots must be a lis
 refuse "P22 workspace must be a string" "loop.workspace must be a string" 'schema_version = 1' '[loop]' 'workspace = 3'
 refuse "P22 loop must be a table" "loop must be a table" 'schema_version = 1' 'loop = 5'
 
+# ---- watch-keys-accepted: what the tick's reviewed_unmerged step watches (aae-orc-qdxp9) ----
+wprof "$work/watch.toml" 'schema_version = 1' '[loop]' 'watch_authors = ["op", "bot"]' 'watch_repos = ["acme/*"]' 'reviewer_identities = ["bot"]'
+run -- check "$work/watch.toml"
+for want in "loop.watch_authors: op" "loop.watch_authors: bot" "loop.watch_repos: acme/*" "loop.reviewer_identities: bot"; do
+  [[ $rc -eq 0 && "$out" == *"$want"* ]] || miss "watch-keys-accepted: check must accept and print '$want': rc=$rc out=$out"
+done
+for k in watch_authors watch_repos reviewer_identities; do
+  refuse "watch-keys-accepted: $k must be a list of strings" "loop.$k must be a list of strings" 'schema_version = 1' '[loop]' "$k = \"one\""
+done
+
+# ---- what the tick cannot use or cannot read back is refused at profile read ----
+refuse "watch-repos-unmatchable: an entry with no / or wildcard" "loop.watch_repos entry needs a / or a wildcard: app" 'schema_version = 1' '[loop]' 'watch_repos = ["app"]'
+refuse "watch-one-line: an entry with a newline" "loop.watch_authors entries must be one line with no edge spaces" 'schema_version = 1' '[loop]' 'watch_authors = ["a\nb"]'
+refuse "watch-one-line: an entry with edge spaces" "loop.reviewer_identities entries must be one line with no edge spaces" 'schema_version = 1' '[loop]' 'reviewer_identities = [" bot"]'
+wprof "$work/star.toml" 'schema_version = 1' '[loop]' 'watch_repos = ["acme/*", "*"]'
+run -- check "$work/star.toml"
+[[ $rc -eq 0 ]] || miss "watch-repos-wildcard: a wildcard entry must be accepted: rc=$rc out=$out"
+
 # ---- P20 and P21: the python rule ----
 # The script is run by a python3 whose version reads 3.9.6, through runpy, so a
 # host with a newer python3 can still prove the refusal.
