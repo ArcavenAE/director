@@ -9,7 +9,7 @@ $DIRECTOR_STATE/loop-status.json (default $HOME/.director/state):
   {"schema": 1, "ran_at": "<UTC>",
    "steps": {"<step>": {"status": "ok|skipped|gap", "reason": "<text unless ok>"}},
    "due": {"drain": bool, "desk_read": bool, "dashboard": bool},
-   "seats": [{"id", "cue", "cue_reason"}],
+   "seats": [{"id", "cue", "cue_reason", "cue_bound"}],
    "overdue": {"requests": [{"ask", "owner", "line", "age_seconds", "why"}]},
    "decided_not_built": {"count": N, "rows": [<row objects>]}}      (only when the seed file exists)
 
@@ -46,6 +46,11 @@ operator's digest is written with no session. Otherwise the step is skipped, wit
 the digest is current, and digest.md is not touched. A failing `dws digest` is a gap with its first
 error line. The digest is read-only output and decides nothing.
 
+cue_bound says whether a seat's cue ever reached live (aae-orc-0tr7z): "no" for a fresh seat whose shim
+publishes the proof fields, has no cue_proved_at and connected at least CUE_BIND_GRACE_SECONDS before the
+roster was read; "starting" inside that wait; "unknown" when the record cannot say (a shim without
+cue_nonces_sent, or no usable start time); "yes" once proved or live; "n/a" for a stale row or no cue.
+
 Due, against the stamps the loop already keeps and never against mail:
   drain      last-drain absent or older than tick_interval minutes (default 30, provisional
              until the operator rules a cadence);
@@ -72,6 +77,9 @@ DEFAULT_TICK_MINUTES = 30
 DESK_READ_HOURS = 24
 DEFAULT_DIGEST_HOURS = 12
 CALL_TIMEOUT = 120
+# The self-test's last resend is at 70 s (cmd/director-mcp/cue.go) and the echo takes a model turn, which a
+# long first turn delays, so a seat is not "not bound" until it has been connected this long.
+CUE_BIND_GRACE_SECONDS = 300
 HERE = os.path.dirname(os.path.realpath(__file__))
 
 
@@ -194,6 +202,22 @@ def due_flags(state, now, minutes, hours):
     }
 
 
+def cue_bound(row, read_at):
+    """Whether this roster row's cue ever reached live: yes, no, starting, unknown or n/a. A record that
+    cannot say is "unknown", never "yes" or "no"."""
+    cue = row.get("cue")
+    if cue == "live" or (cue and row.get("cue_proved_at")):
+        return "yes"
+    if row.get("fresh") is not True or cue in (None, "", "off"):
+        return "n/a"
+    if not isinstance(row.get("cue_nonces_sent"), (int, float)):
+        return "unknown"  # a shim that publishes no proof fields
+    start = parse_utc(row.get("connected_at"))
+    if start is None or read_at is None or read_at < start:
+        return "unknown"
+    return "no" if (read_at - start).total_seconds() >= CUE_BIND_GRACE_SECONDS else "starting"
+
+
 def read_seats(steps):
     exe = shutil.which("director-mcp")
     if exe is None:
@@ -204,8 +228,10 @@ def read_seats(steps):
         steps["presence"] = {"status": "gap", "reason": first_line(err) or "director-mcp roster --json failed (exit %s)" % rc}
         return []
     try:
-        rows = json.loads(out)["rows"]
-        seats = [{"id": r.get("agent_id", ""), "cue": r.get("cue", ""), "cue_reason": r.get("cue_reason", "")} for r in rows]
+        doc = json.loads(out)
+        read_at = parse_utc(doc.get("read_at"))
+        seats = [{"id": r.get("agent_id", ""), "cue": r.get("cue", ""), "cue_reason": r.get("cue_reason", ""),
+                  "cue_bound": cue_bound(r, read_at)} for r in doc["rows"]]
     except (ValueError, KeyError, TypeError, AttributeError):
         steps["presence"] = {"status": "gap", "reason": "the roster output is not the expected JSON"}
         return []

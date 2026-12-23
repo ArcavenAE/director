@@ -312,7 +312,7 @@ case_no_writes() {
   [[ "$(grep -c '^get ' "$FIX/marvel.log")" == "$(grep -c '^get .*--cluster ' "$FIX/marvel.log")" ]] && ok "7  every get names its cluster" || bad "7  a get without --cluster"
   grep -q -- '--socket' "$FIX/marvel.log" && bad "7  a call carried --socket" || ok "7  no call carries --socket"
   [[ "$(sort -u "$FIX/marvel.env")" == "MARVEL_SOCKET=unset MARVEL_HOME=unset" ]] && ok "7  marvel saw no MARVEL_SOCKET or MARVEL_HOME that the script set" || bad "7  marvel env" "$(sort -u "$FIX/marvel.env")"
-  [[ "$(sort -u "$FIX/mcp.log")" == "$(printf '%s\n' 'asks --json' 'unread --json --global' 'unread --json --older-than 300s')" ]] && ok "7  director-mcp was only asked for asks --json, unread --json --global and unread --json --older-than 300s" || bad "7  mcp" "$(cat "$FIX/mcp.log")"
+  [[ "$(sort -u "$FIX/mcp.log")" == "$(printf '%s\n' 'asks --json' 'roster --json' 'unread --json --global' 'unread --json --older-than 300s')" ]] && ok "7  director-mcp was only asked for asks --json, roster --json, unread --json --global and unread --json --older-than 300s" || bad "7  mcp" "$(cat "$FIX/mcp.log")"
   if grep -vE '^[[:space:]]*#' "$FB" | grep -qE 'MARVEL_SOCKET|MARVEL_HOME|--socket'; then bad "7  the script text sets or names MARVEL_SOCKET, MARVEL_HOME or --socket"; else ok "7  the script text never sets MARVEL_SOCKET, MARVEL_HOME or --socket"; fi
   # the script text: no bus send, inject, bd write or gh call (comments excluded)
   local code hits
@@ -967,7 +967,7 @@ case_devch() {
   grep -q '1 blocked' <<<"$out" && ok "D1 the count line counts it as blocked" || bad "D1 count" "$out"
   grep -q 'devch.*this host' <<<"$out" && ok "D1 the output says the file is read on this host only" || bad "D1 scope note" "$out"
   [[ "$(shasum -a 256 "$FIX/devch-failed.log" | cut -d' ' -f1)" == "$sha" ]] && ok "D1 the log is left as it was" || bad "D1 log changed"
-  ! grep -q -v -E '^(unread --json( --older-than 300s| --global)?|asks --json)$' "$FIX/mcp.log" && ok "D1 no bus read beyond the ones freebusy already makes" || bad "D1 new bus read" "$(cat "$FIX/mcp.log")"
+  ! grep -q -v -E '^(unread --json( --older-than 300s| --global)?|asks --json|roster --json)$' "$FIX/mcp.log" && ok "D1 no bus read beyond the ones freebusy already makes" || bad "D1 new bus read" "$(cat "$FIX/mcp.log")"
   # D2 a presence row newer than the line: not held; an older one: still held
   dv_presence crew-builder-2 "$T4"
   out="$(run "${base[@]}")"

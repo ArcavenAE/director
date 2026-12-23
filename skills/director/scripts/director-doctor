@@ -256,6 +256,26 @@ def seen_row():
     return "hook seen: unknown" if age < 0 else "hook seen: " + age_text(age)
 
 
+def cue_bound_rows(status, why):
+    """Seats whose cue never reached live, from the tick's cue_bound. Anything the status cannot say is
+    "unknown", never "none"."""
+    if not status:
+        return ["cue not bound: unknown (%s)" % why]
+    seats = [s for s in status[0]["seats"] if isinstance(s, dict) and isinstance(s.get("id"), str)]
+    steps = status[0].get("steps")
+    presence = steps.get("presence") if isinstance(steps, dict) else None
+    if not isinstance(presence, dict) or presence.get("status") != "ok":
+        return ["cue not bound: unknown (presence not read)"]
+    if any("cue_bound" not in s for s in seats):
+        return ["cue not bound: unknown (the status has no cue_bound; the tick is older)"]
+    unbound = [s["id"] for s in seats if s["cue_bound"] == "no"]
+    unjudged = [s["id"] for s in seats if s["cue_bound"] == "unknown"]
+    rows = ["cue not bound: " + (", ".join(unbound) or "none")]
+    if unjudged:
+        rows.append("cue not judged: " + ", ".join(unjudged))
+    return rows
+
+
 def seats_row(status, why):
     if not status:
         return "seats not live: unknown (%s)" % why
@@ -311,6 +331,8 @@ def main(argv):
     for r in ages:
         print(r)
     print(seats_row(status, why))
+    for r in cue_bound_rows(status, why):
+        print(r)
     return rc
 
 
