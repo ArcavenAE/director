@@ -34,9 +34,21 @@ permissions:
 
 jobs:
   go:
-    name: Go (cmd/director-mcp)
+    name: ${{ matrix.name }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
+    # Split in two because the whole suite no longer fits the test timeout. One
+    # pattern, run by one leg and skipped by the other, so no test falls between.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Go (cmd/director-mcp)
+            select: -run
+          - name: Go (cmd/director-mcp, tests from I)
+            select: -skip
+    env:
+      SPLIT_PATTERN: '^Test[A-H]'
     defaults:
       run:
         working-directory: cmd/director-mcp
@@ -88,11 +100,22 @@ jobs:
           bash scripts/verify-go-pin.sh
           scripts/check-go-pin
 
+      - name: Build director-mcp with the release recipe
+        working-directory: ${{ github.workspace }}
+        # The release builds with the toolchain scripts/build-director-mcp
+        # pins, which can differ from the one setup-go installs from go.mod.
+        # Running the recipe here compiles a pin change before it merges.
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/release-build/director-mcp"
+          scripts/build-director-mcp --git-dir . --sha "$(git rev-parse HEAD)" --out "$out"
+          go version "$out"
+
       - name: Run go vet
         run: go vet ./...
 
       - name: Run tests with the race detector
-        run: go test ./... -v -count=1 -race -timeout 18m
+        run: go test ./... -v -count=1 -race -timeout 18m "${{ matrix.select }}" "$SPLIT_PATTERN"
 
   skill-verifiers:
     name: Skill script verifiers

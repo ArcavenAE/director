@@ -497,7 +497,7 @@ func (p polledTiers) list() []string {
 	return out
 }
 
-func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (any, error) {
+func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (result any, err error) {
 	release, since, ok := bus.openWait()
 	if !ok {
 		return nil, fmt.Errorf("another wait_for_message is already open in this session (since %s); nothing was read. Wait for its result, then call again.", since.UTC().Format(time.RFC3339))
@@ -505,6 +505,14 @@ func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (any, error) {
 	defer release()
 	bus.noteWaited()
 	defer bus.evalCatchup(ctx)
+	// After the reads below, so a gap before mail they delivered is recorded.
+	defer func() {
+		bus.lookExpiry(ctx)
+		if err == nil {
+			bus.addRecordedLoss(ctx, result)
+		}
+	}()
+	ctx = context.WithValue(ctx, lookedByCaller{}, true)
 	a := parseWaitArgs(raw)
 	// Mail whose reply nobody read (a late cancel) comes back first.
 	if items := bus.takeReturned(a.Max); len(items) > 0 {
@@ -518,7 +526,6 @@ func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (any, error) {
 	}
 	var (
 		res       pollResult
-		err       error
 		inherited string
 		localWarn string
 	)

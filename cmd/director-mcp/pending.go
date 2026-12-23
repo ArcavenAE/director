@@ -279,9 +279,21 @@ func (b *Bus) pendingTiers(ctx context.Context) (tierCounts, error) {
 // and stores the slot, so it is the read that counts. The presence beat and the
 // presence row (samplePending, deliverableNow) pass false through pendingTiers.
 func (b *Bus) pendingTiersFor(ctx context.Context, counted bool) (tierCounts, error) {
+	// Each tier's stream head is read before its consumer, so the sample can
+	// record that the seat is caught up (expiry.go).
+	adopted := b.expiry.adoptions()
+	since := b.expiry.streamChanges()
+	head, herr := readStreamHeadOnce(ctx, b.js, "AGENT_INBOX")
 	info, err := b.readLocalTier(ctx)
 	if err != nil {
 		return tierCounts{}, err
+	}
+	if herr == nil {
+		head.gen = b.expiry.sync(head.created, since)
+		looked := b.expiry.look(ctx, head, info.Delivered.Stream, adopted, info.NumPending != 0 || info.NumAckPending != 0, func() (streamHead, error) { return readStreamHeadOnce(ctx, b.js, "AGENT_INBOX") })
+		if looked && info.NumPending == 0 && info.NumAckPending == 0 {
+			b.expiry.seen(head, info.Delivered.Stream, adopted, false, func() (streamHead, error) { return readStreamHeadOnce(ctx, b.js, "AGENT_INBOX") })
+		}
 	}
 	c := tierCounts{local: info.NumPending + uint64(info.NumAckPending)}
 	if b.globalCfg == nil {
@@ -296,6 +308,8 @@ func (b *Bus) pendingTiersFor(ctx context.Context, counted bool) (tierCounts, er
 	var gdel uint64
 	gset := false
 	filtered := g.forFilter != nil
+	gsince := g.expiry.streamChanges()
+	ghead, gherr := readStreamHeadOnce(ctx, g.js, g.cfg.streamName())
 	gi, err := b.readTierWith(ctx, "global", g.js, g.cfg.streamName(), g.cons(), func(info *jetstream.ConsumerInfo, s *pendingSample) {
 		// Mail the FOR filter will drop is not mail the seat will be handed, so the
 		// tracker does not age it and the presence row does not count it.
@@ -330,6 +344,32 @@ func (b *Bus) pendingTiersFor(ctx context.Context, counted bool) (tierCounts, er
 	if !gset {
 		gdel = gi.NumPending + uint64(gi.NumAckPending)
 	}
+	if gherr == nil {
+		ghead.gen = g.expiry.sync(ghead.created, gsince)
+	}
+	if gdel > 0 {
+		g.expiry.uncover()
+	}
+	if gherr == nil {
+		reread := func() (streamHead, error) { return readStreamHeadOnce(ctx, g.js, g.cfg.streamName()) }
+		looked := g.expiry.look(ctx, ghead, gi.Delivered.Stream, 0, gi.NumPending != 0 || gi.NumAckPending != 0, reread)
+		switch {
+		case !looked:
+		case gi.NumPending == 0 && gi.NumAckPending == 0:
+			g.expiry.seen(ghead, gi.Delivered.Stream, 0, false, reread)
+		// The count of dropped mail can be a stored one, so it only says
+		// whether to look: the listing decides.
+		case gdel == 0 && g.expiry.behind(ghead.last) && g.expiry.mayList(time.Now()):
+			switch kept, only, sure := g.onlyDroppedWaits(ctx, gi, ghead.last); {
+			case !sure:
+				g.expiry.listFailed(time.Now())
+			case only:
+				g.expiry.seen(ghead, gi.Delivered.Stream, 0, true, reread, kept)
+			default:
+				g.expiry.uncover()
+			}
+		}
+	}
 	if filtered {
 		b.deliverable.set(c.local, gdel)
 	}
@@ -344,7 +384,8 @@ func (b *Bus) pendingTiersFor(ctx context.Context, counted bool) (tierCounts, er
 // tier, so the consumers' samples are merged: counts add, the ack floor is the
 // lowest of those with something held (the conservative one), and the
 // delivered sequence is the highest. The returned info carries the summed
-// counts and nothing else.
+// counts and the lowest delivered sequence, the one the caught-up position can
+// use (expiry.go), and nothing else.
 func (b *Bus) readLocalTier(ctx context.Context) (*jetstream.ConsumerInfo, error) {
 	cons := b.localConsumers()
 	if ic, _ := b.inheritCons(); ic != nil {
@@ -359,6 +400,7 @@ func (b *Bus) readLocalTier(ctx context.Context) (*jetstream.ConsumerInfo, error
 	var merged pendingSample
 	merged.at = at
 	sum := &jetstream.ConsumerInfo{}
+	var infos []*jetstream.ConsumerInfo
 	anyUnread, allTotals := false, true
 	floorSet := false
 	for _, c := range cons {
@@ -371,6 +413,7 @@ func (b *Bus) readLocalTier(ctx context.Context) (*jetstream.ConsumerInfo, error
 		if s.failed != "" {
 			merged.failed = s.failed
 		}
+		infos = append(infos, info)
 		sum.NumPending += info.NumPending
 		sum.NumAckPending += info.NumAckPending
 		merged.unread += s.unread
@@ -391,6 +434,7 @@ func (b *Bus) readLocalTier(ctx context.Context) (*jetstream.ConsumerInfo, error
 	}
 	merged.haveTotal = anyUnread && allTotals
 	b.pending.mark("local", merged)
+	sum.Delivered.Stream = lowestDelivered(infos)
 	return sum, nil
 }
 
