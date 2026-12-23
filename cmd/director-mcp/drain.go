@@ -423,7 +423,7 @@ func (b *Bus) remainingRead(ctx context.Context) (out map[string]uint64, failed 
 				if al := ackLaterFrom(ctx); al != nil {
 					heldSeqs = al.heldSeqs("global")
 				}
-				out["global"] = leaveOutDroppedIn(ctx, tierCounts{global: waitingAfter(info, own["global"]), g: g, ginfo: info}, &g.drainDrop, heldSeqs)
+				out["global"] = leaveOutDroppedIn(ctx, tierCounts{global: waitingAfter(info, own["global"]), g: g, ginfo: info}, &g.drainDrop, heldSeqs, false)
 			} else {
 				failed = append(failed, "global")
 			}
