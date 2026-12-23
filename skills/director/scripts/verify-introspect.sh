@@ -964,12 +964,17 @@ run --since today --config "$conf" --no-append >"$root/o" 2>"$root/err"; rc=$?
 [[ $rc -eq 0 ]] && ffline | grep -q 'other-seat deliveries 2;' && ! grep -q Traceback "$root/err" && ok "for-filter: an entry of an unexpected shape is skipped and the rest are read" || bad "for-filter odd shapes" "rc=$rc $(tail -n 1 "$root/err")"
 ffnew; mk "$ffp/b.jsonl" --agent arc-research-supervisor-g2-0 --ff on:0 --forline 'FOR role://arc/research-supervisor, e98-supervisor-g1-0: x'
 run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
+ffline | grep -q 'for-filter' && bad "for-filter excluded research seat" "$(ffline)" || ok "for-filter: a research supervisor seat is excluded by default"
+writeconf <<<"exclude_agent_names=introspector,retrospector
+projects_dir=$root/ffproj"
+run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
 ffline | grep -q 'other-seat deliveries 0;' && ok "for-filter: a research supervisor's own role address is its own" || bad "for-filter research role address" "$(ffline)"
 ffcase "a line that also names supervisor at this cluster" --forline 'FOR supervisor@kinu, e98-supervisor-g1-0: x'
 ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 --forline 'FOR supervisor@mokuzai, e98-supervisor-g1-0: x'
 run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
 ffline | grep -q 'other-seat deliveries 1;' && ok "for-filter: supervisor at another cluster is not this seat" || bad "for-filter other cluster" "$(ffline)"
 
+ffconf
 # Exclusion by name: agentName is the seat id (<team>-<role>-gN-M) on a marvel seat, not the bare role.
 ffnew
 mk "$ffp/r.jsonl" --agent e98-research-supervisor-g7-0 --ok 1 --den 1
