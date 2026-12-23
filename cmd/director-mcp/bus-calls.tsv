@@ -17,9 +17,6 @@ Bus.checkCollision	KeyValue.Get	1	bucket AGENT_STATE
 Bus.checkCollision	KeyValue.Keys	1	bucket AGENT_STATE
 Bus.deregister	KeyValue.Delete	1	bucket AGENT_STATE
 Bus.endInherit	JetStream.DeleteConsumer	1	AGENT_INBOX
-Bus.expiredUnread	Consumer.Info	1	AGENT_INBOX
-Bus.expiredUnread	JetStream.Stream	1	AGENT_INBOX
-Bus.expiredUnread	Stream.Info	1	AGENT_INBOX
 Bus.inboxConsumerConfigs	JetStream.Stream	1	AGENT_INBOX
 Bus.inboxConsumerConfigs	Stream.ListConsumers	1	AGENT_INBOX
 Bus.inheritDrained	Consumer.Info	1	AGENT_INBOX
@@ -87,6 +84,7 @@ collectBus	Stream.ListConsumers	1	AGENT_INBOX
 connectPlanned	JetStream.KeyValue	1	bucket AGENT_STATE
 connectPlanned	KeyValue.Get	1	bucket AGENT_STATE
 consumerCounts	JetStream.ListStreams	1	every hub stream (admin listing)
+expiryWatch.checkFrom	Consumer.Info	1	AGENT_INBOX, GLOBAL_TO_<own>
 fetchBy	Consumer.Fetch	2	AGENT_INBOX, GLOBAL_TO_<own>
 finishAdvance	Consumer.Info	1	GLOBAL_TO_<own>
 globalTier.createGlobalDurable	JetStream.CreateOrUpdateConsumer	1	GLOBAL_TO_<own>
@@ -95,9 +93,6 @@ globalTier.dropForeignWith	Msg.DoubleAck	1	GLOBAL_TO_<own>
 globalTier.earlierPointOf	Consumer.Info	1	GLOBAL_TO_<own>
 globalTier.earlierPointOf	JetStream.Consumer	1	GLOBAL_TO_<own>
 globalTier.ensureConsumer	JetStream.Consumer	1	GLOBAL_TO_<own>
-globalTier.expiredUnread	Consumer.Info	1	GLOBAL_TO_<own>
-globalTier.expiredUnread	JetStream.Stream	1	GLOBAL_TO_<own>
-globalTier.expiredUnread	Stream.Info	1	GLOBAL_TO_<own>
 globalTier.fetchOne	Msg.Ack	1	GLOBAL_TO_<own>
 globalTier.fetchOne	Msg.Nak	1	GLOBAL_TO_<own>
 globalTier.fetchOne	Msg.Term	1	GLOBAL_TO_<own>
@@ -170,6 +165,9 @@ readKeysUnder	KeyValue.Get	1	KV_AGENT_STATE or KV_GLOBAL_PRESENCE, as passed
 readKeysUnder	Stream.Info	1	KV_AGENT_STATE or KV_GLOBAL_PRESENCE, as passed
 readRosterRows	JetStream.KeyValue	1	bucket AGENT_STATE
 readRosterRows	KeyValue.Get	1	bucket AGENT_STATE
+readStreamHead	JetStream.Stream	1	AGENT_INBOX, GLOBAL_TO_<own>
+readStreamHead	Stream.Info	1	AGENT_INBOX, GLOBAL_TO_<own>
+readStreamHeadOnce	JetStream.Stream	1	AGENT_INBOX, GLOBAL_TO_<own>
 readUnread	JetStream.KeyValue	1	bucket AGENT_STATE
 readUnread	JetStream.Stream	1	AGENT_INBOX
 readUnread	KeyValue.Get	1	bucket AGENT_STATE
