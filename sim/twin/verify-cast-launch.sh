@@ -2179,6 +2179,24 @@ else
   bad "beadle-board-refresh cast" "$(cat "$root/out/stderr")"
 fi
 
+# --- beadle-refresh-b: a scheduled manifest role that is the worker role -------
+# Same class as beadle-board-refresh: without a row it falls through to
+# WROLE=$MARVEL_ROLE, there is no role named beadle-refresh-b, and slice.sh
+# exits 1 with "no role 'beadle-refresh-b'".
+if cast beadle-refresh-b "${GLOBAL_ON[@]}"; then
+  grep -q "stub slice for worker" "$root/out/claude.args" \
+    && ok "beadle-refresh-b: slices the worker role" \
+    || bad "beadle-refresh-b: slices the worker role" "$(grep -o 'stub slice for [^ ]*' "$root/out/claude.args" | head -1)"
+  grep -q "recorded by the supervisor" "$root/out/claude.args" \
+    && bad "beadle-refresh-b: carries a cast scope it should not" \
+    || ok "beadle-refresh-b: no cast scope"
+  has_env DIRECTOR_GLOBAL_ROLE claude.env \
+    && bad "beadle-refresh-b: leaked a global role" \
+    || ok "beadle-refresh-b: the global levers are cleared like any worker"
+else
+  bad "beadle-refresh-b cast" "$(cat "$root/out/stderr")"
+fi
+
 # --- renovate-lane: the scheduled Renovate role --------------------------------
 # Same class as beadle-board-refresh: without a row it falls through to
 # WROLE=$MARVEL_ROLE, there is no role named renovate-lane, and slice.sh exits 1.
