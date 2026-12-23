@@ -205,6 +205,12 @@ run -- check "$work/since.toml"
 [[ $rc -eq 0 && "$out" == *"loop.intakes_since: 2026-11-10T00:00:00Z"* ]] || miss "intakes-since-accepted: check must accept and print loop.intakes_since: rc=$rc out=$out"
 refuse "intakes-since-accepted: intakes_since must be a string" "loop.intakes_since must be a string" 'schema_version = 1' '[loop]' 'intakes_since = 7'
 
+# ---- roster-since-accepted: where the tick's unjoined_seats step starts (aae-orc-q031q) ----
+wprof "$work/rs.toml" 'schema_version = 1' '[loop]' 'roster_since = "2026-11-15T00:00:00Z"'
+run -- check "$work/rs.toml"
+[[ $rc -eq 0 && "$out" == *"loop.roster_since: 2026-11-15T00:00:00Z"* ]] || miss "roster-since-accepted: check must accept and print loop.roster_since: rc=$rc out=$out"
+refuse "roster-since-accepted: roster_since must be a string" "loop.roster_since must be a string" 'schema_version = 1' '[loop]' 'roster_since = 7'
+
 # ---- what the tick cannot use or cannot read back is refused at profile read ----
 refuse "watch-repos-unmatchable: an entry with no / or wildcard" "loop.watch_repos entry needs a / or a wildcard: app" 'schema_version = 1' '[loop]' 'watch_repos = ["app"]'
 refuse "watch-one-line: an entry with a newline" "loop.watch_authors entries must be one line with no edge spaces" 'schema_version = 1' '[loop]' 'watch_authors = ["a\nb"]'

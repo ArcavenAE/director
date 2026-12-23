@@ -222,6 +222,7 @@ grep -qF "$BINHOME/schedule-ack" "$skill" && ok "skill calls schedule-ack from t
 [[ -f "$cp_home/director/bin/login-expiry" && ! -L "$cp_home/director/bin/login-expiry" && -x "$cp_home/director/bin/login-expiry" ]] && ok "copy install puts a real executable login-expiry in the bin home" || bad "copy install puts a real executable login-expiry in the bin home"
 # roster-gap (I-685): installed and executable, with the script in the checkout. Nothing schedules it from here.
 [[ -x "$clean/director/bin/roster-gap" ]] && ok "install puts roster-gap in the bin home, executable" || bad "install puts roster-gap in the bin home, executable"
+[[ -x "$clean/director/bin/roster-gap-pane" ]] && ok "install puts roster-gap-pane in the bin home, executable" || bad "install puts roster-gap-pane in the bin home, executable"
 [[ -x "$here/skills/director/scripts/roster-gap" ]] && ok "the script roster-gap exists in the checkout, executable" || bad "the script roster-gap exists in the checkout, executable"
 [[ -f "$cp_home/director/bin/roster-gap" && ! -L "$cp_home/director/bin/roster-gap" && -x "$cp_home/director/bin/roster-gap" ]] && ok "copy install puts a real executable roster-gap in the bin home" || bad "copy install puts a real executable roster-gap in the bin home"
 
