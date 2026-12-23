@@ -101,10 +101,15 @@ jobs:
           scripts/check-go-pin
 
       - name: Build director-mcp with the release recipe
+        # One matrix leg is enough: both would build the same binary.
+        if: ${{ matrix.select == '-run' }}
         working-directory: ${{ github.workspace }}
         # The release builds with the toolchain scripts/build-director-mcp
         # pins, which can differ from the one setup-go installs from go.mod.
         # Running the recipe here compiles a pin change before it merges.
+        # It builds only the runner's linux/amd64 target. The release builds
+        # darwin and arm64 too, so a pin failure on those alone still shows
+        # first in the release.
         run: |
           set -euo pipefail
           out="${RUNNER_TEMP}/release-build/director-mcp"
