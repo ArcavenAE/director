@@ -181,16 +181,21 @@ DWS_NOW=2026-10-19T13:00:00Z "$SNAP" write --cards "$root/c1.json" --reported 2 
 # --- the join -----------------------------------------------------------------------------------------
 "$DWS" asks --json >"$root/j1"; "$DWS" asks --json >"$root/j2"
 cmp -s "$root/j1" "$root/j2" && ok "the join gives the same bytes twice" || bad "same bytes twice"
-python3 - "$root/j1" "$slug" <<'P' && ok "I-1 joins its card, answer time, relay entry and row; I-2 shows none, never omitted" || bad "the join rows" "$(cat "$root/j1")"
+python3 - "$root/j1" "$slug" <<'P' && ok "I-1 joins its card, answer time, relay entry, last relay time and row; I-2 shows none, never omitted" || bad "the join rows, with last_relay and last_relay_at" "$(cat "$root/j1")"
 import json, sys
+import re, os
 j = json.load(open(sys.argv[1]))
+relay_at = re.search(r"^## R-1 \(([^)]+)\)", open(os.environ["RELAY_LOG"]).read(), re.M).group(1)
 assert j == [
- {"answered_at": "2026-10-19T11:30:00Z", "ask_id": "I-1", "closed": "none", "card": sys.argv[2], "received_at": "2026-10-19T08:00:00Z", "relay": "R-1", "row": "slug-a"},
- {"answered_at": "none", "ask_id": "I-2", "closed": "none", "card": "none", "received_at": "2026-10-19T09:00:00Z", "relay": "none", "row": "none"}], j
+ {"answered_at": "2026-10-19T11:30:00Z", "ask_id": "I-1", "closed": "none", "card": sys.argv[2], "received_at": "2026-10-19T08:00:00Z", "relay": "R-1", "row": "slug-a", "last_relay": "R-1", "last_relay_at": relay_at},
+ {"answered_at": "none", "ask_id": "I-2", "closed": "none", "card": "none", "received_at": "2026-10-19T09:00:00Z", "relay": "none", "row": "none", "last_relay": "none", "last_relay_at": "none"}], j
 P
 tab="$("$DWS" asks)"
 [[ "$(printf '%s\n' "$tab" | sed -n 1p | awk '{print NF}')" == 7 && "$(printf '%s\n' "$tab" | sed -n 3p | tr -s ' ')" == "I-2 2026-10-19T09:00:00Z none none none none none" ]] && ok "the table prints seven columns and none for a blank" || bad "the table" "$tab"
 "$DWS" asks >"$root/t2"; [[ "$tab" == "$(cat "$root/t2")" ]] && ok "the table gives the same bytes twice" || bad "table bytes"
+mkdir -p "$root/torn-state"; printf '{"ask_id":"I-1","received_at":"2026-10-19T08:00:00Z","text":"a","source":"operator"}\n{"ask_id":\n' >"$root/torn-state/asks.jsonl"
+DIRECTOR_STATE="$root/torn-state" "$DWS" asks --json >"$root/torn.out" 2>"$root/torn.err"
+grep -q 'asks.jsonl: 1 unreadable line' "$root/torn.err" && grep -q '"ask_id": "I-1"' "$root/torn.out" && ok "a damaged asks.jsonl line is counted on stderr and the rest still join" || bad "a damaged asks line is reported" "$(cat "$root/torn.err")"
 mkdir -p "$root/empty-state"
 [[ "$(DIRECTOR_STATE="$root/empty-state" "$DWS" asks --json)" == "[]" ]] && ok "with no asks the join is an empty list" || bad "empty join"
 

@@ -8,8 +8,9 @@
 #    "due":{"drain":bool,"desk_read":bool,"dashboard":bool},
 #    "seats":[{"id","cue","cue_reason"}],
 #    "overdue":{"requests":[{"ask","owner","line","age_seconds","why"}],
-#               "reviewed_unmerged":[{"pr","author","reviewed_at"}]}}
-# steps: desk_refresh, waiting_write, stalled_ideas, presence, ask_alarms, reviewed_unmerged,
+#               "reviewed_unmerged":[{"pr","author","reviewed_at"}],
+#               "intakes":[{"intake","due_at","last_relay"}]}}
+# steps: desk_refresh, waiting_write, stalled_ideas, presence, ask_alarms, reviewed_unmerged, open_intakes,
 # decided_not_built (and profile, only when a [loop] value
 # is refused). It never types into a pane, never sends or acks on the bus, never writes the Desk, and
 # never runs the dashboard writer.
@@ -138,8 +139,8 @@ s="$(status "$d")"
 [[ "$(cat "$d/rc" 2>/dev/null || echo none)" == 0 ]] && okay "tick exits 0" || miss "tick exits 0 (rc $(cat "$d/rc" 2>/dev/null || echo none): $(head -c 200 "$d/err" 2>/dev/null))"
 [[ "$(pyq "$s" 'd["schema"]')" == 1 ]] && okay "schema is 1" || miss "status-written-and-valid-json: schema 1 in $s"
 [[ "$(pyq "$s" 'd["ran_at"]')" == "$NOW" ]] && okay "ran_at is the tick clock" || miss "ran_at equals TICK_NOW"
-[[ "$(pyq "$s" 'sorted(d["steps"])')" == "['ask_alarms', 'decided_not_built', 'desk_refresh', 'digest', 'presence', 'reviewed_unmerged', 'stalled_ideas', 'waiting_write']" ]] \
-  && okay "the eight steps are named" || miss "steps should be ask_alarms, decided_not_built, desk_refresh, digest, presence, reviewed_unmerged, stalled_ideas, waiting_write"
+[[ "$(pyq "$s" 'sorted(d["steps"])')" == "['ask_alarms', 'decided_not_built', 'desk_refresh', 'digest', 'open_intakes', 'presence', 'reviewed_unmerged', 'stalled_ideas', 'waiting_write']" ]] \
+  && okay "the nine steps are named" || miss "steps should be ask_alarms, decided_not_built, desk_refresh, digest, open_intakes, presence, reviewed_unmerged, stalled_ideas, waiting_write"
 [[ "$(pyq "$s" 'all(v["status"] in ("ok","skipped","gap") for v in d["steps"].values())')" == True ]] \
   && okay "every step is ok, skipped or gap" || miss "step statuses are ok, skipped or gap"
 [[ "$(pyq "$s" 'sorted(d["due"])')" == "['dashboard', 'desk_read', 'drain']" && "$(pyq "$s" 'all(isinstance(v,bool) for v in d["due"].values())')" == True ]] \
@@ -290,6 +291,90 @@ d="$(fresh_state ru_gap)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.to
   && "$(pyq "$s" '"reviewed_unmerged" in d.get("overdue", {})')" == False ]]; } \
   && okay "reviewed_unmerged_gh_failure_is_gap: a failing gh is a gap and not an empty list" || miss "reviewed_unmerged_gh_failure_is_gap: a failing gh should be a gap with its error line and no list"
 
+# --- open_intakes: asks with no close event a day after their last relay (aae-orc-dppgo) ----------------------
+# NOW is 2026-11-18T12:00Z and intakes_since is 2026-11-10. I-1 relayed twice, last 25h old: listed. I-2 last relay
+# 23h old: not. I-3 closed: not. I-4 received before the cutoff: triage file only. I-5 never relayed, received
+# days ago: listed, due a day after receipt.
+intakes() { # <case dir> [profile loop line]
+  local d="$1"
+  printf 'schema_version = 1\n[loop]\n%s\n' "${2-intakes_since = \"2026-11-10T00:00:00Z\"}" >"$d/profile.toml"
+  printf '{"ask_id":"I-%s","received_at":"%s","text":"ask","source":"operator"}\n' \
+    4 2026-11-01T08:00:00Z 1 2026-11-12T08:00:00Z 2 2026-11-12T09:00:00Z 3 2026-11-12T10:00:00Z 5 2026-11-13T07:00:00Z >"$d/state/asks.jsonl"
+  printf '{"event":"close","ask_id":"I-3","closed_at":"2026-11-13T00:00:00Z","as":"answered"}\n' >>"$d/state/asks.jsonl"
+  printf '## R-%s (%s) -> someone\n**Intake:** %s\n**Text, verbatim:**\nx\n\n' \
+    1 2026-11-12T08:30:00Z I-1 2 2026-11-17T11:00:00Z I-1 3 2026-11-17T13:00:00Z I-2 4 2026-11-17T01:00:00Z I-3 >"$d/relay.md"
+}
+itick() { local d="$1"; shift; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" RELAY_LOG="$d/relay.md" PYTHONDONTWRITEBYTECODE=1 "$@"; }
+
+d="$(fresh_state oi_basic)"; intakes "$d"
+before="$(cat "$d/state/asks.jsonl" "$d/relay.md" | shasum -a 256)"; itick "$d"; s="$(status "$d")"
+[[ "$(pyq "$s" '[(r["intake"], r["due_at"], r["last_relay"]) for r in d["overdue"]["intakes"]]')" \
+  == "[('I-1', '2026-11-18T11:00:00Z', 'R-2'), ('I-5', '2026-11-14T07:00:00Z', 'none')]" ]] \
+  && okay "open_intakes_after_last_relay: the intakes a day past their last relay or receipt are listed" \
+  || miss "open_intakes_after_last_relay: overdue.intakes should list I-1 (due from R-2) and I-5 (due from receipt) alone"
+[[ "$(pyq "$s" 'd["steps"]["open_intakes"]["status"]')" == ok ]] \
+  && okay "open_intakes_after_last_relay: the step is ok" || miss "open_intakes_after_last_relay: the step should be ok"
+[[ "$(pyq "$d/state/intakes-triage.json" '[r["intake"] for r in d["intakes"]]')" == "['I-4']" ]] \
+  && okay "open_intakes_triage: the intake before the cutoff is in the triage file" || miss "open_intakes_triage: intakes-triage.json should hold I-4 alone"
+[[ "$(cat "$d/state/asks.jsonl" "$d/relay.md" | shasum -a 256)" == "$before" && -f "$d/state/intakes-triage.json" ]] \
+  && okay "open_intakes_reads_only: asks.jsonl and the relay log are unchanged" || miss "open_intakes_reads_only: the step should write the triage file and leave asks.jsonl and the relay log alone"
+printf '{"intakes_since":"2026-11-10T00:00:00Z","intakes":[{"intake":"I-4"}],"kept":"SENTINEL"}\n' >"$d/state/intakes-triage.json"; seeded="$(shasum -a 256 <"$d/state/intakes-triage.json")"; itick "$d"
+[[ "$(shasum -a 256 <"$d/state/intakes-triage.json")" == "$seeded" && "$(pyq "$(status "$d")" 'd["steps"]["open_intakes"]["status"]')" == ok ]] \
+  && okay "open_intakes_triage: the triage file is written once" || miss "open_intakes_triage: a second pass should leave an existing triage file alone"
+
+ost() { pyq "$(status "$1")" 'd["steps"]["open_intakes"]["status"] + "|" + d["steps"]["open_intakes"].get("reason", "")'; }
+due_ids() { pyq "$(status "$1")" '[r["intake"] for r in d["overdue"]["intakes"]]'; }
+
+d="$(fresh_state oi_cardrow)"; intakes "$d"
+printf '{"intake":{"c1":"I-5"}}\n' >"$d/state/desk-snapshot.json"
+env -i HOME="$d/home" TMPDIR="$d/tmp" PATH="$pydir:/usr/bin:/bin" DIRECTOR_STATE="$d/state" PYTHONDONTWRITEBYTECODE=1 "$here/dws" open row-a --title t --link intake:I-1 >/dev/null
+itick "$d"
+[[ "$(due_ids "$d")" == "['I-1', 'I-5']" && -s "$d/state/workstreams.jsonl" ]] \
+  && okay "open_intakes_card_or_row_does_not_excuse: an ask with a row or a card is still listed" || miss "open_intakes_card_or_row_does_not_excuse: I-1 has a row and I-5 a card; both should be listed"
+
+d="$(fresh_state oi_noasks)"; intakes "$d"; : >"$d/state/asks.jsonl.moved"; mv "$d/state/asks.jsonl" "$d/state/asks.jsonl.moved"; itick "$d"
+[[ "$(ost "$d")" == gap\|*asks.jsonl* && "$(pyq "$(status "$d")" '"intakes" in d.get("overdue", {})')" == False && ! -e "$d/state/intakes-triage.json" ]] \
+  && okay "open_intakes_missing_asks_is_gap: no asks.jsonl is not zero open asks" || miss "open_intakes_missing_asks_is_gap: a missing asks.jsonl should be a gap with no list and no triage file"
+
+d="$(fresh_state oi_torn)"; intakes "$d"; printf '{"ask_id":"I-9","received_at":\n' >>"$d/state/asks.jsonl"; itick "$d"
+[[ "$(ost "$d")" == gap\|*unreadable* && "$(due_ids "$d")" == "['I-1', 'I-5']" && ! -e "$d/state/intakes-triage.json" ]] \
+  && okay "open_intakes_damaged_line_is_gap: a skipped line is a gap that keeps the rows" || miss "open_intakes_damaged_line_is_gap: a damaged asks.jsonl line should be a gap with the rows kept and no triage file"
+
+d="$(fresh_state oi_moved)"; intakes "$d"; itick "$d"
+printf 'schema_version = 1\n[loop]\nintakes_since = "2026-11-12T08:30:00Z"\n' >"$d/profile.toml"; itick "$d"
+[[ "$(ost "$d")" == gap\|*I-1* ]] \
+  && okay "open_intakes_since_moved_later_is_gap: an ask that left both lists is named" || miss "open_intakes_since_moved_later_is_gap: I-1 is now before intakes_since and not in the triage file; the step should name it"
+
+d="$(fresh_state oi_badtriage)"; intakes "$d"; printf 'not json\n' >"$d/state/intakes-triage.json"; itick "$d"
+[[ "$(ost "$d")" == gap\|*intakes-triage.json* && "$(due_ids "$d")" == "['I-1', 'I-5']" ]] \
+  && okay "open_intakes_unreadable_triage_is_gap" || miss "open_intakes_unreadable_triage_is_gap: a triage file that cannot be read should be a gap with the rows kept"
+
+d="$(fresh_state oi_badtime)"; intakes "$d"; printf '{"ask_id":"I-7","received_at":"yesterday","text":"x","source":"operator"}\n' >>"$d/state/asks.jsonl"; itick "$d"
+[[ "$(ost "$d")" == gap\|*I-7* && "$(due_ids "$d")" == "['I-1', 'I-5']" ]] \
+  && okay "open_intakes_bad_received_at_is_gap" || miss "open_intakes_bad_received_at_is_gap: an unreadable received_at should be a gap naming the ask"
+
+# the triage file cannot be written: a copy of the tick that names a file in a directory that is not there
+d="$(fresh_state oi_nowrite)"; intakes "$d"; mkdir -p "$d/beside"
+for f in "$here"/*; do [[ "$(basename "$f")" == director-tick ]] || ln -s "$f" "$d/beside/"; done
+"$PY" -I -c 'import sys; s=open(sys.argv[1]).read(); a="TRIAGE_NAME = \"intakes-triage.json\""; assert a in s; open(sys.argv[2],"w").write(s.replace(a,"TRIAGE_NAME = \"absent/intakes-triage.json\""))' "$TICK" "$d/beside/director-tick"
+chmod +x "$d/beside/director-tick"; saved="$TICK"; TICK="$d/beside/director-tick"; itick "$d"; TICK="$saved"
+[[ "$(ost "$d")" == gap\|*"not written"* && "$(due_ids "$d")" == "['I-1', 'I-5']" ]] \
+  && okay "open_intakes_unwritable_triage_is_gap" || miss "open_intakes_unwritable_triage_is_gap: a failed triage write should be a gap with the rows kept"
+
+d="$(fresh_state oi_nokey)"; intakes "$d" 'tick_interval = 30'; itick "$d"; s="$(status "$d")"
+[[ "$(pyq "$s" 'd["steps"]["open_intakes"]["status"]')" == skipped && "$(pyq "$s" '"intakes_since" in d["steps"]["open_intakes"]["reason"]')" == True \
+  && ! -e "$d/state/intakes-triage.json" ]] \
+  && okay "open_intakes_skips_without_since: no intakes_since is a skipped step that says why" || miss "open_intakes_skips_without_since: with no intakes_since the step should be skipped, naming the key"
+
+d="$(fresh_state oi_badsince)"; intakes "$d" 'intakes_since = "last tuesday"'; itick "$d"; s="$(status "$d")"
+[[ "$(pyq "$s" 'd["steps"]["profile"]["status"] + "|" + d["steps"]["open_intakes"]["status"]')" == "gap|skipped" ]] \
+  && okay "open_intakes_bad_since_is_profile_gap" || miss "open_intakes_bad_since_is_profile_gap: a value that is not a UTC time should be a profile gap and skip the step"
+
+d="$(fresh_state oi_norelay)"; intakes "$d"; itick "$d" RELAY_LOG="$d/absent.md"; s="$(status "$d")"
+[[ "$(pyq "$s" 'd["steps"]["open_intakes"]["status"] + "|" + str("intakes" in d.get("overdue", {}))')" == "gap|False" \
+  && ! -e "$d/state/intakes-triage.json" ]] \
+  && okay "open_intakes_no_relay_log_is_gap: an unread relay log lists nothing" || miss "open_intakes_no_relay_log_is_gap: an unreadable relay log should be a gap with no list and no triage file"
+
 # --- reviewed_unmerged: review findings ------------------------------------------------------------------------
 #   11 changes requested, then a COMMENT by the same reviewer   12 two reviewers, one asks for changes
 #   13 the only review is dismissed                            14 the only review is pending
@@ -350,6 +435,25 @@ d="$(fresh_state ru_full)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.t
 [[ "$(rstep "$d")" == gap && "$(listed "$d")" == "['acme/app#1']" ]] \
   && okay "reviewed_unmerged_full_search_is_gap: 200 results is a gap that keeps its rows" || miss "reviewed_unmerged_full_search_is_gap: 200 search results should be a gap with the rows kept"
 
+# --- open_intakes: a relay log read only in part, and a triage file from an incomplete pass ---------------------------
+relayadd() { printf '## R-9 (%s) -> someone\n%s**Text, verbatim:**\nx\n\n' "$2" "$3" >>"$1/relay.md"; }
+nointakes() { [[ "$(pyq "$(status "$1")" '"intakes" in d.get("overdue", {})')" == False && ! -e "$1/state/intakes-triage.json" ]]; }
+for c in "heading:yesterday" "stamp:2026-99-99T00:00:00Z"; do
+  d="$(fresh_state "oi_partial_${c%%:*}")"; intakes "$d"; relayadd "$d" "${c#*:}" $'**Intake:** I-5\n'; itick "$d"
+  [[ "$(ost "$d")" == gap\|*"R-9"* ]] && nointakes "$d" \
+    && okay "open_intakes_partial_relay_is_gap: ${c%%:*}" || miss "open_intakes_partial_relay_is_gap: ${c%%:*}: a relay entry with an intake that cannot be read should be a gap naming it, with no list and no triage file"
+done
+d="$(fresh_state oi_legacy)"; intakes "$d"; relayadd "$d" yesterday ''; itick "$d"
+[[ "$(ost "$d")" == "ok|" && "$(due_ids "$d")" == "['I-1', 'I-5']" ]] \
+  && okay "open_intakes_old_heading_without_intake_is_ok" || miss "open_intakes_old_heading_without_intake_is_ok: an unreadable heading that carries no intake should not stop the step"
+
+d="$(fresh_state oi_recover)"; intakes "$d"; cp "$d/state/asks.jsonl" "$d/good.jsonl"
+printf '{"ask_id":"I-6","received_at":"yesterday","text":"x","source":"operator"}\n' >>"$d/state/asks.jsonl"; itick "$d"
+first="$(ost "$d")"; [[ -e "$d/state/intakes-triage.json" ]] && wrote=yes || wrote=no
+cp "$d/good.jsonl" "$d/state/asks.jsonl"; printf '{"ask_id":"I-6","received_at":"2026-11-02T08:00:00Z","text":"x","source":"operator"}\n' >>"$d/state/asks.jsonl"; itick "$d"
+[[ "$first" == gap\|* && $wrote == no && "$(ost "$d")" == "ok|" && "$(pyq "$d/state/intakes-triage.json" '[r["intake"] for r in d["intakes"]]')" == "['I-4', 'I-6']" ]] \
+  && okay "open_intakes_triage_waits_for_a_complete_pass" || miss "open_intakes_triage_waits_for_a_complete_pass: an incomplete pass should write no triage file, and the next complete one should hold I-4 and I-6 (wrote=$wrote)"
+
 # --- reviewed_unmerged: a change request made before a push still stands -----------------------------------------
 #   16 changes requested at an older head, then a COMMENT at the head    17 the same, then approved at the head
 ghd3="$work/ghfix3"; mkdir -p "$ghd3"
@@ -366,6 +470,36 @@ for n,v in prs.items():
 d="$(fresh_state ru_oldhead)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_GH_DIR="$ghd3"
 [[ "$(listed "$d")" == "['acme/app#17']" ]] \
   && okay "reviewed_unmerged_old_head_change_request_stands: a push does not clear a change request, an approval does" || miss "reviewed_unmerged_old_head_change_request_stands: only acme/app#17 should be listed"
+
+# --- open_intakes: an empty asks.jsonl is not zero open asks ----------------------------------------------------
+d="$(fresh_state oi_empty)"; intakes "$d"; : >"$d/state/asks.jsonl"; itick "$d"
+[[ "$(ost "$d")" == gap\|*asks.jsonl* && "$(pyq "$(status "$d")" '"intakes" in d.get("overdue", {})')" == False && ! -e "$d/state/intakes-triage.json" ]] \
+  && okay "open_intakes_empty_asks_is_gap" || miss "open_intakes_empty_asks_is_gap: an empty asks.jsonl should be a gap with no list and no triage file"
+
+# --- open_intakes: a damaged Intake line, and an ask row with an unknown event -----------------------------------
+d="$(fresh_state oi_badfield)"; intakes "$d"; relayadd "$d" 2026-11-17T12:00:00Z $'**Intake:** I-5 \n'; itick "$d"
+[[ "$(ost "$d")" == gap\|*"R-9"* ]] && nointakes "$d" \
+  && okay "open_intakes_damaged_intake_line_is_gap" || miss "open_intakes_damaged_intake_line_is_gap: an Intake line with a trailing space should be a gap naming R-9"
+d="$(fresh_state oi_event)"; intakes "$d"; printf '{"event":"reopen","ask_id":"I-8","received_at":"2026-11-12T08:00:00Z","text":"x","source":"operator"}\n' >>"$d/state/asks.jsonl"; itick "$d"
+[[ "$(ost "$d")" == gap\|*unreadable* && ! -e "$d/state/intakes-triage.json" ]] \
+  && okay "open_intakes_unknown_event_is_gap" || miss "open_intakes_unknown_event_is_gap: a row with an unknown event should be a gap with no triage file"
+
+d="$(fresh_state oi_closekind)"; intakes "$d"; printf '{"event":"close","ask_id":"I-1","closed_at":"2026-11-13T00:00:00Z","as":"whatever"}\n' >>"$d/state/asks.jsonl"; itick "$d"
+[[ "$(ost "$d")" == "ok|" && "$(due_ids "$d")" == "['I-1', 'I-5']" ]] \
+  && okay "open_intakes_unknown_close_kind_keeps_the_ask" || miss "open_intakes_unknown_close_kind_keeps_the_ask: a close of an unknown kind leaves the ask open and listed; it is not a damaged line"
+# done and noted are close kinds dws reads as closed, so such a row is not a damaged one even with a received_at
+for k in done noted; do
+  d="$(fresh_state oi_legacy_$k)"; intakes "$d"; printf '{"event":"close","ask_id":"I-1","closed_at":"2026-11-13T00:00:00Z","received_at":"2026-11-12T08:00:00Z","as":"%s"}\n' "$k" >>"$d/state/asks.jsonl"; itick "$d"
+  [[ "$(ost "$d")" == ok\|* && "$(pyq "$(status "$d")" '[r["intake"] for r in d["overdue"]["intakes"]]')" == "['I-5']" ]] \
+    && okay "open_intakes_legacy_close_with_received_at: $k closes the ask and is not a damaged line" || miss "open_intakes_legacy_close_with_received_at: a $k row with a received_at should close I-1 with no gap"
+done
+d="$(fresh_state oi_askclose)"; intakes "$d"; printf '{"event":"close","ask_id":"I-8","received_at":"2026-11-12T08:00:00Z","text":"x","source":"operator"}\n' >>"$d/state/asks.jsonl"; itick "$d"
+[[ "$(ost "$d")" == gap\|*unreadable* ]] \
+  && okay "open_intakes_ask_row_with_a_close_event_is_gap" || miss "open_intakes_ask_row_with_a_close_event_is_gap: an ask row that no reader takes should be a gap"
+
+d="$(fresh_state oi_blank)"; intakes "$d"; printf '\n  \n' >"$d/state/asks.jsonl"; itick "$d"
+[[ "$(ost "$d")" == gap\|*asks.jsonl* && ! -e "$d/state/intakes-triage.json" ]] \
+  && okay "open_intakes_blank_lines_asks_is_gap" || miss "open_intakes_blank_lines_asks_is_gap: a file of blank lines should be a gap, as an empty one is"
 
 # --- due-flags-from-stamps ------------------------------------------------------------------------------------
 due() { pyq "$(status "$1")" "d[\"due\"][\"$2\"]"; }
@@ -583,7 +717,7 @@ for mode in 1 0; do
   rc=0; env -i HOME="$d/home" TMPDIR="$d/tmp" PATH="$bin:$pydir:/usr/bin:/bin" LANG=C DIRECTOR_STATE="$d/state" CALLS_LOG="$calls" TICK_NOW="$NOW" \
     "$d/beside/director-tick" >"$d/out" 2>"$d/err" || rc=$?
   s="$(status "$d")"
-  { [[ "$rc" == 0 ]] && [[ "$(pyq "$s" 'all(v["status"]=="ok" or (v["status"] in ("gap","skipped") and len(v["reason"])>0) for k,v in d["steps"].items() if k in ("decided_not_built","digest","reviewed_unmerged")) and all(v["status"]=="ok" or (v["status"]=="gap" and len(v["reason"])>0) for k,v in d["steps"].items() if k not in ("decided_not_built","digest","reviewed_unmerged"))')" == True ]] \
+  { [[ "$rc" == 0 ]] && [[ "$(pyq "$s" 'all(v["status"]=="ok" or (v["status"] in ("gap","skipped") and len(v["reason"])>0) for k,v in d["steps"].items() if k in ("decided_not_built","digest","reviewed_unmerged","open_intakes")) and all(v["status"]=="ok" or (v["status"]=="gap" and len(v["reason"])>0) for k,v in d["steps"].items() if k not in ("decided_not_built","digest","reviewed_unmerged","open_intakes"))')" == True ]] \
     && [[ "$(pyq "$s" 'd["steps"]["desk_refresh"]["status"] in ("ok","gap")')" == True ]]; } \
     && okay "invalid output bytes from dws and dbi (exit $mode) leave the tick at exit 0 with a status" \
     || miss "invalid-byte: a step printing a non-UTF-8 byte (exit $mode) failed the tick or left no status (rc $rc: $(head -c 160 "$d/err" 2>/dev/null))"
