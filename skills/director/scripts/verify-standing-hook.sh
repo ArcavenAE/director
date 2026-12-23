@@ -308,9 +308,9 @@ status 5 '{"drain": true, "desk_read": true, "dashboard": true}' '[]'
 [[ "$(loopline)" == "loop: tick 5m ago; due: drain, desk_read, dashboard" ]] && ok "all three due" || bad "all due" "$(loopline)"
 
 # seats not live: only a present cue that is not live; the cap is three
-status 5 "$NODUE" '[{"id":"a1","cue":"live","cue_reason":""},{"id":"b2","cue":"unverified","cue_reason":"no nonce echo after self-test"},{"id":"c3","cue":"","cue_reason":""}]'
+status 5 "$NODUE" '[{"id":"a1","cue":"live","cue_reason":"","cue_bound":"yes"},{"id":"b2","cue":"unverified","cue_reason":"no nonce echo after self-test","cue_bound":"starting"},{"id":"c3","cue":"","cue_reason":"","cue_bound":"n/a"}]'
 [[ "$(loopline)" == "loop: tick 5m ago; due: nothing; seats not live: b2 (no nonce echo after self-test)" ]] && ok "a live seat and one with no cue are not listed; an unverified one is, with its reason" || bad "seats not live" "$(loopline)"
-status 5 "$NODUE" '[{"id":"s1","cue":"unverified","cue_reason":"r1"},{"id":"s2","cue":"unverified"},{"id":"s3","cue":"failed","cue_reason":"r3"},{"id":"s4","cue":"unverified"},{"id":"s5","cue":"unverified"}]'
+status 5 "$NODUE" '[{"id":"s1","cue":"unverified","cue_reason":"r1","cue_bound":"starting"},{"id":"s2","cue":"unverified","cue_bound":"starting"},{"id":"s3","cue":"failed","cue_reason":"r3","cue_bound":"starting"},{"id":"s4","cue":"unverified","cue_bound":"starting"},{"id":"s5","cue":"unverified","cue_bound":"starting"}]'
 [[ "$(loopline)" == "loop: tick 5m ago; due: nothing; seats not live: s1 (r1), s2, s3 (r3), +2 more" ]] && ok "more than three seats not live: three, then +n more" || bad "seat cap" "$(loopline)"
 
 # cue not bound (aae-orc-0tr7z): the tick's cue_bound words; a never-bound seat is named once, under its own label
@@ -325,6 +325,9 @@ pstatus ok '[{"id":"n1","cue":"stalled","cue_bound":"no"},{"id":"n2","cue":"unve
 [[ "$(loopline)" == "loop: tick 5m ago; due: nothing; cue not bound: n1, n2, n3, +1 more" ]] && ok "more than three unbound seats: three, then +n more" || bad "unbound cap" "$(loopline)"
 pstatus gap '[]'
 [[ "$(loopline)" == "loop: tick 5m ago; due: nothing; cue not judged: presence not read" ]] && ok "an unread roster says the cue was not judged" || bad "unread roster" "$(loopline)"
+
+pstatus ok '[{"id":"o1","cue":"unverified","cue_reason":"r"},{"id":"o2","cue":"live"}]'
+[[ "$(loopline)" == "loop: tick 5m ago; due: nothing; cue not bound: unknown (the status has no cue_bound; the tick is older); seats not live: o1 (r)" ]] && ok "a status from an older tick says the cue was not judged, as director doctor does" || bad "older tick" "$(loopline)"
 
 # placement: the loop line sits right after the stalled-ideas line; the waiting line stays last
 status 5 "$NODUE" '[]'

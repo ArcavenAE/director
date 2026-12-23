@@ -116,7 +116,7 @@ same hook-quiet status-quiet && [[ -s "$root/hook-quiet.out" ]] && ok "matches-h
 # matches-hook with a loop-status.json present (the loop line, a seat not live)
 loopd="$root/state-loop"; mkdir -p "$loopd"
 ran="$("$PY" -I -c 'import datetime as d;print((d.datetime.now(d.timezone.utc)-d.timedelta(minutes=150,seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
-printf '{"schema": 1, "ran_at": "%s", "steps": {}, "due": {"drain": true, "desk_read": false, "dashboard": false}, "seats": [{"id":"b2","cue":"unverified","cue_reason":"no nonce echo after self-test"}]}\n' "$ran" >"$loopd/loop-status.json"
+printf '{"schema": 1, "ran_at": "%s", "steps": {}, "due": {"drain": true, "desk_read": false, "dashboard": false}, "seats": [{"id":"b2","cue":"unverified","cue_reason":"no nonce echo after self-test","cue_bound":"starting"}]}\n' "$ran" >"$loopd/loop-status.json"
 cap hook-loop "$loopd" "$H"
 cap status-loop "$loopd" "$L" status
 same hook-loop status-loop && grep -q '^loop: tick 2h ago (stale, over 90m); due: drain; seats not live: b2' "$root/hook-loop.out" \
