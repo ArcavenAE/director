@@ -50,8 +50,9 @@
 # one does not; the PROCEED line counts only the checks that ran.
 #
 # A check list the guard cannot read STOPs before any of that, with or without the flag:
-# every entry is a check-run with a name and a status or a status context with a context
-# and a state, and a jq read of the list that fails is a failed read. PROCEED says that
+# every entry is a check-run with a name, a status GitHub defines and a conclusion that is
+# text, null or absent (SUCCESS, NEUTRAL and SKIPPED only when COMPLETED), or a status
+# context with a context and a state, and a jq read of the list that fails is a failed read. PROCEED says that
 # some check passed, not that the tests ran.
 #
 # Operator merge exclusions (R-153) are checked first. The exclusion records are
@@ -231,11 +232,15 @@ head_sha="$(field headRefOid)"
 jq -e '.statusCheckRollup | type == "array"' >/dev/null <<<"$json" \
   || stop "the check rollup is not a list; cannot read the checks"
 # Only the two shapes gh returns, each with the fields the reads below use.
+# A check still running has an empty conclusion: readable, and not passing below.
 jq -e 'def named($k): (.[$k] | type) == "string" and (.[$k] | length) > 0;
+  def agrees: (.conclusion == null or (.conclusion | type) == "string")
+    and (.status | IN("REQUESTED","QUEUED","IN_PROGRESS","COMPLETED","WAITING","PENDING"))
+    and ((.conclusion | IN("SUCCESS","NEUTRAL","SKIPPED") | not) or .status == "COMPLETED");
   all(.statusCheckRollup[]; type == "object" and
-    ((.__typename == "CheckRun" and named("name") and named("status"))
+    ((.__typename == "CheckRun" and named("name") and agrees)
      or (.__typename == "StatusContext" and named("context") and named("state"))))' >/dev/null <<<"$json" \
-  || stop "cannot read the checks: an entry is not a check-run with a name and a status, or a status context with a context and a state"
+  || stop "cannot read the checks: an entry is not a check-run with a name and a known status and conclusion that agree, or a status context with a context and a state"
 # Every read below stops if jq fails: an empty answer would read as "nothing failed".
 unread() { stop "cannot read the checks: jq failed on the $1"; }
 not_passing="$(jq -r '.statusCheckRollup[]
