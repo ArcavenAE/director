@@ -2197,6 +2197,25 @@ else
   bad "beadle-refresh-b cast" "$(cat "$root/out/stderr")"
 fi
 
+# --- ci-red-sweep: the scheduled daily sweep role ------------------------------
+# Same class as beadle-board-refresh: without a row it falls through to
+# WROLE=$MARVEL_ROLE, there is no role named ci-red-sweep, and slice.sh exits 1
+# with "no role 'ci-red-sweep'". Its scope comes from the manifest's CAST_SCOPE,
+# so the row carries none.
+if cast ci-red-sweep "${GLOBAL_ON[@]}"; then
+  grep -qx "stub slice for worker" "$root/out/claude.args" \
+    && ok "ci-red-sweep: slices the worker role" \
+    || bad "ci-red-sweep: slices the worker role" "$(grep -o 'stub slice for [^ ]*' "$root/out/claude.args" | head -1)"
+  grep -q "recorded by the supervisor" "$root/out/claude.args" \
+    && bad "ci-red-sweep: carries a cast scope it should not" \
+    || ok "ci-red-sweep: no cast scope"
+  has_env DIRECTOR_GLOBAL_ROLE claude.env \
+    && bad "ci-red-sweep: leaked a global role" \
+    || ok "ci-red-sweep: the global levers are cleared like any worker"
+else
+  bad "ci-red-sweep cast" "$(cat "$root/out/stderr")"
+fi
+
 # --- renovate-lane: the scheduled Renovate role --------------------------------
 # Same class as beadle-board-refresh: without a row it falls through to
 # WROLE=$MARVEL_ROLE, there is no role named renovate-lane, and slice.sh exits 1.
