@@ -278,6 +278,15 @@ done
 # The total count is read only with no success and no flag.
 fixture; view OPEN false CLEAN "[$SKIPPED_RUN]" > "$fx/view.json"
 JQ_FAIL='.statusCheckRollup | length' expect_stop "the total count fails: STOP" "cannot read the checks"
+excl() { printf '{"kind":"exclusion","repo":"%s","label":"%s"}\n' "$1" "$2"; }
+# The label-name, change-request and check-suite time reads each STOP when jq fails (aae-orc-1nitd).
+fixture; LABELS="acu.update" view OPEN false CLEAN > "$fx/view.json"; excl org/repo "acu.update" > "$fx/rulings.jsonl"
+JQ_FAIL='.labels[].name' expect_stop "a failed label-name read: STOP" "jq failed"
+fixture; REVIEWS="$GOOD_REVIEW,$(review other CHANGES_REQUESTED 2026-09-28T12:00:00Z)" view OPEN false CLEAN > "$fx/view.json"
+JQ_FAIL='select(.state == "CHANGES_REQUESTED")' expect_stop "a failed change-request read: STOP" "jq failed"
+fixture; REVIEWS="$(review reviewer APPROVED 2026-09-28T10:30:00Z)" view OPEN false CLEAN > "$fx/view.json"
+suites 2026-09-28T11:00:00Z > "$fx/suites.json"
+JQ_FAIL='.check_suites[].created_at' expect_stop "a failed check-suite time read: STOP" "jq failed"
 fixture; rc=0; guard --allow-no-checks --allow-no-checks org/repo 7 || rc=$?
 [[ $rc -eq 2 ]] && ok "--allow-no-checks twice is a usage error" || bad "allow-no-checks twice" "rc=$rc $(cat "$fx/out")"
 fixture; view OPEN false CLEAN "[$SUCCESS_RUN,$SKIPPED_RUN]" > "$fx/view.json"
@@ -402,7 +411,6 @@ fixture; echo '{"state":"OPEN","isDraft":false,"mergeStateStatus":"CLEAN","baseR
 expect_stop "a view with no reviews field: STOP" "reviews"
 
 # --- operator merge exclusions (R-153) ---------------------------------------------
-excl() { printf '{"kind":"exclusion","repo":"%s","label":"%s"}\n' "$1" "$2"; }
 
 fixture; LABELS="acu.update" view OPEN false CLEAN > "$fx/view.json"; excl org/repo "acu.update" > "$fx/rulings.jsonl"
 expect_stop "an excluded PR (repo and label match): STOP naming the exclusion" "excluded"
