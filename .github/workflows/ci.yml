@@ -150,14 +150,21 @@ jobs:
         run: |
           set -uo pipefail
           failed=()
+          ran=0
           for f in skills/director/scripts/verify-*.sh scripts/verify-skill-ledger.sh; do
             group=rest
             [[ "$f" == */verify-freebusy.sh ]] && group=freebusy
             [[ "$group" == "$GROUP" ]] || continue
+            ran=$((ran + 1))
             echo "::group::${f}"
             if bash "$f"; then echo "ok ${f}"; else echo "::error file=${f}::${f} failed"; failed+=("$f"); fi
             echo "::endgroup::"
           done
+          # A renamed script would leave its leg empty and green.
+          if (( ran == 0 )); then
+            echo "::error::no verifier ran in group ${GROUP}"
+            exit 1
+          fi
           if (( ${#failed[@]} )); then
             printf 'failed: %s\n' "${failed[@]}"
             exit 1
