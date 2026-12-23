@@ -23,6 +23,19 @@ home="$root/home"
 out="$root/out"
 mkdir -p "$out"
 
+# Put a checkout's cast-launch fixtures into a scratch tree: copy_fixtures <from> <to>.
+# Tracked files only: the scratch repo has no .gitignore, so an untracked file would be committed there.
+copy_fixtures() { git -C "$1" ls-files -z sim/twin/fixtures | tar -C "$1" --null -T - -cf - | tar -C "$2" -xf -; }
+
+# An untracked file beside the fixtures (a .DS_Store) must not reach the source repo.
+stray="$root/stray"; mkdir -p "$stray/sim/twin/fixtures" "$root/stray-out"
+git init -q "$stray"; echo a >"$stray/sim/twin/fixtures/tracked"; git -C "$stray" add -A
+echo x >"$stray/sim/twin/fixtures/.DS_Store"
+copy_fixtures "$stray" "$root/stray-out"
+[[ -f "$root/stray-out/sim/twin/fixtures/tracked" && ! -e "$root/stray-out/sim/twin/fixtures/.DS_Store" ]] \
+  && ok "only tracked fixtures are copied into the source repo" \
+  || bad "an untracked file beside the fixtures was copied"
+
 # --- the source repo ----------------------------------------------------------
 # Commit A is this checkout's launcher and verify, so the verify step during
 # install runs the real verify against the real launcher as installed.
@@ -31,6 +44,7 @@ g() { git -C "$src" -c user.name=verify -c user.email=verify@example.invalid "$@
 mkdir -p "$src/sim/twin"
 git init -q -b main "$src"
 cp "$repo/sim/twin/cast-launch.sh" "$repo/sim/twin/cast-stubs.sh" "$repo/sim/twin/dismiss-devch" "$repo/sim/twin/claude-bedrock-launch" "$repo/sim/twin/verify-cast-launch.sh" "$src/sim/twin/"
+copy_fixtures "$repo" "$src"
 g add -A && g commit -q -m A
 A="$(g rev-parse HEAD)"
 echo "# change B" >> "$src/sim/twin/cast-launch.sh"
@@ -42,6 +56,13 @@ g switch -q -c bad
 g commit -q -am C
 C="$(g rev-parse HEAD)"
 g switch -q main
+
+# The verify that runs at install reads files under sim/twin/fixtures, so the source repo has to carry them all.
+want="$(git -C "$repo" ls-files sim/twin/fixtures)"
+got="$(g ls-tree -r --name-only "$A" sim/twin/fixtures)"
+[[ -n "$want" && "$got" == "$want" ]] \
+  && ok "the source repo carries every tracked file under sim/twin/fixtures" \
+  || bad "the source repo lacks fixtures" "$(printf '%s\n' "$want" | grep -c .) tracked, $(printf '%s\n' "$got" | grep -c .) in the source repo"
 
 # Run the installer with a controlled environment.
 di() {
