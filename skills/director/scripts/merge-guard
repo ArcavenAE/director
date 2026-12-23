@@ -49,6 +49,11 @@
 # --allow-no-checks)". Beside a SUCCESS, a NEUTRAL check-run counts as ran and a SKIPPED
 # one does not; the PROCEED line counts only the checks that ran.
 #
+# A check list the guard cannot read STOPs before any of that, with or without the flag:
+# every entry is a check-run with a name and a status or a status context with a context
+# and a state, and a jq read of the list that fails is a failed read. PROCEED says that
+# some check passed, not that the tests ran.
+#
 # Operator merge exclusions (R-153) are checked first. The exclusion records are
 # read before gh is asked anything, from rulings.jsonl (MERGE_GUARD_RULINGS,
 # default $DIRECTOR_STATE/rulings.jsonl, DIRECTOR_STATE default
@@ -225,24 +230,32 @@ head_sha="$(field headRefOid)"
 # SUCCESS. Anything else, including a run still going, stops.
 jq -e '.statusCheckRollup | type == "array"' >/dev/null <<<"$json" \
   || stop "the check rollup is not a list; cannot read the checks"
+# Only the two shapes gh returns, each with the fields the reads below use.
+jq -e 'def named($k): (.[$k] | type) == "string" and (.[$k] | length) > 0;
+  all(.statusCheckRollup[]; type == "object" and
+    ((.__typename == "CheckRun" and named("name") and named("status"))
+     or (.__typename == "StatusContext" and named("context") and named("state"))))' >/dev/null <<<"$json" \
+  || stop "cannot read the checks: an entry is not a check-run with a name and a status, or a status context with a context and a state"
+# Every read below stops if jq fails: an empty answer would read as "nothing failed".
+unread() { stop "cannot read the checks: jq failed on the $1"; }
 not_passing="$(jq -r '.statusCheckRollup[]
   | if .__typename == "StatusContext" then
       select(.state != "SUCCESS") | "\(.context) \(.state)"
     else
       select((.conclusion // "") as $c | ["SUCCESS","NEUTRAL","SKIPPED"] | index($c) | not)
       | "\(.name) \(.conclusion // .status)"
-    end' <<<"$json")"
+    end' <<<"$json")" || unread "failed-check list"
 [[ -z "$not_passing" ]] || stop "checks not passing: $(tr '\n' ';' <<<"$not_passing" | sed 's/;$//')"
 # A SKIPPED check-run passes but did not run (director ruling 01M8Z5FS69).
-nchecks="$(jq '[.statusCheckRollup[] | select((.__typename == "StatusContext") or ((.conclusion // "") != "SKIPPED"))] | length' <<<"$json")"
+nchecks="$(jq '[.statusCheckRollup[] | select((.__typename == "StatusContext") or ((.conclusion // "") != "SKIPPED"))] | length' <<<"$json")" || unread "count of checks that ran"
 # NEUTRAL alone does not show that anything was tested, so one SUCCESS is required (aae-orc-z73jw).
-nsuccess="$(jq '[.statusCheckRollup[] | select((.__typename == "StatusContext") or (.conclusion == "SUCCESS"))] | length' <<<"$json")"
+nsuccess="$(jq '[.statusCheckRollup[] | select((.__typename == "StatusContext") or (.conclusion == "SUCCESS"))] | length' <<<"$json")" || unread "count of checks that passed"
 if [[ "$nsuccess" -gt 0 ]]; then
   checks_note="$nchecks check(s) passing"
 elif [[ -n "$allow_no_checks" ]]; then
   checks_note="no check ran (allowed by --allow-no-checks)"
 else
-  ntotal="$(jq '.statusCheckRollup | length' <<<"$json")"
+  ntotal="$(jq '.statusCheckRollup | length' <<<"$json")" || unread "count of checks"
   stop "no check ran: $ntotal check(s) reported and none succeeded (empty, SKIPPED or NEUTRAL is not a pass). For a repo with no CI by design, pass --allow-no-checks"
 fi
 
