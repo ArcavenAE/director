@@ -16,7 +16,9 @@ var busUserName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 // covers it. Empty means the client library's default: no user name, a creds
 // file (which wins over the user in natsAuthOption), or a name that cannot be a
 // subject token. Sessions that share a bus user share the prefix; the library
-// adds a token of its own for each connection.
+// adds a token of its own for each connection. A user written inside NATS_URL
+// wins over DIRECTOR_NATS_USER when connecting and is not read here, so the
+// inbox then carries the name of a user that did not connect.
 func ownInboxPrefix() string {
 	user := os.Getenv("DIRECTOR_NATS_USER")
 	if os.Getenv("DIRECTOR_NATS_CREDS") != "" || !busUserName.MatchString(user) {

@@ -38,9 +38,12 @@ Broker credentials, all optional. Unset means an anonymous connection.
 With a user name set and no creds file, the shim's replies arrive on an inbox of
 its own, `_INBOX.<user>.` with any dot in the user name written as `~`, which a
 grant on `_INBOX.>` covers. Otherwise it uses the client library's `_INBOX.`.
+A user written inside `NATS_URL` wins over `DIRECTOR_NATS_USER` when connecting,
+and the inbox is still named for the variable, so set the user in one place.
 `cmd/director-mcp/bus-calls.tsv` lists the JetStream and KV calls the shim makes
-and the stream or bucket each one names; a test fails when the code and the list
-disagree.
+and the stream or bucket each one names. A test fails when a function's calls or
+their count differ from the list. It does not check the stream or bucket column,
+which is kept by hand.
 
 The global tier (R-86). Off unless the first is set; with it set the other
 two are required. The role is one of exactly two words.

@@ -2,8 +2,9 @@ package main
 
 // bus-calls.tsv lists every call this package makes on the nats.go and
 // jetstream APIs that can put something on the wire, with the stream or bucket
-// it names. These tests type-check the package's own sources and fail when the
-// code and the list disagree.
+// it names. These tests type-check the package's own sources and fail when a
+// function's calls, or their count, differ from the list. The stream or bucket
+// column is not checked against the code; it is kept by hand.
 
 import (
 	"bytes"
@@ -189,7 +190,8 @@ func busCallDrift(found, listed map[string]int) []string {
 
 func TestEveryBusCallHasARowOnTheList(t *testing.T) {
 	for _, d := range busCallDrift(busCalls(t), listedBusCalls(t)) {
-		t.Errorf("bus call not matching %s: %s", busCallsFile, d)
+		t.Errorf("bus call not matching %s: %s. Add, remove or recount the row for that function and call, "+
+			"and read the call site for its stream or bucket, which no test checks", busCallsFile, d)
 	}
 }
 
