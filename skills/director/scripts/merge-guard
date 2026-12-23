@@ -165,7 +165,7 @@ view
 jq -e '(.labels | type == "array") and all(.labels[]; (.name | type == "string") and (.name | length) > 0)' >/dev/null <<<"$json" \
   || stop "the view has no readable label list (labels missing, not a list, or a label with no name); cannot tell whether an operator exclusion applies (R-153)"
 if [[ -n "$excl" ]]; then
-  # Read the names first: inside a process substitution a failed jq read as no label (R-153).
+  # Read the names first, so that a failed read stops before any label is matched (R-153).
   lnames="$(jq -r '.labels[].name' <<<"$json")" \
     || stop "cannot read the labels: jq failed; cannot tell whether an operator exclusion applies (R-153)"
   shopt -s nocasematch
