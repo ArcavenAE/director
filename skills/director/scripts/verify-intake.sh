@@ -181,16 +181,21 @@ DWS_NOW=2026-10-19T13:00:00Z "$SNAP" write --cards "$root/c1.json" --reported 2 
 # --- the join -----------------------------------------------------------------------------------------
 "$DWS" asks --json >"$root/j1"; "$DWS" asks --json >"$root/j2"
 cmp -s "$root/j1" "$root/j2" && ok "the join gives the same bytes twice" || bad "same bytes twice"
-python3 - "$root/j1" "$slug" <<'P' && ok "I-1 joins its card, answer time, relay entry and row; I-2 shows none, never omitted" || bad "the join rows" "$(cat "$root/j1")"
+python3 - "$root/j1" "$slug" <<'P' && ok "I-1 joins its card, answer time, relay entry, last relay time and row; I-2 shows none, never omitted" || bad "the join rows, with last_relay and last_relay_at" "$(cat "$root/j1")"
 import json, sys
+import re, os
 j = json.load(open(sys.argv[1]))
+relay_at = re.search(r"^## R-1 \(([^)]+)\)", open(os.environ["RELAY_LOG"]).read(), re.M).group(1)
 assert j == [
- {"answered_at": "2026-10-19T11:30:00Z", "ask_id": "I-1", "closed": "none", "card": sys.argv[2], "received_at": "2026-10-19T08:00:00Z", "relay": "R-1", "row": "slug-a"},
- {"answered_at": "none", "ask_id": "I-2", "closed": "none", "card": "none", "received_at": "2026-10-19T09:00:00Z", "relay": "none", "row": "none"}], j
+ {"answered_at": "2026-10-19T11:30:00Z", "ask_id": "I-1", "closed": "none", "card": sys.argv[2], "received_at": "2026-10-19T08:00:00Z", "relay": "R-1", "row": "slug-a", "last_relay": "R-1", "last_relay_at": relay_at},
+ {"answered_at": "none", "ask_id": "I-2", "closed": "none", "card": "none", "received_at": "2026-10-19T09:00:00Z", "relay": "none", "row": "none", "last_relay": "none", "last_relay_at": "none"}], j
 P
 tab="$("$DWS" asks)"
 [[ "$(printf '%s\n' "$tab" | sed -n 1p | awk '{print NF}')" == 7 && "$(printf '%s\n' "$tab" | sed -n 3p | tr -s ' ')" == "I-2 2026-10-19T09:00:00Z none none none none none" ]] && ok "the table prints seven columns and none for a blank" || bad "the table" "$tab"
 "$DWS" asks >"$root/t2"; [[ "$tab" == "$(cat "$root/t2")" ]] && ok "the table gives the same bytes twice" || bad "table bytes"
+mkdir -p "$root/torn-state"; printf '{"ask_id":"I-1","received_at":"2026-10-19T08:00:00Z","text":"a","source":"operator"}\n{"ask_id":\n' >"$root/torn-state/asks.jsonl"
+DIRECTOR_STATE="$root/torn-state" "$DWS" asks --json >"$root/torn.out" 2>"$root/torn.err"
+grep -q 'asks.jsonl: 1 unreadable line' "$root/torn.err" && grep -q '"ask_id": "I-1"' "$root/torn.out" && ok "a damaged asks.jsonl line is counted on stderr and the rest still join" || bad "a damaged asks line is reported" "$(cat "$root/torn.err")"
 mkdir -p "$root/empty-state"
 [[ "$(DIRECTOR_STATE="$root/empty-state" "$DWS" asks --json)" == "[]" ]] && ok "with no asks the join is an empty list" || bad "empty join"
 
@@ -289,6 +294,36 @@ export DIRECTOR_STATE="$saved_state"
   [[ "$(nlines "$DIRECTOR_STATE/asks.jsonl")" == "$n0" ]] && ok "a refused --ws writes no ask" || bad "refused --ws wrote an ask"
   if printf 'z\n' | "$DWS" intake --text-file - --ws target-ws --no-row >/dev/null 2>&1; then bad "--ws with --no-row is refused"; else ok "--ws with --no-row is refused"; fi
 }
+export DIRECTOR_STATE="$saved_state"
+
+# --- close kinds written before the vocabulary was fixed (done, noted) read as answered, flagged legacy ---------
+export DIRECTOR_STATE="$root/legacy-state"; mkdir -p "$DIRECTOR_STATE"
+{ printf '{"ask_id":"I-%s","received_at":"2026-10-19T08:00:00Z","text":"a","source":"operator"}\n' 1 2 3 4 5 6
+  printf '{"event":"close","ask_id":"I-%s","closed_at":"2026-10-19T09:00:00Z","as":"%s"}\n' 1 done 2 noted 3 answered 4 carded 5 whatever
+} >"$DIRECTOR_STATE/asks.jsonl"
+legacy_before="$(shasum -a 256 <"$DIRECTOR_STATE/asks.jsonl")"
+"$DWS" asks --json >"$root/legacy.json" 2>"$root/legacy.err"
+python3 -I - "$root/legacy.json" <<'P' && ok "legacy done and noted closes read as answered and are flagged; current kinds are as before" || bad "legacy close kinds" "$(cat "$root/legacy.json")"
+import json,sys
+got=[(e["ask_id"],e["closed"],e.get("closed_legacy")) for e in json.load(open(sys.argv[1]))]
+assert got==[("I-1","answered","done"),("I-2","answered","noted"),("I-3","answered",None),("I-4","carded",None),("I-5","none",None),("I-6","none",None)], got
+P
+"$DWS" asks >"$root/legacy.txt" 2>/dev/null
+grep -q 'I-1 .*answered (legacy)' "$root/legacy.txt" && ! grep -q 'I-3 .*legacy' "$root/legacy.txt" && ok "the text table flags only a legacy close" || bad "legacy table" "$(cat "$root/legacy.txt")"
+"$DWS" ask-close I-1 --as done >/dev/null 2>&1 && bad "ask-close refuses a legacy kind" || ok "ask-close refuses a legacy kind"
+[[ "$(shasum -a 256 <"$DIRECTOR_STATE/asks.jsonl")" == "$legacy_before" ]] && ok "reading legacy closes writes nothing to asks.jsonl" || bad "asks.jsonl changed"
+
+# An ask with more than one close row shows the last row in the file of a known or legacy kind, whatever its
+# closed_at: I-4's last row is the earlier one by time.
+export DIRECTOR_STATE="$root/latest-state"; mkdir -p "$DIRECTOR_STATE"
+for n in 1 2 3 4; do printf '{"ask_id":"I-%s","received_at":"2026-10-19T08:00:00Z","source":"operator","text":"ask %s"}\n' "$n" "$n"; done >"$DIRECTOR_STATE/asks.jsonl"
+printf '{"event":"close","ask_id":"I-%s","closed_at":"2026-10-19T0%s:00:00Z","as":"%s"}\n' 1 8 done 1 9 carded 2 8 answered 2 9 noted 3 8 carded 3 9 whatever 4 9 answered 4 8 carded >>"$DIRECTOR_STATE/asks.jsonl"
+"$DWS" asks --json >"$root/latest.json" 2>"$root/latest.err"
+python3 -I - "$root/latest.json" <<'P' && ok "the last close row in the file is the one shown, and an unknown kind replaces nothing" || bad "last close in the file wins" "$(cat "$root/latest.json")"
+import json,sys
+got=[(e["ask_id"],e["closed"],e.get("closed_legacy")) for e in json.load(open(sys.argv[1]))]
+assert got==[("I-1","carded",None),("I-2","answered","noted"),("I-3","carded",None),("I-4","carded",None)], got
+P
 export DIRECTOR_STATE="$saved_state"
 
 echo "$pass passed, $fail failed"

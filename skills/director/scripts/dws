@@ -50,12 +50,14 @@ ask to that open row; --no-row writes the ask alone. If the row cannot be writte
 command exits 1 saying so.
 `dws ask-close I-<n> --as answered|carded|not-an-ask|superseded|folded [--ref R] [--reason T]` records how it ended (a not-an-ask
 needs a reason; superseded and folded need a --ref naming what replaced or absorbed the ask; there is no relayed kind, so a relayed ask is closed by hand with --as answered --ref); the close
-is a row with an event key in the same file and mints nothing, and `dws asks` shows it in a closed column.
+is a row with an event key in the same file and mints nothing, and `dws asks` shows it in a closed column. A close row of kind done or noted, written
+before these kinds were fixed, reads as answered and is flagged legacy (closed_legacy in --json).
 The id then travels: relay-log append --ask I-<n> [--kind K], card-ingest parse --intake I-<n>
 (desk-snapshot keeps it per card), and an intake:I-<n> link on a row (a typed link, set with
 `link` or `open --link`; the name differs from ask:, which is a Desk card id). `dws asks
-[--json]` joins them, one row per ask: ask, received_at, card, answered_at, relay, row. A
-blank is "none"; the join writes nothing and gives the same bytes for the same files.
+[--json]` joins them, one row per ask: ask, received_at, card, answered_at, relay, row; --json also
+gives closed, last_relay and last_relay_at. A blank is "none"; the join writes nothing and gives the
+same bytes for the same files. A line of asks.jsonl it cannot read is counted on stderr.
 
 K13: `--blocked operator` needs `--ask <card id>`, and refuses unless that card is
 open in a Desk snapshot no older than THRESHOLD_HOURS["desk snapshot"] hours. A
@@ -1028,6 +1030,31 @@ WS_FIELD = re.compile(r"^\*\*Workstream:\*\* (.+)$")
 INTAKE_FIELD = re.compile(r"^\*\*Intake:\*\* (I-[0-9]+)$")
 
 
+def lost_intake_entries(lines):
+    """The R- ids of entries that name an intake but cannot be trusted: a heading or Intake line not in writer
+    form, whose intake read_relay drops, or a stamp that is no calendar time."""
+    lost = []
+    for i, line in enumerate(lines):
+        if not line.startswith("## R-"):
+            continue
+        intake = damaged = False
+        for nxt in lines[i + 1:i + 4]:
+            if nxt.startswith(("**Text, verbatim:**", "## ")):
+                break
+            if nxt.lstrip().lower().startswith("**intake"):
+                intake, damaged = True, damaged or not INTAKE_FIELD.match(nxt)
+        if not intake:
+            continue
+        m = RELAY_HEAD.match(line)
+        try:
+            if not m or damaged:
+                raise ValueError
+            time.strptime(m.group(2), "%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            lost.append(line[3:].split()[0])
+    return lost
+
+
 def configured_primary():
     """The primary checkout the install is configured with: $DIRECTOR_PRIMARY_CHECKOUT, else the first line of
     $DIRECTOR_HOME/primary-checkout. The installed copies live under lib/skill-scripts/<id>/, with no checkout above
@@ -1065,7 +1092,7 @@ def read_relay():
     form), outcomes, legacy (headings that begin '## R-' and are not in writer form) and
     newest. The read is under a shared flock on relay-log's own lock file, with a timeout:
     a writer holds it exclusively while it numbers and appends."""
-    out = {"ok": False, "why": "", "entries": {}, "outcomes": [], "legacy": 0, "newest": None}
+    out = {"ok": False, "why": "", "entries": {}, "outcomes": [], "legacy": 0, "newest": None, "lost_intakes": []}
     path = relay_path()
     if not path:
         out["why"] = "no relay log path (set RELAY_LOG, DIRECTOR_PRIMARY_CHECKOUT or $DIRECTOR_HOME/primary-checkout)"
@@ -1101,6 +1128,7 @@ def read_relay():
         if lock is not None:
             lock.close()
     lines = text.split("\n")
+    out["lost_intakes"] = lost_intake_entries(lines)
     for i, line in enumerate(lines):
         m = RELAY_HEAD.match(line)
         if m:
@@ -1384,10 +1412,14 @@ def read_asks(path=None):
 
 CLOSE_KINDS = ("answered", "carded", "not-an-ask", "superseded", "folded")
 REF_KINDS = ("superseded", "folded")
+# Kinds written before CLOSE_KINDS was fixed. They were real closes, so they are read as these; ask-close
+# does not accept them, and the rows are left as written.
+LEGACY_CLOSE_KINDS = {"done": "answered", "noted": "answered"}
 
 
 def read_closes(path=None):
-    """The close records by ask id, the first close of an id winning, torn or malformed lines skipped.
+    """The close records by ask id, torn or malformed lines skipped. With several rows for an ask, the last one in the
+    file of a known or legacy kind wins, whatever its closed_at; `dws asks` and `dws report` both read that row.
     A close is a row with event "close"; it is not an ask and mints nothing."""
     out = {}
     try:
@@ -1400,9 +1432,14 @@ def read_closes(path=None):
                 e = json.loads(line.decode("utf-8"))
             except ValueError:
                 continue
-            if (isinstance(e, dict) and e.get("event") == "close" and isinstance(e.get("ask_id"), str)
-                    and INTAKE_ID.match(e["ask_id"]) and e.get("as") in CLOSE_KINDS):
-                out.setdefault(e["ask_id"], e)
+            if not (isinstance(e, dict) and e.get("event") == "close" and isinstance(e.get("ask_id"), str)
+                    and INTAKE_ID.match(e["ask_id"])):
+                continue
+            kind = e.get("as")
+            if kind in CLOSE_KINDS:
+                out[e["ask_id"]] = e
+            elif isinstance(kind, str) and kind in LEGACY_CLOSE_KINDS:
+                out[e["ask_id"]] = dict(e, **{"as": LEGACY_CLOSE_KINDS[kind], "legacy": kind})
     return out
 
 
@@ -1495,6 +1532,31 @@ def cmd_ask_close(a):
     print(f"{a.ask_id} closed {a.kind}")
 
 
+def unreadable_ask_lines(path=None):
+    """The non-blank lines of asks.jsonl that are neither an ask nor an event, which read_asks skips."""
+    bad = 0
+    try:
+        f = open(path or ASKS, "rb")
+    except FileNotFoundError:
+        return 0
+    with f:
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                e = json.loads(line.decode("utf-8"))
+            except ValueError:
+                bad += 1
+                continue
+            if not (isinstance(e, dict) and isinstance(e.get("ask_id"), str) and INTAKE_ID.match(e["ask_id"])):
+                bad += 1
+            elif "event" in e and (e["event"] != "close" or ("received_at" in e and e.get("as") not in CLOSE_KINDS + tuple(LEGACY_CLOSE_KINDS))):
+                # neither reader takes such a row, so an ask it holds would vanish. A close row of an
+                # unknown kind holds no ask: its ask stays open and listed, so it is not counted
+                bad += 1
+    return bad
+
+
 def cmd_asks(a):
     """One row per ask: id, received_at, card, answer time, relay, row. A blank is 'none'; several
     values join with a comma in sorted order, so the same inputs give the same bytes."""
@@ -1513,11 +1575,18 @@ def cmd_asks(a):
     if not relay["ok"]:
         # stdout stays the join; the reader of it (standing-hook) must not take "none" for a fact
         print(f"dws asks: relay log not read ({relay['why']}); every relay column reads none", file=sys.stderr)
-    relays_of = {}
+    elif relay["lost_intakes"]:
+        print(f"dws asks: relay log partly read: cannot trust the intake entries {', '.join(relay['lost_intakes'])}",
+              file=sys.stderr)
+    relays_of, last_relay = {}, {}
     for n, es in relay["entries"].items():
         for e in es:
             if e.get("intake"):
                 relays_of.setdefault(e["intake"], []).append(n)
+                last_relay[e["intake"]] = max(last_relay.get(e["intake"], ("", 0)), (e["stamp"], n))
+    skipped = unreadable_ask_lines()
+    if skipped:
+        print(f"dws asks: asks.jsonl: {skipped} unreadable line(s) skipped", file=sys.stderr)
     closes = read_closes()
     rows, _ = fold()
     rows_of = {}
@@ -1533,18 +1602,23 @@ def cmd_asks(a):
         i = e["ask_id"]
         cards = sorted(cards_of.get(i, []))
         times = sorted(answered_at[c] for c in cards if isinstance(answered_at.get(c), str))
+        stamp, n = last_relay.get(i, (NONE, None))
         out.append({"ask_id": i, "received_at": e.get("received_at") or NONE, "card": join(cards),
                     "answered_at": ",".join(times) if times else NONE,
                     "relay": join([f"R-{n}" for n in sorted(set(relays_of.get(i, [])))]),
                     "row": join(sorted(rows_of.get(i, []))),
+                    "last_relay": f"R-{n}" if n is not None else NONE, "last_relay_at": stamp,
                     "closed": closes[i]["as"] if i in closes else NONE})
+        if i in closes and closes[i].get("legacy") in LEGACY_CLOSE_KINDS:
+            out[-1]["closed_legacy"] = closes[i]["legacy"]
     if a.json:
         json.dump(out, sys.stdout, indent=2, ensure_ascii=False, sort_keys=True)
         print()
         return
     cols = ("ask", "received_at", "card", "answered_at", "relay", "row", "closed")
     keys = ("ask_id", "received_at", "card", "answered_at", "relay", "row", "closed")
-    table = [cols] + [tuple(r[k] for k in keys) for r in out]
+    table = [cols] + [tuple(r[k] + (" (legacy)" if k == "closed" and "closed_legacy" in r else "") for k in keys)
+                      for r in out]
     widths = [max(len(c[i]) for c in table) for i in range(len(cols))]
     for row in table:
         print("  ".join(c.ljust(w) for c, w in zip(row, widths)).rstrip())

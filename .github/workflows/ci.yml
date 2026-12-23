@@ -34,9 +34,21 @@ permissions:
 
 jobs:
   go:
-    name: Go (cmd/director-mcp)
+    name: ${{ matrix.name }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
+    # Split in two because the whole suite no longer fits the test timeout. One
+    # pattern, run by one leg and skipped by the other, so no test falls between.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Go (cmd/director-mcp)
+            select: -run
+          - name: Go (cmd/director-mcp, tests from I)
+            select: -skip
+    env:
+      SPLIT_PATTERN: '^Test[A-H]'
     defaults:
       run:
         working-directory: cmd/director-mcp
@@ -88,16 +100,43 @@ jobs:
           bash scripts/verify-go-pin.sh
           scripts/check-go-pin
 
+      - name: Build director-mcp with the release recipe
+        # One matrix leg is enough: both would build the same binary.
+        if: ${{ matrix.select == '-run' }}
+        working-directory: ${{ github.workspace }}
+        # The release builds with the toolchain scripts/build-director-mcp
+        # pins, which can differ from the one setup-go installs from go.mod.
+        # Running the recipe here compiles a pin change before it merges.
+        # It builds only the runner's linux/amd64 target. The release builds
+        # darwin and arm64 too, so a pin failure on those alone still shows
+        # first in the release.
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/release-build/director-mcp"
+          scripts/build-director-mcp --git-dir . --sha "$(git rev-parse HEAD)" --out "$out"
+          go version "$out"
+
       - name: Run go vet
         run: go vet ./...
 
       - name: Run tests with the race detector
-        run: go test ./... -v -count=1 -race -timeout 18m
+        run: go test ./... -v -count=1 -race -timeout 18m "${{ matrix.select }}" "$SPLIT_PATTERN"
 
   skill-verifiers:
-    name: Skill script verifiers
+    name: ${{ matrix.name }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    # Split in two because one job ran close to this limit. verify-freebusy.sh
+    # takes about two fifths of the script time, so it has a leg of its own and
+    # every other script, including a new one, runs in the first leg.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Skill script verifiers
+            group: rest
+          - name: Skill script verifiers (freebusy)
+            group: freebusy
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
@@ -111,14 +150,26 @@ jobs:
       - name: Run each verifier with bash
         # Every skills/director/scripts/verify-*.sh and scripts/verify-skill-ledger.sh,
         # one at a time, all of them even after a failure, so one run shows every miss.
+        env:
+          GROUP: ${{ matrix.group }}
         run: |
           set -uo pipefail
           failed=()
+          ran=0
           for f in skills/director/scripts/verify-*.sh scripts/verify-skill-ledger.sh; do
+            group=rest
+            [[ "$f" == */verify-freebusy.sh ]] && group=freebusy
+            [[ "$group" == "$GROUP" ]] || continue
+            ran=$((ran + 1))
             echo "::group::${f}"
             if bash "$f"; then echo "ok ${f}"; else echo "::error file=${f}::${f} failed"; failed+=("$f"); fi
             echo "::endgroup::"
           done
+          # A renamed script would leave its leg empty and green.
+          if (( ran == 0 )); then
+            echo "::error::no verifier ran in group ${GROUP}"
+            exit 1
+          fi
           if (( ${#failed[@]} )); then
             printf 'failed: %s\n' "${failed[@]}"
             exit 1

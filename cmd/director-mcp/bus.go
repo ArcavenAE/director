@@ -216,11 +216,20 @@ var (
 	dialReconnectWait      = nats.DefaultReconnectWait
 	dialReconnectJitter    = nats.DefaultReconnectJitter
 	dialReconnectJitterTLS = nats.DefaultReconnectJitterTLS
-	// closedReport says that a bus connection ended without being asked to.
-	closedReport = func(name string, err error) {
-		fmt.Fprintf(os.Stderr, "director-mcp: bus connection %s closed: %v\n", name, err)
-	}
 )
+
+// closedReportHook replaces closedReport in a test; production leaves it nil.
+// It is atomic because connection goroutines read it while a test swaps it.
+var closedReportHook atomic.Pointer[func(string, error)]
+
+// closedReport says that a bus connection ended without being asked to.
+func closedReport(name string, err error) {
+	if f := closedReportHook.Load(); f != nil {
+		(*f)(name, err)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "director-mcp: bus connection %s closed: %v\n", name, err)
+}
 
 // dialRing is dial with an error handler that records the broker's publish
 // permission violations in ring (nil keeps none). The violation is delivered
@@ -276,6 +285,9 @@ func dialConn(url string, self Sender, ring *violationRing, shim bool) (*nats.Co
 	}
 	if auth != nil {
 		opts = append(opts, auth)
+	}
+	if prefix := ownInboxPrefix(); prefix != "" {
+		opts = append(opts, nats.CustomInboxPrefix(prefix))
 	}
 	nc, err := nats.Connect(url, opts...)
 	if err != nil {
@@ -556,6 +568,11 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 		b.roleCons = roleCons
 		b.roleLocal = localState{cfg: baseRole, acked: roleFloor, checked: time.Now()}
 	}
+	if spec.set() {
+		b.seedExpiry(0, 0)
+	} else {
+		b.seedExpiry(floor, roleFloor)
+	}
 	b.armInherit(ctx)
 	if spec.set() {
 		b.noteStart(spec.note("local"))
@@ -571,6 +588,31 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 		}
 	}
 	return b, nil
+}
+
+// seedExpiry sets the local expiry position from the durables just made. A
+// predecessor's floor outlives a restart where the new durable's delivered
+// sequence does not, since the server moves it up to the stream's first, so
+// mail that aged out in between shows against the floor. A role seat takes the
+// lower floor. A DIRECTOR_START floor is passed as 0 by the caller.
+func (b *Bus) seedExpiry(floor, roleFloor uint64) {
+	var infos []*jetstream.ConsumerInfo
+	for _, c := range b.localConsumers() {
+		if info := c.CachedInfo(); info != nil {
+			infos = append(infos, info)
+		}
+	}
+	if len(infos) == 0 {
+		return
+	}
+	pos := lowestDelivered(infos)
+	// The lower of whichever floors exist.
+	for _, f := range []uint64{floor, roleFloor} {
+		if f > 0 {
+			pos = min(pos, f)
+		}
+	}
+	b.expiry.seed(pos)
 }
 
 // selfSubjects is what this session's durable reads: its own inbox, and its
@@ -1874,6 +1916,10 @@ type pollResult struct {
 // receiveTiered polls local first, then global, in slices until the budget is
 // spent. With the global tier off it is exactly the old single-tier poll.
 func (b *Bus) receiveTiered(ctx context.Context, timeout time.Duration) (pollResult, error) {
+	// Also here, for a caller that reads without toolWait.
+	if ctx.Value(lookedByCaller{}) == nil {
+		defer b.lookExpiry(ctx)
+	}
 	if b.globalCfg == nil {
 		e, seq, err := b.receive(ctx, timeout)
 		var polled polledTiers

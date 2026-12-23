@@ -10,12 +10,16 @@ $DIRECTOR_STATE/loop-status.json (default $HOME/.director/state):
    "steps": {"<step>": {"status": "ok|skipped|gap", "reason": "<text unless ok>"}},
    "due": {"drain": bool, "desk_read": bool, "dashboard": bool},
    "seats": [{"id", "cue", "cue_reason", "cue_bound"}],
-   "overdue": {"requests": [{"ask", "owner", "line", "age_seconds", "why"}]},
+   "overdue": {"requests": [{"ask", "owner", "line", "age_seconds", "why"}],
+               "reviewed_unmerged": [{"pr", "author", "reviewed_at"}],
+               "intakes": [{"intake", "due_at", "last_relay"}],
+               "unjoined_seats": [{"seat", "cluster", "team", "age_minutes", "class"}]},
+   "unjoined_seats_no_mcp": [<the same rows>],
    "decided_not_built": {"count": N, "rows": [<row objects>]}}      (only when the seed file exists)
 
 Steps, in order: desk_refresh (dws refresh --local), waiting_write (dws waiting write),
 stalled_ideas (dbi --json), presence (director-mcp roster --json), ask_alarms (below),
-decided_not_built (below), digest (below).
+reviewed_unmerged (below), open_intakes (below), unjoined_seats (below), decided_not_built (below), digest (below).
 A step that fails is a gap
 carrying the first line of its error and never fails the tick; a step whose tool is not
 installed beside this script, or not on PATH, is skipped with that reason. A "profile" step
@@ -31,6 +35,37 @@ one. A partial report (a stream the reader could not read) is a gap carrying the
 entry, after the reader_down entry when there are both. In both, any alarms are still carried, and with none overdue.requests is left out, so it never
 reads as zero alarms. The ledger drops a past outage 72 hours after it ends, so the step stays a gap
 that long.
+
+reviewed_unmerged asks GitHub, not the ledger, for PRs that passed review and still wait on a merge.
+It lists an open, non-draft PR by a [loop] watch_authors login, in a repo matching a [loop] watch_repos
+pattern, with a review at the current head by someone other than the author, or by a [loop]
+reviewer_identities login, and whose latest such review is more than 24 hours old. Dismissed and
+pending reviews do not count. A change request made at any head, earlier ones included, blocks
+(stricter than dws waiting, which reads the current head only) until that reviewer approves or it is
+dismissed, so a later COMMENT does not clear it, and while one stands the PR is not listed. gh output
+of another shape is a gap, and a timeout or a rate limit ends the step's calls. A COMMENT that was a fail is listed
+too, since no verdict field exists. With watch_authors or watch_repos absent the step is skipped.
+
+open_intakes reads `dws asks --json`, which joins asks.jsonl and the relay log, and lists each operator
+intake received at or after [loop] intakes_since (a UTC time, 2026-01-31T00:00:00Z) that has no close
+event and is more than 24 hours past the later of its receipt and its last relay entry. A card, a relay
+or a ledger row does not excuse one. Open intakes received before intakes_since are written once to
+$DIRECTOR_STATE/intakes-triage.json and never listed as overdue. An unread relay log, or an absent or empty
+asks.jsonl, is a gap with no list; so is a relay entry naming an intake whose heading, Intake line or stamp cannot be read. A damaged asks.jsonl
+line, or a triage file that cannot be read or written, is a gap that keeps the rows, and the triage file
+is written only from a pass with no such fault. An open
+older intake that the triage file does not hold (intakes_since moved later, for one) is a gap naming
+it, until the file is moved aside and written again. With no intakes_since the step is skipped. It writes nothing to asks.jsonl or the relay log.
+
+unjoined_seats lists seats this cluster's marvel runs that have no roster row. It writes `marvel get
+sessions -o json` (never --all-clusters) and the roster it already read to unjoined-sessions.json and
+unjoined-roster.json in $DIRECTOR_STATE and runs roster-gap over them, with roster-gap-pane reading each
+such seat's pane unless $ROSTER_GAP_PANE names another reader. Every seat at the startup prompt is kept.
+A seat of another class is kept only when created at or after [loop] roster_since (a UTC time), or when
+its age is unknown. "no director MCP configured" seats go to unjoined_seats_no_mcp, not to overdue. A
+seat whose pane was not read and is not listed makes the step a gap with their count, since it may be at
+the prompt; so does a roster-gap GAP line, or a seat line this script cannot read. Readable seats left
+out by roster_since, or for want of it, are counted in the reason. It answers no prompt.
 
 decided_not_built reads $DIRECTOR_STATE/desk/decided-not-built.seed.jsonl, director's file, and
 never writes it. Each non-blank line is a JSON object with a non-empty string "card"; "ruled_at"
@@ -63,12 +98,15 @@ is a gap. Both fall back to the defaults when the profile has no [loop].
 
 It never types into a pane, sends or acks anything on the bus, writes the Desk, runs the
 dashboard writer, merges, relays, answers a card, files a ticket or starts a session. The
-roster and asks reads are reads. TICK_NOW (RFC 3339 UTC) replaces the clock, for the verifier.
+roster, asks and GitHub reads are reads. TICK_NOW (RFC 3339 UTC) replaces the clock, for the verifier.
 """
 import datetime
+import fnmatch
 import json
 import os
+import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -76,6 +114,14 @@ import tempfile
 DEFAULT_TICK_MINUTES = 30
 DESK_READ_HOURS = 24
 DEFAULT_DIGEST_HOURS = 12
+REVIEW_WAIT_HOURS = 24
+INTAKE_WAIT_HOURS = 24
+TRIAGE_NAME = "intakes-triage.json"
+SEAT_LINE = re.compile(r"^roster-gap: ([^/]+)/(\S+) team (.+?) running (?:(\d+) min|age unknown), (.+)$")
+MISSING_TOTAL = re.compile(r" (\d+) without a roster row")
+STARTUP_CLASS = "at the startup prompt"
+NO_MCP_CLASS = "no director MCP configured"
+SEARCH_LIMIT = 200
 CALL_TIMEOUT = 120
 # The self-test's last resend is at 70 s (cmd/director-mcp/cue.go) and the echo takes a model turn, which a
 # long first turn delays, so a seat is not "not bound" until it has been connected this long.
@@ -136,18 +182,23 @@ def run_step(steps, name, tool, args):
 
 
 def read_loop_values(steps):
-    """tick_interval minutes and digest_max_age hours from [loop], else the defaults.
+    """tick_interval minutes, digest_max_age hours and the watch lists from [loop], else the defaults.
     A refused value is recorded by record_profile_gap and its default applies."""
     minutes, hours = DEFAULT_TICK_MINUTES, DEFAULT_DIGEST_HOURS
+    lists = {key: [] for key in ("watch_authors", "watch_repos", "reviewer_identities", "intakes_since", "roster_since")}
     exe = sibling("director-profile")
     if exe is None:
-        return minutes, hours
+        return minutes, hours, lists
     rc, out, err = run([exe, "check"])
     if rc != 0:
         record_profile_gap(steps, "profile not read: %s" % (first_line(err) or "director-profile check failed (exit %s)" % rc))
-        return minutes, hours
+        return minutes, hours, lists
     seen = {}
     for line in out.splitlines():
+        for key in lists:
+            value = line.split(":", 1)[1].strip() if line.startswith("loop.%s:" % key) else ""
+            if value:
+                lists[key].append(value)
         for key in ("tick_interval", "digest_max_age"):
             if line.startswith("loop.%s:" % key):
                 seen[key] = line.split(":", 1)[1].strip()
@@ -164,7 +215,12 @@ def read_loop_values(steps):
             minutes = n
         else:
             hours = n
-    return minutes, hours
+    for key in ("intakes_since", "roster_since"):
+        for value in lists[key]:
+            if parse_utc(value) is None:
+                record_profile_gap(steps, "loop.%s must be a UTC time like 2026-01-31T00:00:00Z (got %s)" % (key, value))
+                lists[key] = []
+    return minutes, hours, lists
 
 
 def record_profile_gap(steps, reason):
@@ -222,21 +278,22 @@ def read_seats(steps):
     exe = shutil.which("director-mcp")
     if exe is None:
         steps["presence"] = {"status": "skipped", "reason": "director-mcp is not on PATH"}
-        return []
+        return [], None
     rc, out, err = run([exe, "roster", "--json"])
     if rc != 0:
         steps["presence"] = {"status": "gap", "reason": first_line(err) or "director-mcp roster --json failed (exit %s)" % rc}
-        return []
+        return [], None
     try:
-        doc = json.loads(out)
-        read_at = parse_utc(doc.get("read_at"))
+        roster = json.loads(out)
+        read_at = parse_utc(roster.get("read_at"))
+        rows = roster["rows"]
         seats = [{"id": r.get("agent_id", ""), "cue": r.get("cue", ""), "cue_reason": r.get("cue_reason", ""),
-                  "cue_bound": cue_bound(r, read_at)} for r in doc["rows"]]
+                  "cue_bound": cue_bound(r, read_at)} for r in rows]
     except (ValueError, KeyError, TypeError, AttributeError):
         steps["presence"] = {"status": "gap", "reason": "the roster output is not the expected JSON"}
-        return []
+        return [], None
     steps["presence"] = {"status": "ok"}
-    return seats
+    return seats, roster
 
 
 def read_ask_alarms(steps):
@@ -281,6 +338,280 @@ def read_ask_alarms(steps):
         return requests or None
     steps["ask_alarms"] = {"status": "ok"}
     return requests
+
+
+def gh_json(args):
+    """(value, why, stop). stop means a timeout or a rate limit, after which more calls would not help."""
+    rc, out, err = run(["gh"] + args)
+    what = "gh %s" % " ".join(args[:2])
+    if rc != 0:
+        why = first_line(err) or "%s failed (exit %s)" % (what, rc)
+        return None, why, rc is None or "rate limit" in why.lower()
+    try:
+        value = json.loads(out)
+    except ValueError:
+        return None, "%s did not print JSON" % what, False
+    if value is None:
+        return None, "%s printed null" % what, False
+    return value, "", False
+
+
+def expect(value, kind):
+    """value when it is a kind, else ValueError: valid JSON of another shape must not pass as data."""
+    if not isinstance(value, kind):
+        raise ValueError("unexpected JSON from gh")
+    return value
+
+
+def search_hits(value):
+    """[(repo, number)] from gh search prs."""
+    return [(expect(expect(expect(hit, dict).get("repository"), dict).get("nameWithOwner"), str),
+             expect(hit.get("number"), int)) for hit in expect(value, list)]
+
+
+def waiting_since(pr, identities):
+    """The time of the latest counted review at the head, or None when the PR is not waiting on a merge."""
+    author = expect(expect(pr.get("author"), dict).get("login"), str).lower()
+    head = expect(pr.get("headRefOid"), str)
+    reviews = []
+    for review in expect(pr.get("reviews"), list):
+        state = expect(expect(review, dict).get("state"), str)
+        if state == "PENDING":
+            continue
+        # a deleted account has no author, and a review of a commit that is gone has no commit
+        who = expect(review.get("author") or {}, dict).get("login") or ""
+        oid = expect(review.get("commit") or {}, dict).get("oid")
+        who = expect(who, str).lower()
+        if not who or (who == author and who not in identities) or not head:
+            continue
+        at = parse_utc(review.get("submittedAt"))
+        if at is None:
+            raise ValueError("a review with no readable submittedAt")
+        reviews.append((at, who, state, oid == head))
+    latest, decision = {}, {}
+    for at, who, state, at_head in sorted(reviews, key=lambda r: r[0]):
+        # a decision made before a push still stands; only reviews at the head count as waiting
+        if state in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            decision[who] = state  # a COMMENT changes no decision, as in dws waiting
+        if not at_head:
+            continue
+        if state == "DISMISSED":
+            latest.pop(who, None)
+        else:
+            latest[who] = at
+    if not latest or "CHANGES_REQUESTED" in decision.values():
+        return None
+    return max(latest.values())
+
+
+def read_reviewed_unmerged(steps, lists, now):
+    """The overdue.reviewed_unmerged rows, or None when nothing can be said."""
+    name = "reviewed_unmerged"
+    absent = [k for k in ("watch_authors", "watch_repos") if not lists[k]]
+    if absent:
+        why = "no [loop] %s" % " or ".join(absent)
+        if "profile" in steps:
+            why += " (see the profile step)"
+        steps[name] = {"status": "skipped", "reason": why}
+        return None
+    if shutil.which("gh") is None:
+        steps[name] = {"status": "skipped", "reason": "gh is not on PATH"}
+        return None
+    identities = {who.lower() for who in lists["reviewer_identities"]}
+    authors = {who.lower() for who in lists["watch_authors"]}
+    patterns = [p.lower() for p in lists["watch_repos"]]
+    rows, problems, found, stop = [], [], set(), False
+    for author in lists["watch_authors"]:
+        value, why, stop = gh_json(["search", "prs", "--author", author, "--state", "open", "--draft=false",
+                                    "--limit", str(SEARCH_LIMIT), "--json", "repository,number"])
+        try:
+            hits = None if why else search_hits(value)
+        except ValueError:
+            hits, why = None, "unexpected JSON from gh search prs"
+        if hits is None:
+            problems.append(why)
+            if stop:
+                break
+            continue
+        if len(hits) >= SEARCH_LIMIT:
+            problems.append("the search for %s reached %d results and may be cut" % (author, SEARCH_LIMIT))
+        found.update((repo, number) for repo, number in hits
+                     if any(fnmatch.fnmatchcase(repo.lower(), p) for p in patterns))
+    for repo, number in [] if stop else sorted(found):
+        pr, why, stop = gh_json(["pr", "view", str(number), "-R", repo, "--json", "state,isDraft,author,headRefOid,reviews"])
+        if not why:
+            try:
+                state, draft = expect(expect(pr, dict).get("state"), str), expect(pr.get("isDraft"), bool)
+                since = waiting_since(pr, identities)
+                author = pr["author"]["login"]
+            except ValueError as e:
+                why = str(e)
+        if why:
+            problems.append("%s#%s: %s" % (repo, number, why))
+            if stop:
+                break
+            continue
+        if state != "OPEN" or draft or author.lower() not in authors:
+            continue
+        if since is not None and older_than(since, now, REVIEW_WAIT_HOURS * 3600):
+            rows.append({"pr": "%s#%s" % (repo, number), "author": author,
+                         "reviewed_at": since.strftime("%Y-%m-%dT%H:%M:%SZ")})
+    if problems:
+        steps[name] = {"status": "gap", "reason": problems[0] + (" (and %d more)" % (len(problems) - 1) if len(problems) > 1 else "")}
+        return rows or None
+    steps[name] = {"status": "ok"}
+    return rows
+
+
+def read_open_intakes(state, steps, since_values, now):
+    """The overdue.intakes rows, or None when nothing can be said. Writes the triage file once."""
+    name = "open_intakes"
+    if not since_values:
+        why = "no [loop] intakes_since"
+        if "profile" in steps:
+            why += " (see the profile step)"
+        steps[name] = {"status": "skipped", "reason": why}
+        return None
+    since = parse_utc(since_values[0])
+    exe = sibling("dws")
+    if exe is None:
+        steps[name] = {"status": "skipped", "reason": "dws is not installed beside director-tick"}
+        return None
+    try:
+        with open(os.path.join(state, "asks.jsonl"), "rb") as f:
+            empty = not any(line.strip() for line in f)
+    except OSError:
+        empty = True
+    if empty:  # no ledger to read is not zero open asks
+        steps[name] = {"status": "gap", "reason": "asks.jsonl is missing, empty or unreadable in the state directory"}
+        return None
+    rc, out, err = run([exe, "asks", "--json"])
+    # dws asks exits 0 with every relay column "none" when it cannot read the relay log, and says so on stderr
+    if rc != 0 or "relay log not read" in err or "relay log partly read" in err:
+        steps[name] = {"status": "gap", "reason": first_line(err) or "dws asks --json failed (exit %s)" % rc}
+        return None
+    rows, old, bad = [], [], []
+    damaged = [line.strip() for line in err.splitlines() if "unreadable line" in line]
+    try:
+        for ask in json.loads(out):
+            if ask["closed"] != "none":
+                continue
+            received = parse_utc(ask["received_at"])
+            if received is None:
+                bad.append("no readable received_at: %s" % ask["ask_id"])
+                continue
+            if received < since:
+                old.append({"intake": ask["ask_id"], "received_at": ask["received_at"], "last_relay": ask["last_relay"]})
+                continue
+            relayed = parse_utc(ask["last_relay_at"])
+            due = max(received, relayed or received) + datetime.timedelta(hours=INTAKE_WAIT_HOURS)
+            if now > due:
+                rows.append({"intake": ask["ask_id"], "due_at": due.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                             "last_relay": ask["last_relay"]})
+    except (ValueError, KeyError, TypeError, AttributeError):
+        steps[name] = {"status": "gap", "reason": "the asks output is not the expected JSON"}
+        return None
+    bad.extend(damaged)
+    triage = os.path.join(state, TRIAGE_NAME)
+    if os.path.exists(triage):
+        try:
+            with open(triage, encoding="utf-8") as f:
+                doc = json.load(f)
+            held = {r["intake"] for r in doc["intakes"]}
+            unheld = [o["intake"] for o in old if o["intake"] not in held]
+            if unheld:
+                bad.append("open older intakes not in %s (written with intakes_since %s): %s; move it aside to write it again"
+                           % (TRIAGE_NAME, doc.get("intakes_since", "unknown"), ", ".join(unheld)))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            bad.append("%s cannot be read" % TRIAGE_NAME)
+    elif not bad:  # written once, so only from a pass that read everything
+        try:
+            write_json(state, TRIAGE_NAME, {"written_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                            "intakes_since": since_values[0], "intakes": old})
+        except OSError as e:
+            bad.append("%s not written: %s" % (TRIAGE_NAME, e.strerror or type(e).__name__))
+    if bad:
+        steps[name] = {"status": "gap", "reason": "; ".join(bad)}
+        return rows or None
+    steps[name] = {"status": "ok"}
+    return rows
+
+
+def read_unjoined_seats(state, steps, roster, since_values, now):
+    """(overdue rows, no-MCP rows), or None when nothing can be said."""
+    name = "unjoined_seats"
+    exe, marvel = sibling("roster-gap"), shutil.which("marvel")
+    if exe is None or marvel is None:
+        missing = "roster-gap is not installed beside director-tick" if exe is None else "marvel is not on PATH"
+        steps[name] = {"status": "skipped", "reason": missing}
+        return None
+    if roster is None:
+        steps[name] = {"status": "gap", "reason": "the roster was not read (see the presence step)"}
+        return None
+    rc, out, err = run([marvel, "get", "sessions", "-o", "json"])
+    try:
+        sessions = json.loads(out) if rc == 0 else None
+    except ValueError:
+        sessions = None
+    if sessions is None:
+        steps[name] = {"status": "gap", "reason": first_line(err) or "marvel get sessions -o json failed (exit %s)" % rc}
+        return None
+    try:
+        write_json(state, "unjoined-sessions.json", sessions)
+        write_json(state, "unjoined-roster.json", roster)
+    except OSError as e:
+        steps[name] = {"status": "gap", "reason": "the sessions or roster file was not written: %s" % (e.strerror or type(e).__name__)}
+        return None
+    reader = sibling("roster-gap-pane")
+    if reader:
+        os.environ.setdefault("ROSTER_GAP_PANE", reader)
+    rc, out, err = run([exe, "--sessions", os.path.join(state, "unjoined-sessions.json"),
+                        "--roster", os.path.join(state, "unjoined-roster.json"), "--now", now.strftime("%Y-%m-%dT%H:%M:%SZ")])
+    lines = (out or "").splitlines()
+    gaps = [line for line in lines if line.startswith("roster-gap: GAP")]
+    if rc != 0 or (not gaps and not any(line.startswith("roster-gap: checked ") for line in lines)):
+        steps[name] = {"status": "gap", "reason": first_line(err) or "roster-gap did not finish (exit %s)" % rc}
+        return None
+    since = parse_utc(since_values[0]) if since_values else None
+    since_age = None if since is None else (now - since).total_seconds() / 60.0
+    local = socket.gethostname().split(".")[0]
+    rows, no_mcp, unread, cut, parsed = [], [], 0, 0, 0
+    for line in lines:
+        m = SEAT_LINE.match(line)
+        if not m:
+            continue
+        parsed += 1
+        cluster, seat, team, age, klass = m.groups()
+        row = {"seat": seat, "cluster": local if cluster == "-" else cluster, "team": team,
+               "age_minutes": None if age is None else int(age), "class": klass}
+        if klass != STARTUP_CLASS:
+            if since_age is None or (age is not None and int(age) > since_age):
+                if klass.endswith("reason unknown"):
+                    unread += 1
+                else:
+                    cut += 1
+                continue
+        (no_mcp if klass == NO_MCP_CLASS else rows).append(row)
+    problems, notes = gaps[:1], []
+    if unread:
+        problems.append("%d seat(s) with an unreadable pane and no roster row not listed" % unread)
+    total = next((int(m.group(1)) for line in lines for m in [MISSING_TOTAL.search(line)]
+                  if line.startswith("roster-gap: checked ") and m), None)
+    if total is None:  # with no count, unread seat lines could not be told from none
+        problems.append("roster-gap's count of seats without a row was not read")
+    elif total != parsed:
+        problems.append("only %d of %d seat line(s) from roster-gap were read" % (parsed, total))
+    if since is None:
+        notes.append("no [loop] roster_since: only seats at the startup prompt are kept (%d other seat(s) not listed)" % cut)
+    elif cut:
+        notes.append("%d seat(s) created before roster_since not listed" % cut)
+    if problems:
+        steps[name] = {"status": "gap", "reason": "; ".join(problems + notes)}
+        return (rows, no_mcp) if rows or no_mcp else None
+    steps[name] = {"status": "ok"}
+    if notes:
+        steps[name]["reason"] = "; ".join(notes)
+    return rows, no_mcp
 
 
 SEED_NAME = os.path.join("desk", "decided-not-built.seed.jsonl")
@@ -345,14 +676,15 @@ def run_digest(state, now, hours, steps):
         steps["digest"] = {"status": "gap", "reason": first_line(err) or first_line(out) or "dws digest failed (exit %s)" % rc}
 
 
-def write_status(state, doc):
+def write_json(state, name, doc):
+    """Write one JSON file in the state directory by rename, so it is never read half-written."""
     os.makedirs(state, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=state, prefix=".loop-status.")
+    fd, tmp = tempfile.mkstemp(dir=state, prefix=".%s." % name.rsplit(".", 1)[0])
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(doc, f, indent=1, sort_keys=True)
             f.write("\n")
-        os.replace(tmp, os.path.join(state, "loop-status.json"))
+        os.replace(tmp, os.path.join(state, name))
     except BaseException:
         try:
             os.unlink(tmp)
@@ -365,12 +697,15 @@ def main():
     state = state_dir()
     now = clock()
     steps = {}
-    minutes, hours = read_loop_values(steps)
+    minutes, hours, lists = read_loop_values(steps)
     run_step(steps, "desk_refresh", "dws", ["refresh", "--local"])
     run_step(steps, "waiting_write", "dws", ["waiting", "write"])
     run_step(steps, "stalled_ideas", "dbi", ["--json"])
-    seats = read_seats(steps)
+    seats, roster = read_seats(steps)
     requests = read_ask_alarms(steps)
+    unmerged = read_reviewed_unmerged(steps, lists, now)
+    intakes = read_open_intakes(state, steps, lists["intakes_since"], now)
+    unjoined = read_unjoined_seats(state, steps, roster, lists["roster_since"], now)
     seed = read_decided_not_built(state, steps)
     run_digest(state, now, hours, steps)
     doc = {
@@ -383,11 +718,19 @@ def main():
     overdue = {}
     if requests is not None:
         overdue["requests"] = requests
+    if unmerged is not None:
+        overdue["reviewed_unmerged"] = unmerged
+    if intakes is not None:
+        overdue["intakes"] = intakes
+    if unjoined is not None:
+        overdue["unjoined_seats"] = unjoined[0]
     if overdue:
         doc["overdue"] = overdue
+    if unjoined is not None:
+        doc["unjoined_seats_no_mcp"] = unjoined[1]
     if seed is not None:
         doc["decided_not_built"] = seed
-    write_status(state, doc)
+    write_json(state, "loop-status.json", doc)
     gaps = sum(1 for s in steps.values() if s["status"] == "gap")
     print("director-tick: %d steps, %d gaps, due: %s -> %s" % (
         len(steps), gaps, ", ".join(k for k, v in doc["due"].items() if v) or "nothing",

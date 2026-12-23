@@ -135,7 +135,9 @@ The skill's scripts (`dsi`, `dsx`, `dws`, `merge-guard`, `draft-sweep`, `dbi`, `
    Then run `${DIRECTOR_HOME:-$HOME/.director}/bin/introspect --since today`. It is a script, not a seat: it reads the
    runtime's own record (classifier denials, bus errors, components merged but not installed, disk, the stalled-streams
    page, undrained asks) and prints a header and at most 7 lines, each a fact with one id and the owner of the fix
-   by role. Show its output as it is under `Introspect:`; a source it cannot see prints a `GAP` line, which you show
+   by role, plus one `for-filter` line outside the 7 when it read a supervisor seat's transcript. For that line it
+   also reads the FOR filter's counter from `inbox_summary` results and the first line of each message delivered to
+   that seat, and keeps counts only. Show its output as it is under `Introspect:`; a source it cannot see prints a `GAP` line, which you show
    too and never read as zero. It exits 0 on every reading, and nothing in it needs an answer. Its bands are
    provisional (the header says until when), and `$DIRECTOR_STATE/introspector/records.jsonl` is history only.
    Then run `${DIRECTOR_HOME:-$HOME/.director}/bin/unattached` (read only: it kills and stops nothing). It lists the agent
@@ -466,7 +468,7 @@ Once K19 lands, step 4 is followed by `dws board-state` ("state first").
 
 ## Merging: the guard runs before every merge
 
-Before any merge you make or relay, run `${DIRECTOR_HOME:-$HOME/.director}/bin/merge-guard [--allow-base <branch>] <owner/repo> <n>`
+Before any merge you make or relay, run `${DIRECTOR_HOME:-$HOME/.director}/bin/merge-guard [--allow-base <branch>] [--allow-no-checks] <owner/repo> <n>`
 for that PR, and act only on its line:
 
 - `PROCEED ... @<sha>`: merge with `--match-head-commit <sha>`, so a push after
@@ -482,6 +484,13 @@ for that PR, and act only on its line:
   PRs were merged into their parents that way). Retarget the PR to the default
   branch. Only for a merge into a parent on purpose, pass
   `--allow-base <X>` with that exact base name; it waives this check alone.
+- `STOP no check ran`: the check list is empty, or no check-run or status
+  succeeded, so nothing shows the change was tested. In a repository that has
+  CI, find out why none ran (a path or branch filter, a workflow that did not
+  start) and do not use the flag. Only for a repository that has no CI by
+  design, pass `--allow-no-checks`; it waives this stop alone, never a failed,
+  pending or unreadable check. `PROCEED` means some check passed, not that the
+  tests ran: a lone sign-off or licence status counts.
 - `STOP ...`: stop the merge run there and report the line. Never skip the PR
   and go on to the next. A skip is how a merge order gets inverted (R-152).
 
