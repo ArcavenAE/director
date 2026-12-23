@@ -111,6 +111,7 @@ case "$MARVEL_ROLE" in
   daily-sweep)       WROLE=worker; SCOPE="";;
   musthaq-pr-watch)  WROLE=worker; SCOPE="";;
   beadle-board-refresh) WROLE=worker; SCOPE="";;
+  beadle-refresh-b)  WROLE=worker; SCOPE="";;
   conflicting-pr-check) WROLE=worker; SCOPE="";;
   renovate-lane)     WROLE=worker; SCOPE="";;  # the scheduled Renovate role
   vuln-analyst)      WROLE=reader-scheduled; SCOPE="";;  # I-789 operator 2026-11-24 (DevSecOps team)
