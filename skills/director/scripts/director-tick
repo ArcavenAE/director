@@ -571,7 +571,9 @@ def read_unjoined_seats(state, steps, roster, since_values, now):
         problems.append("%d seat(s) with an unreadable pane and no roster row not listed" % unread)
     total = next((int(m.group(1)) for line in lines for m in [MISSING_TOTAL.search(line)]
                   if line.startswith("roster-gap: checked ") and m), None)
-    if total is not None and total != parsed:
+    if total is None:  # with no count, unread seat lines could not be told from none
+        problems.append("roster-gap's count of seats without a row was not read")
+    elif total != parsed:
         problems.append("only %d of %d seat line(s) from roster-gap were read" % (parsed, total))
     if since is None:
         notes.append("no [loop] roster_since: only seats at the startup prompt are kept")
