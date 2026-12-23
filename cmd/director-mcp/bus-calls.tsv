@@ -1,0 +1,195 @@
+# Every call director-mcp makes on the nats.go and jetstream APIs that names a
+# stream or bucket, or publishes. buscalls_test.go fails when a function's calls
+# or their count differ from the rows. Of the fourth column, the stream or
+# bucket, it checks only a name the call spells as a constant; the rest, and
+# every call on a handle already looked up, is kept by hand. Columns, tab-separated: function, Type.Method, number of call
+# sites in that function, stream or bucket. GLOBAL_TO_<own> is this seat's own
+# hub stream (GLOBAL_TO_<cluster>, or GLOBAL_TO_DIRECTOR for the director).
+(package)	JetStream.CreateOrUpdateConsumer	1	AGENT_INBOX
+(package)	JetStream.Stream	1	AGENT_INBOX
+(package)	Stream.ConsumerNames	1	AGENT_INBOX
+Bus.armInherit	JetStream.Stream	1	AGENT_INBOX
+Bus.auditMirrorStored	JetStream.PublishMsg	2	AGENT_AUDIT (subject agent.audit)
+Bus.auditRefusal	JetStream.PublishMsg	1	AGENT_AUDIT (subject agent.audit)
+Bus.broadcastRecipients	KeyValue.Get	1	bucket AGENT_STATE
+Bus.broadcastRecipients	KeyValue.Keys	1	bucket AGENT_STATE
+Bus.checkCollision	KeyValue.Get	1	bucket AGENT_STATE
+Bus.checkCollision	KeyValue.Keys	1	bucket AGENT_STATE
+Bus.deregister	KeyValue.Delete	1	bucket AGENT_STATE
+Bus.endInherit	JetStream.DeleteConsumer	1	AGENT_INBOX
+Bus.inboxConsumerConfigs	JetStream.Stream	1	AGENT_INBOX
+Bus.inboxConsumerConfigs	Stream.ListConsumers	1	AGENT_INBOX
+Bus.inheritDrained	Consumer.Info	1	AGENT_INBOX
+Bus.lookupLocal	JetStream.Consumer	1	AGENT_INBOX
+Bus.predecessorPresence	KeyValue.Keys	1	bucket AGENT_STATE
+Bus.publishSend	Conn.PublishMsg	1	no stream (core publish of a broadcast)
+Bus.publishSend	JetStream.PublishMsg	1	AGENT_INBOX
+Bus.readLocalTier	Consumer.Info	1	AGENT_INBOX
+Bus.readTierWith	Consumer.Info	1	AGENT_INBOX, GLOBAL_TO_<own>
+Bus.reapDeadRows	KeyValue.Delete	1	bucket AGENT_STATE or GLOBAL_PRESENCE, as passed
+Bus.reapDeadRows	KeyValue.Get	1	bucket AGENT_STATE or GLOBAL_PRESENCE, as passed
+Bus.reapDeadRows	KeyValue.Keys	1	bucket AGENT_STATE or GLOBAL_PRESENCE, as passed
+Bus.receiveOn	Msg.Ack	1	AGENT_INBOX
+Bus.receiveOn	Msg.Nak	1	AGENT_INBOX
+Bus.receiveOn	Msg.Term	1	AGENT_INBOX
+Bus.recipientCueFields	KeyValue.Get	1	bucket AGENT_STATE
+Bus.recipientCueFields	KeyValue.Keys	1	bucket AGENT_STATE
+Bus.remainingRead	Consumer.Info	3	AGENT_INBOX, GLOBAL_TO_<own>
+Bus.resolveRecipientWorkspace	KeyValue.Keys	1	bucket AGENT_STATE
+Bus.resolveRoleWorkspace	KeyValue.Get	1	bucket AGENT_STATE
+Bus.resolveRoleWorkspace	KeyValue.Keys	1	bucket AGENT_STATE
+Bus.restoreDurable	JetStream.CreateOrUpdateConsumer	1	AGENT_INBOX
+Bus.roster	KeyValue.Get	1	bucket AGENT_STATE
+Bus.roster	KeyValue.Keys	1	bucket AGENT_STATE
+Bus.scanPresence	KeyValue.Get	1	bucket AGENT_STATE
+Bus.startInherit	JetStream.CreateOrUpdateConsumer	1	AGENT_INBOX
+Bus.startInherit	KeyValue.Get	1	bucket AGENT_STATE
+Bus.startStallRing	KeyValue.Get	1	bucket AGENT_STATE
+Bus.writePresenceView	KeyValue.Put	1	bucket AGENT_STATE
+ackLater.ack	Msg.DoubleAck	1	AGENT_INBOX, GLOBAL_TO_<own>
+ackLater.nak	Msg.Nak	1	AGENT_INBOX, GLOBAL_TO_<own>
+adoptInboxMaxAge	JetStream.Stream	1	AGENT_INBOX
+adoptInboxMaxAge	Stream.Info	1	AGENT_INBOX
+advanceGlobalDurable	Consumer.FetchNoWait	1	GLOBAL_TO_<own>
+advanceGlobalDurable	Consumer.Info	1	GLOBAL_TO_<own>
+advanceGlobalDurable	JetStream.Consumer	1	GLOBAL_TO_<own>
+advanceGlobalDurable	JetStream.Stream	1	GLOBAL_TO_<own>
+advanceGlobalDurable	Msg.DoubleAck	1	GLOBAL_TO_<own>
+advanceGlobalDurable	Msg.Nak	1	GLOBAL_TO_<own>
+advanceGlobalDurable	Stream.Info	1	GLOBAL_TO_<own>
+askReader.gatherGlobal	JetStream.KeyValue	1	bucket GLOBAL_PRESENCE
+askReader.gatherGlobal	KeyValue.Keys	1	bucket GLOBAL_PRESENCE
+askReader.gatherIDs	JetStream.KeyValue	1	bucket AGENT_STATE
+askReader.gatherIDs	JetStream.Stream	1	AGENT_INBOX
+askReader.gatherIDs	KeyValue.Get	1	bucket AGENT_STATE
+askReader.gatherIDs	KeyValue.Keys	1	bucket AGENT_STATE
+askReader.gatherIDs	Stream.ListConsumers	1	AGENT_INBOX
+askReader.open	JetStream.CreateKeyValue	1	bucket ASK_LEDGER
+askReader.open	JetStream.KeyValue	1	bucket ASK_LEDGER
+askReader.persist	KeyValue.Purge	1	bucket ASK_LEDGER
+askReader.put	KeyValue.Put	1	bucket ASK_LEDGER
+askReader.readAudit	JetStream.Stream	1	AGENT_AUDIT
+askReader.readAudit	Stream.GetMsg	1	AGENT_AUDIT
+askReader.readAudit	Stream.Info	1	AGENT_AUDIT
+attachGlobal	JetStream.KeyValue	1	bucket GLOBAL_PRESENCE
+auditLookup	JetStream.Stream	1	AGENT_AUDIT
+auditLookup	Stream.GetMsg	1	AGENT_AUDIT
+busCueSource.floors	Consumer.Info	2	AGENT_INBOX, GLOBAL_TO_<own>
+busCueSource.floors	JetStream.Stream	2	AGENT_INBOX, GLOBAL_TO_<own>
+busCueSource.floors	Stream.Info	2	AGENT_INBOX, GLOBAL_TO_<own>
+checkDurable	JetStream.Consumer	1	AGENT_INBOX, GLOBAL_TO_*
+collectBus	JetStream.Stream	2	AGENT_AUDIT, AGENT_INBOX
+collectBus	Stream.Info	1	AGENT_AUDIT
+collectBus	Stream.ListConsumers	1	AGENT_INBOX
+connectPlanned	JetStream.KeyValue	1	bucket AGENT_STATE
+connectPlanned	KeyValue.Get	1	bucket AGENT_STATE
+consumerCounts	JetStream.ListStreams	1	every hub stream (admin listing)
+expiryWatch.checkFrom	Consumer.Info	1	AGENT_INBOX, GLOBAL_TO_<own>
+fetchBy	Consumer.Fetch	2	AGENT_INBOX, GLOBAL_TO_<own>
+finishAdvance	Consumer.Info	1	GLOBAL_TO_<own>
+globalTier.createGlobalDurable	JetStream.CreateOrUpdateConsumer	1	GLOBAL_TO_<own>
+globalTier.deletePresence	KeyValue.Delete	1	bucket GLOBAL_PRESENCE
+globalTier.dropForeignWith	Msg.DoubleAck	1	GLOBAL_TO_<own>
+globalTier.earlierPointOf	Consumer.Info	1	GLOBAL_TO_<own>
+globalTier.earlierPointOf	JetStream.Consumer	1	GLOBAL_TO_<own>
+globalTier.ensureConsumer	JetStream.Consumer	1	GLOBAL_TO_<own>
+globalTier.fetchOne	Msg.Ack	1	GLOBAL_TO_<own>
+globalTier.fetchOne	Msg.Nak	1	GLOBAL_TO_<own>
+globalTier.fetchOne	Msg.Term	1	GLOBAL_TO_<own>
+globalTier.floorByName	JetStream.Consumer	1	GLOBAL_TO_<own>
+globalTier.floorByName	JetStream.Stream	1	AGENT_INBOX
+globalTier.floorByName	Stream.ConsumerNames	1	AGENT_INBOX
+globalTier.generationFloor	JetStream.Stream	1	GLOBAL_TO_<own>
+globalTier.generationFloor	KeyValue.Get	1	bucket GLOBAL_PRESENCE
+globalTier.generationFloor	Stream.ListConsumers	1	GLOBAL_TO_<own>
+globalTier.generationFloorByName	JetStream.Consumer	1	GLOBAL_TO_<own>
+globalTier.generationFloorByName	JetStream.Stream	1	AGENT_INBOX
+globalTier.generationFloorByName	Stream.ConsumerNames	1	AGENT_INBOX
+globalTier.headPoint	JetStream.Stream	1	GLOBAL_TO_<own>
+globalTier.headPoint	Stream.Info	1	GLOBAL_TO_<own>
+globalTier.hubHasEarlier	JetStream.Stream	1	GLOBAL_TO_<own>
+globalTier.hubHasEarlier	Stream.ListConsumers	1	GLOBAL_TO_<own>
+globalTier.lookupConsumer	JetStream.Consumer	1	GLOBAL_TO_<own>
+globalTier.noticeOffRoster	JetStream.PublishMsg	1	GLOBAL_TO_DIRECTOR (by subject)
+globalTier.ownDurable	JetStream.Consumer	1	GLOBAL_TO_<own>
+globalTier.ownDurable	JetStream.Stream	2	GLOBAL_TO_<own>, AGENT_INBOX
+globalTier.ownDurable	KeyValue.Get	1	bucket GLOBAL_PRESENCE
+globalTier.ownDurable	Stream.ConsumerNames	1	AGENT_INBOX
+globalTier.ownDurable	Stream.ListConsumers	1	GLOBAL_TO_<own>
+globalTier.publish	JetStream.PublishMsg	1	GLOBAL_TO_<recipient cluster> or GLOBAL_TO_DIRECTOR (by subject)
+globalTier.records	KeyValue.Get	1	bucket GLOBAL_PRESENCE
+globalTier.records	KeyValue.Keys	1	bucket GLOBAL_PRESENCE
+globalTier.restore	JetStream.CreateOrUpdateConsumer	1	GLOBAL_TO_<own>
+globalTier.seatFloor	KeyValue.Get	1	bucket GLOBAL_PRESENCE
+globalTier.sweepForeign	Consumer.FetchNoWait	1	GLOBAL_TO_<own>
+globalTier.sweepForeign	Msg.Nak	4	GLOBAL_TO_<own>
+globalTier.watchScan	KeyValue.Get	2	bucket GLOBAL_PRESENCE
+globalTier.watchScan	KeyValue.Keys	1	bucket GLOBAL_PRESENCE
+globalTier.writePresenceWith	KeyValue.Put	1	bucket GLOBAL_PRESENCE
+handledState.ack	Msg.DoubleAck	1	AGENT_INBOX, GLOBAL_TO_<own>
+handledState.reject	Msg.Term	1	AGENT_INBOX, GLOBAL_TO_<own>
+handledState.startKeepalive	Msg.InProgress	1	AGENT_INBOX, GLOBAL_TO_<own>
+listVerbMissing	JetStream.Stream	1	KV_GLOBAL_PRESENCE
+loadAskStore	KeyValue.Get	5	bucket ASK_LEDGER
+loadAskStore	KeyValue.Keys	1	bucket ASK_LEDGER
+lookFetch	Consumer.Info	1	AGENT_INBOX
+lookFetch	JetStream.Stream	1	AGENT_INBOX
+lookFetch	Stream.Consumer	1	AGENT_INBOX
+lookFetch	Stream.ConsumerNames	1	AGENT_INBOX
+lookFetch	Stream.GetMsg	1	AGENT_INBOX
+ownSubjectFloor	JetStream.Stream	1	AGENT_INBOX
+ownSubjectFloor	Stream.GetMsg	1	AGENT_INBOX
+ownSubjectFloor	Stream.ListConsumers	1	AGENT_INBOX
+peekWaiting	Consumer.FetchNoWait	1	AGENT_INBOX, GLOBAL_TO_<own>
+peekWaiting	Consumer.Info	1	AGENT_INBOX, GLOBAL_TO_<own>
+peekWaiting	JetStream.CreateConsumer	1	AGENT_INBOX, GLOBAL_TO_<own>
+peekWaiting	JetStream.DeleteConsumer	1	AGENT_INBOX, GLOBAL_TO_<own>
+pendingIDs	Stream.GetMsg	1	AGENT_INBOX, GLOBAL_TO_*
+preflight	JetStream.KeyValue	1	bucket AGENT_STATE
+preflight	JetStream.Stream	1	AGENT_INBOX
+preflightGlobal	JetStream.KeyValue	1	bucket GLOBAL_PRESENCE
+preflightGlobal	JetStream.Stream	1	GLOBAL_TO_<own>
+pullNoWait	Consumer.FetchNoWait	1	AGENT_INBOX, GLOBAL_TO_<own>
+pullNoWait	Msg.DoubleAck	1	AGENT_INBOX, GLOBAL_TO_<own>
+pullNoWait	Msg.Term	1	AGENT_INBOX, GLOBAL_TO_<own>
+readAskReport	JetStream.KeyValue	1	bucket ASK_LEDGER
+readDurables	Stream.GetMsg	1	AGENT_INBOX, GLOBAL_TO_*
+readDurables	Stream.ListConsumers	1	AGENT_INBOX, GLOBAL_TO_*
+readGlobalSeen	JetStream.KeyValue	1	bucket ASK_LEDGER
+readGlobalSeen	KeyValue.Get	1	bucket ASK_LEDGER
+readInboxView	JetStream.Stream	1	AGENT_INBOX
+readInboxView	Stream.Info	1	AGENT_INBOX
+readInboxView	Stream.ListConsumers	1	AGENT_INBOX
+readKeysUnder	JetStream.Stream	1	KV_AGENT_STATE or KV_GLOBAL_PRESENCE, as passed
+readKeysUnder	KeyValue.Get	1	KV_AGENT_STATE or KV_GLOBAL_PRESENCE, as passed
+readKeysUnder	Stream.Info	1	KV_AGENT_STATE or KV_GLOBAL_PRESENCE, as passed
+readRosterRows	JetStream.KeyValue	1	bucket AGENT_STATE
+readRosterRows	KeyValue.Get	1	bucket AGENT_STATE
+readStreamHead	JetStream.Stream	1	AGENT_INBOX, GLOBAL_TO_<own>
+readStreamHead	Stream.Info	1	AGENT_INBOX, GLOBAL_TO_<own>
+readStreamHeadOnce	JetStream.Stream	1	AGENT_INBOX, GLOBAL_TO_<own>
+readUnread	JetStream.KeyValue	1	bucket AGENT_STATE
+readUnread	JetStream.Stream	1	AGENT_INBOX
+readUnread	KeyValue.Get	1	bucket AGENT_STATE
+readUnreadGlobalJS	JetStream.KeyValue	1	bucket GLOBAL_PRESENCE
+readUnreadGlobalJS	JetStream.Stream	1	GLOBAL_TO_*
+readUnreadGlobalJS	JetStream.StreamNames	1	every hub stream (listing)
+readUnreadGlobalJS	KeyValue.Get	1	bucket GLOBAL_PRESENCE
+readUnreadGlobalPartial	JetStream.KeyValue	1	bucket GLOBAL_PRESENCE
+readUnreadGlobalPartial	JetStream.Stream	1	GLOBAL_TO_<named>
+readUnreadGlobalPartial	Stream.Consumer	1	GLOBAL_TO_<named>
+readUnreadGlobalPresenceOnly	JetStream.KeyValue	1	bucket GLOBAL_PRESENCE
+readWindow	Stream.GetMsg	2	AGENT_AUDIT
+roleSubjectFloor	JetStream.Stream	1	AGENT_INBOX
+roleSubjectFloor	Stream.ListConsumers	1	AGENT_INBOX
+runAskLookup	JetStream.KeyValue	1	bucket ASK_LEDGER
+runGlobalAdvanceCmd	JetStream.KeyValue	1	bucket GLOBAL_PRESENCE
+sampleOf	JetStream.Stream	1	AGENT_INBOX, GLOBAL_TO_<own>
+sampleOf	Stream.Info	1	AGENT_INBOX, GLOBAL_TO_<own>
+scanReplies	Stream.GetMsg	1	AGENT_INBOX, GLOBAL_TO_*
+scanReplies	Stream.Info	1	AGENT_INBOX, GLOBAL_TO_*
+seatAckFloor	JetStream.Stream	1	GLOBAL_TO_<own>
+seatAckFloor	Stream.ListConsumers	1	GLOBAL_TO_<own>
+subjectFloor	JetStream.Stream	1	AGENT_INBOX
+subjectFloor	Stream.ListConsumers	1	AGENT_INBOX
+verifyUser	Conn.Request	2	raw $JS.API requests against hub streams and KV_GLOBAL_PRESENCE (hubuser verify)

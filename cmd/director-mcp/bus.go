@@ -286,6 +286,9 @@ func dialConn(url string, self Sender, ring *violationRing, shim bool) (*nats.Co
 	if auth != nil {
 		opts = append(opts, auth)
 	}
+	if prefix := ownInboxPrefix(); prefix != "" {
+		opts = append(opts, nats.CustomInboxPrefix(prefix))
+	}
 	nc, err := nats.Connect(url, opts...)
 	if err != nil {
 		return nil, nil, err
