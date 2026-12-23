@@ -54,7 +54,7 @@ ap.add_argument("--sends", type=int, default=0); ap.add_argument("--to", default
 ap.add_argument("--sendtool", default="mcp__director__send_message"); ap.add_argument("--badline", action="store_true")
 ap.add_argument("--lag", type=int, default=0); ap.add_argument("--fakelag", type=int, default=0)
 ap.add_argument("--secrets", action="store_true")
-ap.add_argument("--ff", action="append", default=[]); ap.add_argument("--forline", action="append", default=[])
+ap.add_argument("--ff", action="append", default=[]); ap.add_argument("--forline", action="append", default=[]); ap.add_argument("--formail", action="append", default=[]); ap.add_argument("--toobig", action="store_true")
 a = ap.parse_args()
 DEN = "Permission for this action was denied by the Claude Code auto mode classifier"
 n = [0]
@@ -89,6 +89,12 @@ with open(a.path, "w") as f:
     for data in a.forline:  # a delivered global message; the text takes "\n" as a line break
         body = {"count": 1, "messages": [{"message": {"sent_at": "%sT09:59:59Z" % a.day, "content": {"type": "text", "data": data.replace("\\n", "\n")}}, "tier": "global"}]}
         pair(f, "mcp__director__wait_for_message", json.dumps(body))
+    for spec in a.formail:  # "message_id|tier|data": a delivery with an id and a tier
+        mid, tier, data = spec.split("|", 2)
+        body = {"count": 1, "messages": [{"message": {"message_id": mid, "content": {"type": "text", "data": data}}, "tier": tier}]}
+        pair(f, "mcp__director__wait_for_message", json.dumps(body))
+    if a.toobig:
+        pair(f, "mcp__director__wait_for_message", "Error: result (90000 characters) exceeds maximum allowed tokens")
     if a.secrets:
         pair(f, "Bash", "o " + "ghp_" + "Zq7" * 12)
         pair(f, "Bash", "o " + "SA" + "B2" * 28)
@@ -925,6 +931,36 @@ ffline >/dev/null && grep -q '^+[0-9]* more$' "$root/o" && [[ "$(sed 1d "$root/o
 rm -rf "$root/ffproj"; mkdir -p "$ffp"; mk "$ffp/c.jsonl" --agent e98-supervisor-g9-0 --ok 1
 run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
 ffline | grep -q 'drops GAP' && ! ffline | grep -q 'drops 0' && ok "for-filter: with no counter read at all the drops are a GAP, never 0" || bad "for-filter all-gap" "$(ffline)"
+# ---------------------------------------------------------------- review of director#903
+# A run also opens transcripts older than its window (changed lately), so a replaced seat must not show.
+ffnew() { rm -rf "$root/ffproj"; mkdir -p "$ffp"; }
+ffnew
+for n in 1 2 3 4; do mk "$ffp/gone$n.jsonl" --agent "e98-supervisor-g$n-0" --ok 1 --day 2026-10-17; done
+mk "$ffp/live.jsonl" --agent arc-supervisor-g9-0 --ok 1
+run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
+ffline | grep -q '(0 of 1 seats read)' && ffline | grep -q 'GAP no counter: arc-supervisor-g9-0 ' && ok "for-filter: a seat with no record inside the window is not counted or named" || bad "for-filter gone seats" "$(ffline)"
+ffcase() { # label, then the --forline or --formail arguments; wants no other-seat delivery
+  local label="$1"; shift; ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 "$@"
+  run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
+  ffline | grep -q 'other-seat deliveries 0;' && ok "for-filter: $label is not another seat's mail" || bad "for-filter $label" "$(ffline)"
+}
+ffcase "a predecessor named with a bare generation" --forline 'FOR arc-supervisor-g1: x'
+ffcase "a line that also names this seat's role address" --forline 'FOR role://arc/supervisor, e98-supervisor-g1-0: x'
+ffcase "a seat id in prose after a comma" --forline 'FOR everyone, the handoff from e98-supervisor-g1-0 is done'
+ffcase "a line on local mail" --formail 'm1|local|FOR e98-supervisor-g1-0: x'
+ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 --formail 'm1|global|FOR e98-supervisor-g1-0: x' --formail 'm1|global|FOR e98-supervisor-g1-0: x'
+run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
+ffline | grep -q 'other-seat deliveries 1;' && ok "for-filter: one message read twice counts once" || bad "for-filter read twice" "$(ffline)"
+ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 --toobig
+run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
+ffline | grep -q 'other-seat deliveries 0 (GAP 1 result(s) unread);' && ok "for-filter: a wait result too large to read is a GAP beside the count" || bad "for-filter unread result" "$(ffline)"
+# Guard: introspect's copies of director-mcp's three FOR patterns are still the same text.
+gofor="$repo/cmd/director-mcp/forfilter.go"; same=1
+for pat in '(?i)^FOR[ \t]+(.+)$' '[.;:](\s|$)' '-g[0-9]+(-[0-9]+)?$'; do
+  grep -qF "regexp.MustCompile(\`$pat\`)" "$gofor" && grep -qF "r\"$pat\"" "$S" || same=0
+done
+[[ $same -eq 1 ]] && ok "for-filter: the FOR patterns match director-mcp's" || bad "for-filter patterns drifted from forfilter.go"
+
 writeconf </dev/null
 
 # Every repo the run made under the scratch root, swept at the end, so a commit made after the fixtures
