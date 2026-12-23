@@ -70,7 +70,11 @@ Seats should exec an installed launcher, not this checkout:
 `director-install` archives `sim/twin` at the ref from a bare mirror into
 `~/.director/lib/cast-launch/<sha>/`, runs that copy's verify against that
 copy's launcher, and only then switches `~/.director/bin/cast-launch` to it
-by an atomic rename. The previous version stays for `--rollback`. A file or a
+by an atomic rename. The `STAMP`'s `installed_at` is when the install
+started, not when the link moved: the verify runs in between and takes minutes
+(about 9 on one measured run), and a seat cast during it runs the previous
+launcher. `ls -l ~/.director/bin/cast-launch` shows when the link moved. The
+previous version stays for `--rollback`. A file or a
 link at that path that `director-install` did not make is kept under
 `lib/cast-launch/legacy-<time>/`, and `--rollback` returns to it. Running
 seats need no restart: the launcher runs only at spawn, then execs the
