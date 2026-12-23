@@ -1418,7 +1418,8 @@ LEGACY_CLOSE_KINDS = {"done": "answered", "noted": "answered"}
 
 
 def read_closes(path=None):
-    """The close records by ask id, the latest row of a known or legacy kind winning, torn or malformed lines skipped.
+    """The close records by ask id, torn or malformed lines skipped. With several rows for an ask, the last one in the
+    file of a known or legacy kind wins, whatever its closed_at; `dws asks` and `dws report` both read that row.
     A close is a row with event "close"; it is not an ask and mints nothing."""
     out = {}
     try:
