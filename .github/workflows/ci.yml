@@ -88,6 +88,17 @@ jobs:
           bash scripts/verify-go-pin.sh
           scripts/check-go-pin
 
+      - name: Build director-mcp with the release recipe
+        working-directory: ${{ github.workspace }}
+        # The release builds with the toolchain scripts/build-director-mcp
+        # pins, which can differ from the one setup-go installs from go.mod.
+        # Running the recipe here compiles a pin change before it merges.
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/release-build/director-mcp"
+          scripts/build-director-mcp --git-dir . --sha "$(git rev-parse HEAD)" --out "$out"
+          go version "$out"
+
       - name: Run go vet
         run: go vet ./...
 
