@@ -180,3 +180,85 @@ func TestRecheckThatCannotSendTheNoticeReports(t *testing.T) {
 		t.Fatal("the notice for a gone seat could not be sent and no poll said so")
 	}
 }
+
+// readTwoThenAgeOut reads two messages with read, lets them age out, and fails
+// if the next empty poll reports them as lost.
+func readTwoThenAgeOut(t *testing.T, ctx context.Context, bus *Bus, note string, pub func(string), read func()) {
+	t.Helper()
+	pub("c")
+	pub("d")
+	read()
+	time.Sleep(pastMaxAge)
+	if got, ok := pollOnce(t, ctx, bus)[note]; ok {
+		t.Fatalf("mail that was read was reported lost: %v", got)
+	}
+}
+
+func pollTwoMail(t *testing.T, ctx context.Context, bus *Bus) {
+	t.Helper()
+	for i := 0; i < 2; i++ {
+		out := pollOnce(t, ctx, bus)
+		if e, ok := out["message"].(*Envelope); !ok || e == nil {
+			t.Fatalf("control: the poll returned no mail: %v", out)
+		}
+	}
+}
+
+// Guard: mail the seat read and that then aged out is not reported.
+func TestReadMailThatAgesOutStaysQuiet(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	bus, js := caughtUpSeat(t, ctx)
+	pollOnce(t, ctx, bus)
+	readTwoThenAgeOut(t, ctx, bus, "expired_unread",
+		func(id string) { publishOwn(t, ctx, js, id) },
+		func() { pollTwoMail(t, ctx, bus) })
+}
+
+// Guard: the same, read in one batch.
+func TestBatchReadMailThatAgesOutStaysQuiet(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	bus, js := caughtUpSeat(t, ctx)
+	pollOnce(t, ctx, bus)
+	readTwoThenAgeOut(t, ctx, bus, "expired_unread",
+		func(id string) { publishOwn(t, ctx, js, id) },
+		func() {
+			out, err := toolWait(ctx, bus, json.RawMessage(`{"timeout_seconds":1,"max":10}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := out.(map[string]any)["count"]; n != 2 {
+				t.Fatalf("control: count %v, want 2", n)
+			}
+		})
+}
+
+// Guard: the same on the global tier.
+func TestGlobalReadMailThatAgesOutStaysQuiet(t *testing.T) {
+	r := foreignSeat(t)
+	pub := func(id string) {
+		pubEnv(t, r.ctx, r.gjs, r.bus.global.cfg.inboxSubject(), id, "INFORM", "plain mail")
+	}
+	pub("l")
+	pollOnce(t, r.ctx, r.bus)
+	pollOnce(t, r.ctx, r.bus)
+	readTwoThenAgeOut(t, r.ctx, r.bus, "global_expired_unread", pub, func() { pollTwoMail(t, r.ctx, r.bus) })
+}
+
+// The same with a sample before the later message is read.
+func TestLossWithLaterMailWaitingAndASampleIsReported(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	bus, js := caughtUpSeat(t, ctx)
+	publishOwn(t, ctx, js, "a")
+	time.Sleep(3 * time.Second)
+	publishOwn(t, ctx, js, "c")
+	time.Sleep(2 * time.Second) // past a's max age, not c's
+	if _, err := bus.pendingTiers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readThenPollEmpty(t, ctx, bus); !ok {
+		t.Fatal("mail expired while later mail waited, a sample ran, and no poll said so")
+	}
+}
