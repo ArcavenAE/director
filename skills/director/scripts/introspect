@@ -33,9 +33,11 @@ not-installed when every source it reads is unreadable.
 
 Every count is anchored: a tool result that opens with the marker string, or a director tool result
 flagged is_error. A substring match is only ever used to print the weekly precision gap.
-Transcripts whose most common agentName is research-supervisor, introspector or retrospector are
-skipped by identity (subagent files take their parent session's name), and their denials print as
-`(+N research)`.
+Transcripts whose most common agentName is research-supervisor, introspector or retrospector, bare or as a
+seat id (<team>-<role>-gN-M), are skipped by identity (subagent files at any depth take their parent session's name; research-supervisor-gN-M
+is read as the role, even if a team named research has a supervisor), and
+research-supervisor and retrospector denials print as `(+N research)`. So a research supervisor seat is not
+on the for-filter line either.
 
 What it reads of the bus: transcript lines, to match the anchored markers and the closed list of secret
 shapes (it keeps one count per shape and never the matched text, not even a prefix), and the envelope
@@ -330,6 +332,12 @@ def lineage(seat_id):
     """(base, replica) of a seat id; the replica is None for a bare generation, both for no generation."""
     m = GEN_PARTS.match(seat_id)
     return (m.group(1), m.group(2)) if m else (seat_id, None)
+
+
+def has_role(name, roles):
+    """True when an agentName is one of these roles, bare or as a seat id (<team>-<role>-gN-M)."""
+    return isinstance(name, str) and any(
+        name == r or re.match(rf"^(?:.+-)?{re.escape(r)}-g[0-9]+(?:-[0-9]+)?$", name) for r in roles)
 
 
 def names_another_seat(data, seat, host):
@@ -655,16 +663,16 @@ def scan_transcripts(cfg, since, t_now):
     supervisors = {}
     for p in files:
         if "/subagents/" in p:
-            parent = os.path.dirname(os.path.dirname(p)) + ".jsonl"
+            parent = p.split("/subagents/", 1)[0] + ".jsonl"  # at any depth under the session
             nm = names.get(parent) if parent in names else agent_name(p)
         else:
             nm = names.get(p)
         if nm is UNREADABLE:
             # no identity, so its class is unknown and it cannot pass the research exclusion: a gap in the main tally
             main["files_unreadable"] += 1
-        elif nm in cfg["exclude_agent_names"]:
+        elif has_role(nm, cfg["exclude_agent_names"]):
             excluded += 1
-            if nm in cfg["research_agent_names"]:  # the one thing read from a dropped file: its anchored denials
+            if has_role(nm, cfg["research_agent_names"]):  # the one thing read from a dropped file: its anchored denials
                 n = denial_count(p, since_s, week_s)
                 if n is None:
                     research["unreadable"] += 1
