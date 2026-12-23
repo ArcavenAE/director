@@ -200,3 +200,16 @@ func TestAnOlderStreamDoesNotReplaceANewerOne(t *testing.T) {
 		t.Fatal("an older stream replaced the newer one")
 	}
 }
+
+// A stream restored from a backup keeps its older creation time, and a look that
+// begins after that still takes it.
+func TestARestoredStreamWithAnOlderTimeIsTaken(t *testing.T) {
+	var w expiryWatch
+	old, remade := time.Unix(1000, 0), time.Unix(2000, 0)
+	w.sync(old)
+	w.sync(remade)
+	w.sync(old)
+	if !w.created.Equal(old) {
+		t.Fatal("the restored stream was refused, so every later look of it is stale")
+	}
+}
