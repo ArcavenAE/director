@@ -507,6 +507,7 @@ func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (any, error) {
 	defer bus.evalCatchup(ctx)
 	// After the reads below, so a gap before mail they delivered is recorded.
 	defer bus.lookExpiry(ctx)
+	ctx = context.WithValue(ctx, lookedByCaller{}, true)
 	a := parseWaitArgs(raw)
 	// Mail whose reply nobody read (a late cancel) comes back first.
 	if items := bus.takeReturned(a.Max); len(items) > 0 {

@@ -1905,7 +1905,9 @@ type pollResult struct {
 // spent. With the global tier off it is exactly the old single-tier poll.
 func (b *Bus) receiveTiered(ctx context.Context, timeout time.Duration) (pollResult, error) {
 	// Also here, for a caller that reads without toolWait.
-	defer b.lookExpiry(ctx)
+	if ctx.Value(lookedByCaller{}) == nil {
+		defer b.lookExpiry(ctx)
+	}
 	if b.globalCfg == nil {
 		e, seq, err := b.receive(ctx, timeout)
 		var polled polledTiers

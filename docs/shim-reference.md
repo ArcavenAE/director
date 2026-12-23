@@ -380,8 +380,8 @@ inbox through several durables (its own subject's, its role's and, for a while,
 a predecessor's). The position is the later of two points: the lowest
 last-delivered sequence among them as of the shim's last look, and the end of the
 stream when all of them were last seen with nothing waiting. The shim looks on
-empty polls, as a poll returns, and on its inbox samples (the cue watcher's, or
-the heartbeat's). A look compares the position with the stream before it moves
+empty polls, as a poll returns (bounded at 500 ms a tier), and on its inbox
+samples (the cue watcher's, or the heartbeat's). A look compares the position with the stream before it moves
 it, so mail delivered later cannot hide an earlier loss: a gap a look finds is
 kept, and the next empty poll reports it whatever has been read since. A
 caught-up seat is not warned when only other seats' mail ages out. The window is

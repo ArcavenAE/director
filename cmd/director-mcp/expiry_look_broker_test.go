@@ -68,9 +68,15 @@ func TestUndecidedRecheckLeavesThePosition(t *testing.T) {
 	reread := func() (streamHead, error) { return streamHead{first: 3, last: 4, created: created}, nil }
 	var recheck func(context.Context, []*Envelope) bool
 	recheck = func(context.Context, []*Envelope) bool {
-		// Another look adds coverage while this one is being asked about.
-		w.seen(h, 0, w.adoptions(), true, func() (streamHead, error) { return h, nil },
+		// Another look, of a later head, adds coverage while this one asks.
+		later := h
+		later.last = 3
+		before := w.covers
+		w.seen(later, 0, w.adoptions(), true, func() (streamHead, error) { return later, nil },
 			keptDrops{envs: map[uint64]*Envelope{2: {}}, recheck: recheck})
+		if w.covers == before {
+			t.Error("control: the later look added no coverage")
+		}
 		return true
 	}
 	w.seen(h, 0, w.adoptions(), true, func() (streamHead, error) { return h, nil },

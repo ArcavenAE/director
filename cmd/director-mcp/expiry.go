@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,9 +32,10 @@ type expiryWatch struct {
 	caughtUp uint64 // the stream's last sequence when nothing was waiting; in memory only
 	pos      uint64 // the delivered sequence passed by the last look; in memory only
 	seeded   bool   // pos has been set for this stream
-	// lostFrom to lostFirst-1 is a gap a look found and no poll has reported,
-	// none when lostFirst is 0. lostPast is the position it was found against.
-	lostFrom, lostFirst, lostPast uint64
+	// lost holds the gaps looks found and no poll has reported. lostShut keeps
+	// the next gap apart from the last, which is of a stream since made again.
+	lost     []lostGap
+	lostShut bool
 	// dropped is how far mail was covered because all that waited was mail the
 	// FOR filter drops. It is kept apart from caughtUp since the filter's answer
 	// can change, and then it is taken back.
@@ -48,6 +50,9 @@ type expiryWatch struct {
 	created  time.Time // when the stream was made; a new one numbers from 1
 	nextList time.Time // the waiting mail is not listed for dropped mail before this
 }
+
+// lostGap is sequences from to first-1, gone past the position past.
+type lostGap struct{ from, first, past uint64 }
 
 // listRetry is how soon a listing that failed is tried again.
 const listRetry = 5 * time.Second
@@ -127,12 +132,13 @@ func (w *expiryWatch) checkFrom(ctx context.Context, js jetstream.JetStream, str
 		waiting = waiting || ci.NumPending != 0 || ci.NumAckPending != 0
 	}
 	reread := func() (streamHead, error) { return readStreamHeadOnce(ctx, js, stream) }
-	w.look(ctx, h, delivered, waiting, reread)
+	looked := w.look(ctx, h, delivered, waiting, reread)
 	note := ""
 	if report {
 		note = w.take(stream, h.maxAge)
 	}
-	if !waiting {
+	// An unfinished look has not compared the gap, so nothing is covered.
+	if !waiting && looked {
 		w.seen(h, delivered, adopted, false, reread)
 	}
 	return note
@@ -141,22 +147,26 @@ func (w *expiryWatch) checkFrom(ctx context.Context, js jetstream.JetStream, str
 // look compares the position with the stream's first sequence, records a gap,
 // and only then moves pos to delivered. h was read before delivered. Mail can
 // expire between the two reads and a later message be delivered, so the first
-// sequence is read again when delivered has moved.
-func (w *expiryWatch) look(ctx context.Context, h streamHead, delivered uint64, waiting bool, reread func() (streamHead, error)) {
+// sequence is read again when delivered has moved. It answers false, with pos
+// unmoved, when it could not finish.
+func (w *expiryWatch) look(ctx context.Context, h streamHead, delivered uint64, waiting bool, reread func() (streamHead, error)) bool {
 	w.mu.Lock()
 	moved := w.seeded && delivered > w.pos
 	w.mu.Unlock()
 	if moved {
 		after, err := reread()
 		if err != nil || !after.created.Equal(h.created) {
-			return
+			return false
 		}
 		h.first = after.first
 	}
-	w.settle(ctx, h, waiting)
+	if !w.settle(ctx, h, waiting) {
+		return false
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.record(h.created, h.first, delivered)
+	return true
 }
 
 // seed sets the position before the first look: where a new durable starts, or
@@ -181,10 +191,13 @@ func (w *expiryWatch) record(created time.Time, first, delivered uint64) {
 	}
 	read := max(w.pos, w.caughtUp, w.dropped)
 	if first > read+1 && first > w.reported {
-		if w.lostFirst == 0 {
-			w.lostFrom, w.lostPast = read+1, read
+		if n := len(w.lost); n > 0 && !w.lostShut {
+			w.lost[n-1].first = first
+		} else {
+			w.lost = append(w.lost, lostGap{from: read + 1, first: first, past: read})
+			w.lostShut = false
 		}
-		w.lostFirst, w.reported = first, first
+		w.reported = first
 	}
 	w.pos = max(w.pos, delivered)
 }
@@ -199,7 +212,8 @@ func lowestDelivered(infos []*jetstream.ConsumerInfo) uint64 {
 	return low
 }
 
-// sync forgets everything held about a stream that has been made again.
+// sync forgets what is held about a stream that has been made again, except a
+// loss not yet reported, which keeps its own numbers.
 func (w *expiryWatch) sync(created time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -209,6 +223,7 @@ func (w *expiryWatch) sync(created time.Time) {
 	if !w.created.IsZero() {
 		w.reported, w.caughtUp, w.nextList = 0, 0, time.Time{}
 		w.pos, w.seeded = 0, false
+		w.lostShut = true
 		w.forgetDrops()
 	}
 	w.created = created
@@ -228,10 +243,15 @@ func (w *expiryWatch) adopt(floor uint64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.caughtUp = min(w.caughtUp, floor)
-	if floor > 0 {
-		w.pos = min(w.pos, floor)
-	}
 	w.adopted++
+}
+
+// lower takes pos back to where an inherited durable starts, so its mail that
+// expires later shows as a gap.
+func (w *expiryWatch) lower(pos uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.pos = min(w.pos, pos)
 }
 
 // behind reports whether the position is short of last.
@@ -285,13 +305,14 @@ func (w *expiryWatch) forgetDrops() {
 // nothing waits and it ends within h, the head the look read first: coverage
 // past it came from a later look, or h is of a stream since made again, and
 // either way that mail may still wait. While mail waits, the filter is asked
-// only when the coverage is what hides a gap.
-func (w *expiryWatch) settle(ctx context.Context, h streamHead, waiting bool) {
+// only when the coverage is what hides a gap. It answers false when the coverage
+// changed while it asked, so nothing is decided.
+func (w *expiryWatch) settle(ctx context.Context, h streamHead, waiting bool) bool {
 	w.mu.Lock()
 	hides := h.first > max(w.pos, w.caughtUp)+1
 	if w.dropped == 0 || w.stale(h.created) || (waiting && !hides) {
 		w.mu.Unlock()
-		return
+		return true
 	}
 	covers, recheck := w.covers, w.recheck
 	envs := make([]*Envelope, 0, len(w.kept))
@@ -303,15 +324,16 @@ func (w *expiryWatch) settle(ctx context.Context, h streamHead, waiting bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.covers != covers {
-		return // changed meanwhile: the next look asks again
+		return false // changed meanwhile: the next look asks again
 	}
 	if still {
 		if waiting || w.dropped > h.last {
-			return
+			return true
 		}
 		w.caughtUp = max(w.caughtUp, w.dropped)
 	}
 	w.forgetDrops()
+	return true
 }
 
 // seen moves the position to h.last, the dropped-mail one when byDrops, which
@@ -400,14 +422,25 @@ func (b *Bus) expiredUnread(ctx context.Context) string {
 // lookExpiry looks at both tiers as a poll returns, so a gap before the mail it
 // delivered is recorded while it can still be seen.
 func (b *Bus) lookExpiry(ctx context.Context) {
-	b.localExpiry(ctx, false)
-	if b.globalCfg == nil {
+	// Mail may already be in hand, so each tier's reads are bounded.
+	lctx, lcancel := context.WithTimeout(ctx, streamReadTimeout)
+	defer lcancel()
+	b.localExpiry(lctx, false)
+	// An unattached global tier delivered nothing, and attaching could stall.
+	b.globalMu.Lock()
+	g := b.global
+	b.globalMu.Unlock()
+	if g == nil {
 		return
 	}
-	if g, err := b.globalReady(ctx); err == nil {
-		g.expiry.checkFrom(ctx, g.js, g.cfg.streamName(), g.expiry.adoptions(), false, g.cons())
-	}
+	gctx, gcancel := context.WithTimeout(ctx, streamReadTimeout)
+	defer gcancel()
+	g.expiry.checkFrom(gctx, g.js, g.cfg.streamName(), g.expiry.adoptions(), false, g.cons())
 }
+
+// lookedByCaller marks a context whose caller looks as it returns, so a read
+// under it does not look a second time.
+type lookedByCaller struct{}
 
 func (b *Bus) localExpiry(ctx context.Context, report bool) string {
 	adopted := b.expiry.adoptions()
@@ -429,18 +462,18 @@ func (w *expiryWatch) note(stream string, first, delivered uint64, maxAge time.D
 	return w.take(stream, maxAge)
 }
 
-// take returns the report of the recorded gap and forgets it, "" when there is
-// none.
+// take returns the report of the recorded gaps and forgets them, "" when there
+// are none.
 func (w *expiryWatch) take(stream string, maxAge time.Duration) string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.lostFirst == 0 {
-		return ""
+	var notes []string
+	for _, g := range w.lost {
+		notes = append(notes, fmt.Sprintf("mail addressed to this seat may have expired unread: stream sequences %d to %d are gone from %s (its max age is %s), past sequence %d, the last this seat read or was seen caught up to. The gap also holds other seats' mail, so this is a window and not a count; a sender whose ask went unanswered should resend",
+			g.from, g.first-1, stream, maxAge, g.past))
 	}
-	from, first, past := w.lostFrom, w.lostFirst, w.lostPast
-	w.lostFirst = 0
-	return fmt.Sprintf("mail addressed to this seat may have expired unread: stream sequences %d to %d are gone from %s (its max age is %s), past sequence %d, the last this seat read or was seen caught up to. The gap also holds other seats' mail, so this is a window and not a count; a sender whose ask went unanswered should resend",
-		from, first-1, stream, maxAge, past)
+	w.lost = nil
+	return strings.Join(notes, "; ")
 }
 
 // expiredUnread is the global tier's check, the same comparison against the
