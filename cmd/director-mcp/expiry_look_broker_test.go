@@ -29,6 +29,7 @@ func (f failingStream) Stream(ctx context.Context, name string) (jetstream.Strea
 }
 
 func TestLookThatCannotReadTheStreamAgainCoversNothing(t *testing.T) {
+	parallelExpiry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	bus, js := caughtUpSeat(t, ctx)
@@ -212,5 +213,42 @@ func TestARestoredStreamWithAnOlderTimeIsTaken(t *testing.T) {
 	w.sync(old)
 	if !w.created.Equal(old) {
 		t.Fatal("the restored stream was refused, so every later look of it is stale")
+	}
+}
+
+// The same order to its end: an old look finishes after the adoption, and the
+// predecessor's mail that then expires is still reported.
+func TestPredecessorMailIsReportedThoughAnOldLookFinishedAfterTheAdoption(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	url, js := shortLocalInbox(t, ctx)
+	pred := lineConnect(t, ctx, url, "pred", "", "")
+	lineExit(t, ctx, pred)
+	pubEnv(t, ctx, js, lineInbox("pred"), "p1", "REQUEST", "never read")
+	succ := lineConnect(t, ctx, url, "succ", "", "pred")
+	pubEnv(t, ctx, js, lineInbox("succ"), "m1", "INFORM", "mine")
+	batch, err := succ.cons().Fetch(1) // delivered moves with no look
+	if err != nil {
+		t.Fatal(err)
+	}
+	for m := range batch.Messages() {
+		if err := m.DoubleAck(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n := 0
+	succ.expiry.check(ctx, succ.js, "AGENT_INBOX", hookConsumer{Consumer: succ.cons(), calls: &n, after: func(int) {
+		stop := runHeartbeat(t, ctx, succ, 40*time.Millisecond)
+		defer stop()
+		if !waitFor(3*time.Second, func() bool { c, _ := succ.inheritCons(); return c != nil }) {
+			t.Fatal("control: no inherited durable")
+		}
+	}})
+	if n != 1 {
+		t.Fatalf("control: the durable was read %d times, want 1", n)
+	}
+	time.Sleep(pastMaxAge)
+	if succ.expiredUnread(ctx) == "" {
+		t.Fatal("the predecessor's mail expired and no poll said so")
 	}
 }

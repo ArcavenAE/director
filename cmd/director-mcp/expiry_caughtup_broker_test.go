@@ -52,6 +52,7 @@ func otherSeatsMail(t *testing.T, ctx context.Context, js jetstream.JetStream) {
 const pastMaxAge = 6 * time.Second // the streams here have a 4 s max age
 
 func TestEmptyPollStaysQuietWhenACaughtUpSeatsNeighboursMailAgesOut(t *testing.T) {
+	parallelExpiry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	bus, js := caughtUpSeat(t, ctx)
@@ -83,6 +84,7 @@ func TestEmptyPollStaysQuietWhenACaughtUpSeatsNeighboursMailAgesOut(t *testing.T
 // there is some. The inbox sample the cue watcher takes is what shows it is
 // caught up.
 func TestInboxSampleShowsASeatCaughtUpWithoutAnEmptyPoll(t *testing.T) {
+	parallelExpiry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	bus, js := caughtUpSeat(t, ctx)
@@ -106,6 +108,7 @@ func TestInboxSampleShowsASeatCaughtUpWithoutAnEmptyPoll(t *testing.T) {
 // A sample taken while the seat's own mail waits does not show it caught up: if
 // that mail then ages out unread, the poll must still say so.
 func TestInboxSampleWithOwnMailWaitingStillWarnsWhenItAgesOut(t *testing.T) {
+	parallelExpiry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	bus, js := caughtUpSeat(t, ctx)
@@ -129,6 +132,7 @@ func TestInboxSampleWithOwnMailWaitingStillWarnsWhenItAgesOut(t *testing.T) {
 // The hub stream also carries subjects the seat's durable does not filter, so
 // the global tier has the same false warning.
 func TestEmptyGlobalPollStaysQuietWhenACaughtUpSeatsNeighboursMailAgesOut(t *testing.T) {
+	parallelExpiry(t)
 	shortFloorList(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -200,6 +204,7 @@ func caughtUpGlobalSeat(t *testing.T, ctx context.Context) (*Bus, jetstream.JetS
 }
 
 func TestGlobalSampleWithOwnMailWaitingStillWarnsWhenItAgesOut(t *testing.T) {
+	parallelExpiry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	bus, gjs := caughtUpGlobalSeat(t, ctx)
@@ -221,6 +226,7 @@ func TestGlobalSampleWithOwnMailWaitingStillWarnsWhenItAgesOut(t *testing.T) {
 }
 
 func TestGlobalInboxSampleShowsASeatCaughtUpWithoutAnEmptyPoll(t *testing.T) {
+	parallelExpiry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	bus, gjs := caughtUpGlobalSeat(t, ctx)

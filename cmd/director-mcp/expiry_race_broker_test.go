@@ -60,7 +60,6 @@ func longSampleRead(t *testing.T) {
 // comes after the max age has passed.
 func sampleWithLateLocalRead(t *testing.T, ctx context.Context, bus *Bus) {
 	t.Helper()
-	longSampleRead(t)
 	own := bus.cons()
 	set := func(c jetstream.Consumer) {
 		bus.localMu.Lock()
@@ -76,7 +75,6 @@ func sampleWithLateLocalRead(t *testing.T, ctx context.Context, bus *Bus) {
 
 func sampleWithLateGlobalRead(t *testing.T, ctx context.Context, bus *Bus) {
 	t.Helper()
-	longSampleRead(t)
 	own := bus.global.cons()
 	bus.global.setConsumer(expireBetweenReads(own))
 	defer bus.global.setConsumer(own)
@@ -97,6 +95,7 @@ func publishOwnGlobal(t *testing.T, ctx context.Context, js jetstream.JetStream)
 
 // The loss is reported once, by the check that raced or by the next poll.
 func TestOwnMailExpiringBetweenTheTwoReadsIsStillReported(t *testing.T) {
+	parallelExpiry(t)
 	t.Run("local empty poll", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
@@ -145,6 +144,7 @@ func TestOwnMailExpiringBetweenTheTwoReadsIsStillReported(t *testing.T) {
 // Other seats' mail expiring between the reads loses this seat nothing: a seat
 // already seen caught up past it is not warned.
 func TestNeighboursMailExpiringBetweenTheTwoReadsStaysQuiet(t *testing.T) {
+	parallelExpiry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	bus, js := caughtUpSeat(t, ctx)
@@ -203,7 +203,7 @@ func globalNote(t *testing.T, r *pipeRig) (any, bool) {
 }
 
 func TestSampleWithOnlyDroppedMailWaitingCountsAsCaughtUp(t *testing.T) {
-	longSampleRead(t)
+	parallelExpiry(t)
 	r := foreignSeat(t)
 	publishDropped(t, r)
 	sample(t, r)
@@ -214,6 +214,7 @@ func TestSampleWithOnlyDroppedMailWaitingCountsAsCaughtUp(t *testing.T) {
 }
 
 func TestSampleWithOwnMailBesideDroppedMailStillWarns(t *testing.T) {
+	parallelExpiry(t)
 	r := foreignSeat(t)
 	publishDropped(t, r)
 	publishOwnFiltered(t, r)
@@ -247,6 +248,7 @@ func TestStoredDropCountDoesNotCoverOwnMail(t *testing.T) {
 // The position is the stream's last sequence from before the consumer read, so
 // own mail that arrives after that read is not covered by it.
 func TestOwnMailArrivingAfterTheConsumerReadStillWarns(t *testing.T) {
+	parallelExpiry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	bus, js := caughtUpSeat(t, ctx)
@@ -278,7 +280,7 @@ func TestOwnMailArrivingAfterTheConsumerReadStillWarns(t *testing.T) {
 // Mail the filter would drop, but whose notice cannot be sent, is kept for the
 // seat, so it counts as waiting and its loss is reported.
 func TestDroppedMailWithAFailedNoticeStillWarns(t *testing.T) {
-	longSampleRead(t)
+	parallelExpiry(t)
 	r := newNoticeRig(t)
 	b := r.supervisor(t, "operator-g3-0")
 	st, err := r.gjs.Stream(r.ctx, "GLOBAL_TO_c1")
@@ -309,7 +311,7 @@ func TestDroppedMailWithAFailedNoticeStillWarns(t *testing.T) {
 // A dropped message that lands between the consumer read and the filter's look
 // at what waits must not make the seat's own waiting mail look dropped too.
 func TestLaterDroppedMailDoesNotCoverOwnMail(t *testing.T) {
-	longSampleRead(t)
+	parallelExpiry(t)
 	r := foreignSeat(t)
 	publishDropped(t, r)
 	publishOwnFiltered(t, r)

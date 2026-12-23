@@ -61,7 +61,7 @@ func (f failingListings) CreateConsumer(ctx context.Context, stream string, cfg 
 // A listing that fails is tried again within seconds and not after 30, and not
 // on the very next 2 s poll.
 func TestFailedListingIsTriedAgainSoonButNotEveryPoll(t *testing.T) {
-	longSampleRead(t)
+	parallelExpiry(t)
 	r, _ := forPathRig(t)
 	st, err := r.gjs.Stream(r.ctx, globalDirectorStream)
 	if err != nil {
@@ -103,6 +103,7 @@ func TestFailedListingIsTriedAgainSoonButNotEveryPoll(t *testing.T) {
 // A stream deleted and created again numbers from 1, so a position and a report
 // made against the old one say nothing about it.
 func TestRecreatedStreamStartsThePositionAgain(t *testing.T) {
+	parallelExpiry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	bus, js := caughtUpSeat(t, ctx)

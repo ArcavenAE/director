@@ -38,7 +38,7 @@ func TestDroppedMailThatExpiresBeforeTheFilterLooksAgainIsReported(t *testing.T)
 // The same, with an empty sample between the expiry and the poll: it must not
 // move the position past the lost mail.
 func TestEmptySampleDoesNotCoverMailThatBecameTheSeats(t *testing.T) {
-	longSampleRead(t)
+	parallelExpiry(t)
 	r := foreignSeat(t)
 	publishDropped(t, r)
 	sample(t, r)
@@ -54,7 +54,7 @@ func TestEmptySampleDoesNotCoverMailThatBecameTheSeats(t *testing.T) {
 
 // With the roster unchanged the same steps stay silent.
 func TestEmptySampleAfterDroppedMailExpiresStaysQuiet(t *testing.T) {
-	longSampleRead(t)
+	parallelExpiry(t)
 	r := foreignSeat(t)
 	publishDropped(t, r)
 	sample(t, r)
@@ -102,7 +102,7 @@ func TestMoreDroppedMailThanALookListsIsReported(t *testing.T) {
 
 // A roster that cannot be read after the expiry leaves a doubt, which reports.
 func TestUnreadableRosterAfterTheExpiryIsReported(t *testing.T) {
-	longSampleRead(t)
+	parallelExpiry(t)
 	r := foreignSeat(t)
 	publishDropped(t, r)
 	sample(t, r)
@@ -168,7 +168,7 @@ func TestLaterDroppedMailThatBecomesTheSeatsIsReported(t *testing.T) {
 
 // Every covered message is asked about again, not only the last one.
 func TestOlderDroppedMailThatBecomesTheSeatsIsReported(t *testing.T) {
-	longSampleRead(t)
+	parallelExpiry(t)
 	r := foreignSeat(t)
 	publishDroppedFor(t, r, "older", "alpha-supervisor")
 	publishDroppedFor(t, r, "later", "ops-builder")
@@ -186,6 +186,7 @@ func TestOlderDroppedMailThatBecomesTheSeatsIsReported(t *testing.T) {
 // A check that began on a stream since made again does not record its report,
 // which would silence the new stream's losses.
 func TestReportFromAnOldStreamDoesNotSilenceANewOne(t *testing.T) {
+	parallelExpiry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	bus, js := caughtUpSeat(t, ctx)

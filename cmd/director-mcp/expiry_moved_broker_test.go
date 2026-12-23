@@ -46,6 +46,7 @@ func readThenPollEmpty(t *testing.T, ctx context.Context, bus *Bus) (any, bool) 
 }
 
 func TestLossASampleSawIsReportedAfterALaterRead(t *testing.T) {
+	parallelExpiry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	bus, js := caughtUpSeat(t, ctx)
@@ -61,6 +62,7 @@ func TestLossASampleSawIsReportedAfterALaterRead(t *testing.T) {
 }
 
 func TestLossBeforeAnyLookIsReportedAfterALaterRead(t *testing.T) {
+	parallelExpiry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	bus, js := caughtUpSeat(t, ctx)
@@ -88,6 +90,7 @@ func TestLossWithLaterMailAlreadyWaitingIsReported(t *testing.T) {
 // Guard: a caught-up seat that reads new mail after others' mail aged out stays
 // quiet.
 func TestCaughtUpSeatReadingNewMailStaysQuiet(t *testing.T) {
+	parallelExpiry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	bus, js := caughtUpSeat(t, ctx)
@@ -105,7 +108,7 @@ func TestCaughtUpSeatReadingNewMailStaysQuiet(t *testing.T) {
 // Dropped coverage is asked about again before it hides a gap, though later
 // mail waits.
 func TestDroppedCoverageIsRecheckedWhileLaterMailWaits(t *testing.T) {
-	longSampleRead(t)
+	parallelExpiry(t)
 	r := foreignSeat(t)
 	publishDroppedFor(t, r, "a", "alpha-supervisor")
 	sample(t, r)
@@ -119,7 +122,7 @@ func TestDroppedCoverageIsRecheckedWhileLaterMailWaits(t *testing.T) {
 
 // Guard: with the roster unchanged the same look stays quiet.
 func TestDroppedCoverageStillDroppedStaysQuietWhileLaterMailWaits(t *testing.T) {
-	longSampleRead(t)
+	parallelExpiry(t)
 	r := foreignSeat(t)
 	publishDroppedFor(t, r, "a", "alpha-supervisor")
 	sample(t, r)
@@ -134,7 +137,6 @@ func TestDroppedCoverageStillDroppedStaysQuietWhileLaterMailWaits(t *testing.T) 
 // the row away and lets the message age out.
 func goneSeatDrop(t *testing.T) (*noticeRig, *Bus) {
 	t.Helper()
-	longSampleRead(t)
 	r := newNoticeRig(t)
 	st, err := r.gjs.Stream(r.ctx, "GLOBAL_TO_c1")
 	if err != nil {
@@ -160,6 +162,7 @@ func goneSeatDrop(t *testing.T) (*noticeRig, *Bus) {
 }
 
 func TestRecheckSendsTheNoticeForASeatThatIsGone(t *testing.T) {
+	parallelExpiry(t)
 	r, b := goneSeatDrop(t)
 	time.Sleep(pastMaxAge)
 	if _, err := b.pendingTiers(r.ctx); err != nil {
@@ -171,6 +174,7 @@ func TestRecheckSendsTheNoticeForASeatThatIsGone(t *testing.T) {
 }
 
 func TestRecheckThatCannotSendTheNoticeReports(t *testing.T) {
+	parallelExpiry(t)
 	r, b := goneSeatDrop(t)
 	if err := r.gjs.DeleteStream(r.ctx, globalDirectorStream); err != nil {
 		t.Fatal(err)
@@ -206,6 +210,7 @@ func pollTwoMail(t *testing.T, ctx context.Context, bus *Bus) {
 
 // Guard: mail the seat read and that then aged out is not reported.
 func TestReadMailThatAgesOutStaysQuiet(t *testing.T) {
+	parallelExpiry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	bus, js := caughtUpSeat(t, ctx)
@@ -217,6 +222,7 @@ func TestReadMailThatAgesOutStaysQuiet(t *testing.T) {
 
 // Guard: the same, read in one batch.
 func TestBatchReadMailThatAgesOutStaysQuiet(t *testing.T) {
+	parallelExpiry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	bus, js := caughtUpSeat(t, ctx)
@@ -236,6 +242,7 @@ func TestBatchReadMailThatAgesOutStaysQuiet(t *testing.T) {
 
 // Guard: the same on the global tier.
 func TestGlobalReadMailThatAgesOutStaysQuiet(t *testing.T) {
+	parallelExpiry(t)
 	r := foreignSeat(t)
 	pub := func(id string) {
 		pubEnv(t, r.ctx, r.gjs, r.bus.global.cfg.inboxSubject(), id, "INFORM", "plain mail")

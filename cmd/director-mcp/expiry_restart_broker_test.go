@@ -83,6 +83,7 @@ func TestRestartFalseWarningComesOnce(t *testing.T) {
 
 // The global tier's twin of the loss before a restart.
 func TestGlobalLossBeforeARestartIsReported(t *testing.T) {
+	parallelExpiry(t)
 	r := newNoticeRig(t)
 	st, err := r.gjs.Stream(r.ctx, "GLOBAL_TO_c1")
 	if err != nil {
