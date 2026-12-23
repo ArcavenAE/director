@@ -37,7 +37,8 @@ reviewed_unmerged asks GitHub, not the ledger, for PRs that passed review and st
 It lists an open, non-draft PR by a [loop] watch_authors login, in a repo matching a [loop] watch_repos
 pattern, with a review at the current head by someone other than the author, or by a [loop]
 reviewer_identities login, and whose latest such review is more than 24 hours old. Dismissed and
-pending reviews do not count. A change request stands until that reviewer approves or it is
+pending reviews do not count. A change request made at any head, earlier ones included, blocks
+(stricter than dws waiting, which reads the current head only) until that reviewer approves or it is
 dismissed, so a later COMMENT does not clear it, and while one stands the PR is not listed. gh output
 of another shape is a gap, and a timeout or a rate limit ends the step's calls. A COMMENT that was a fail is listed
 too, since no verdict field exists. With watch_authors or watch_repos absent the step is skipped.
