@@ -156,8 +156,11 @@ func (r *pipeRig) localDurable() jetstream.Consumer {
 // waits on the local durable is its blocking poll, begun after both.
 func (r *pipeRig) untilPulling(c jetstream.Consumer, d time.Duration) bool {
 	end := time.Now().Add(d)
+	// The same deadline bounds Info, so one slow answer cannot outlast d.
+	ctx, cancel := context.WithDeadline(r.ctx, end)
+	defer cancel()
 	for {
-		if i, err := c.Info(r.ctx); err == nil && i.NumWaiting > 0 {
+		if i, err := c.Info(ctx); err == nil && i.NumWaiting > 0 {
 			return true
 		}
 		if !time.Now().Before(end) {

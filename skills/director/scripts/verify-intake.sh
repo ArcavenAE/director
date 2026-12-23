@@ -312,6 +312,17 @@ P
 grep -q 'I-1 .*answered (legacy)' "$root/legacy.txt" && ! grep -q 'I-3 .*legacy' "$root/legacy.txt" && ok "the text table flags only a legacy close" || bad "legacy table" "$(cat "$root/legacy.txt")"
 "$DWS" ask-close I-1 --as done >/dev/null 2>&1 && bad "ask-close refuses a legacy kind" || ok "ask-close refuses a legacy kind"
 [[ "$(shasum -a 256 <"$DIRECTOR_STATE/asks.jsonl")" == "$legacy_before" ]] && ok "reading legacy closes writes nothing to asks.jsonl" || bad "asks.jsonl changed"
+
+# An ask with more than one close row shows the latest row of a known or legacy kind.
+export DIRECTOR_STATE="$root/latest-state"; mkdir -p "$DIRECTOR_STATE"
+for n in 1 2 3; do printf '{"ask_id":"I-%s","received_at":"2026-10-19T08:00:00Z","source":"operator","text":"ask %s"}\n' "$n" "$n"; done >"$DIRECTOR_STATE/asks.jsonl"
+printf '{"event":"close","ask_id":"I-%s","closed_at":"2026-10-19T0%s:00:00Z","as":"%s"}\n' 1 8 done 1 9 carded 2 8 answered 2 9 noted 3 8 carded 3 9 whatever >>"$DIRECTOR_STATE/asks.jsonl"
+"$DWS" asks --json >"$root/latest.json" 2>"$root/latest.err"
+python3 -I - "$root/latest.json" <<'P' && ok "the latest close row of an ask is the one shown, and an unknown kind replaces nothing" || bad "latest close wins" "$(cat "$root/latest.json")"
+import json,sys
+got=[(e["ask_id"],e["closed"],e.get("closed_legacy")) for e in json.load(open(sys.argv[1]))]
+assert got==[("I-1","carded",None),("I-2","answered","noted"),("I-3","carded",None)], got
+P
 export DIRECTOR_STATE="$saved_state"
 
 echo "$pass passed, $fail failed"
