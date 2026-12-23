@@ -405,7 +405,9 @@ read that fails adds nothing. With the FOR filter on, an inbox sample where
 all the waiting global mail is mail the filter drops also counts as caught up.
 Deciding that lists the waiting mail, at most once every 30 s, or 5 s after a
 listing that could not decide. That coverage is taken back when anything counts
-as waiting, so a changed roster answer is not held against the mail. Mail kept
+as waiting, so a changed roster answer is not held against the mail; after it is
+taken back the next sample may list at once, for example each time the seat's
+own mail arrives and is read while dropped mail waits. Mail kept
 for the seat because its failure notice could not be sent counts as waiting. The
 sender's side of a global send is not covered.
 

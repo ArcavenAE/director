@@ -161,7 +161,9 @@ func (w *expiryWatch) behind(last uint64) bool {
 }
 
 // mayList reports whether the waiting mail may be listed again for dropped
-// mail, at most once per cueFilterReuse: a listing makes a consumer.
+// mail, at most once per cueFilterReuse: a listing makes a consumer. A failed
+// listing shortens the wait (listFailed), and taking coverage back ends it
+// (uncover), so the next look can list at once.
 func (w *expiryWatch) mayList(now time.Time) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
