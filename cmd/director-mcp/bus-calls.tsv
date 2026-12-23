@@ -1,0 +1,5 @@
+# Every call director-mcp makes on the nats.go and jetstream APIs that names a
+# stream or bucket, or publishes. buscalls_test.go fails when the code and this
+# file disagree. Columns, tab-separated: function, Type.Method, number of call
+# sites in that function, stream or bucket. GLOBAL_TO_<own> is this seat's own
+# hub stream (GLOBAL_TO_<cluster>, or GLOBAL_TO_DIRECTOR for the director).
