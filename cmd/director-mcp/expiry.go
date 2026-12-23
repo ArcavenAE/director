@@ -49,7 +49,7 @@ type expiryWatch struct {
 	recheck  func(context.Context, []*Envelope) bool
 	covers   uint64    // counts changes to kept, so a slow recheck can tell
 	adopted  uint64    // counts inherited durables taken on
-	created  time.Time // when the stream was made; a new one numbers from 1
+	created  time.Time // when the stream was made; a new one numbers from 1, a restored one may not
 	changes  uint64    // counts changes of created, so a slow look can tell
 	nextList time.Time // the waiting mail is not listed for dropped mail before this
 }
@@ -68,6 +68,7 @@ type streamHead struct {
 	first, last uint64
 	maxAge      time.Duration
 	created     time.Time
+	gen         uint64 // the count sync gave this head; 0 where none was taken
 }
 
 func readStreamHead(ctx context.Context, js jetstream.JetStream, name string) (streamHead, error) {
@@ -122,7 +123,7 @@ func (w *expiryWatch) checkFrom(ctx context.Context, js jetstream.JetStream, str
 	if err != nil {
 		return ""
 	}
-	w.sync(h.created, since)
+	h.gen = w.sync(h.created, since)
 	var infos []*jetstream.ConsumerInfo
 	for _, c := range cons {
 		ci, err := c.Info(ctx)
@@ -165,15 +166,17 @@ func (w *expiryWatch) look(ctx context.Context, h streamHead, delivered, adopted
 		h.first = after.first
 	}
 	w.mu.Lock()
-	w.maxAge = h.maxAge
+	if !w.stale(h) {
+		w.maxAge = h.maxAge
+	}
 	w.mu.Unlock()
 	if !w.settle(ctx, h, waiting) {
 		return false
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.adopted != adopted {
-		return false // the durables read are not all the seat has now
+	if w.adopted != adopted || w.stale(h) {
+		return false // the durables or the stream read are not the seat's now
 	}
 	w.record(h.created, h.first, delivered)
 	return true
@@ -193,7 +196,7 @@ func (w *expiryWatch) seed(pos uint64) {
 // A head of a stream made again since records nothing: it would silence the new
 // stream's losses. The caller holds mu.
 func (w *expiryWatch) record(created time.Time, first, delivered uint64) {
-	if w.stale(created) {
+	if w.stale(streamHead{created: created}) {
 		return
 	}
 	if !w.seeded {
@@ -231,29 +234,37 @@ func (w *expiryWatch) streamChanges() uint64 {
 }
 
 // sync forgets what is held about a stream that has been made again, except a
-// loss not yet reported, which keeps its own numbers.
-func (w *expiryWatch) sync(created time.Time, since ...uint64) {
+// loss not yet reported, which keeps its own numbers. It returns the count the
+// head belongs to, which a later write checks: one stream replaced and then
+// restored keeps its old creation time.
+func (w *expiryWatch) sync(created time.Time, since ...uint64) uint64 {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if created.IsZero() || created.Equal(w.created) {
-		return
+	if created.IsZero() {
+		return 0
 	}
-	// A head read before the last change is a slow look's and is left alone. An
-	// older time alone is not: a stream restored from a backup keeps its own.
+	// A head read before the last change is a slow look's and is left alone,
+	// with a count that no write accepts. An older time alone is not: a stream
+	// restored from a backup keeps its own.
 	for _, s := range since {
 		if s != w.changes {
-			return
+			return ^uint64(0)
 		}
+	}
+	if created.Equal(w.created) {
+		return w.changes
 	}
 	w.changes++
 	if !w.created.IsZero() {
 		w.reported, w.caughtUp, w.nextList = 0, 0, time.Time{}
-		// The new stream numbers from 1 and nothing of it has been passed.
+		// Nothing of the new stream has been passed. One restored from a backup
+		// may not number from 1.
 		w.pos, w.seeded = 0, true
 		w.lostShut = true
 		w.forgetDrops()
 	}
 	w.created = created
+	return w.changes
 }
 
 // adoptions is read before a look at the durables, so seen can tell that one
@@ -333,7 +344,7 @@ func (w *expiryWatch) forgetDrops() {
 func (w *expiryWatch) settle(ctx context.Context, h streamHead, waiting bool) bool {
 	w.mu.Lock()
 	hides := h.first > max(w.pos, w.caughtUp)+1
-	if w.dropped == 0 || w.stale(h.created) || (waiting && !hides) {
+	if w.dropped == 0 || w.stale(h) || (waiting && !hides) {
 		w.mu.Unlock()
 		return true
 	}
@@ -346,7 +357,7 @@ func (w *expiryWatch) settle(ctx context.Context, h streamHead, waiting bool) bo
 	still := recheck != nil && recheck(ctx, envs)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.covers != covers {
+	if w.covers != covers || w.stale(h) {
 		return false // changed meanwhile: the next look asks again
 	}
 	if still {
@@ -376,7 +387,7 @@ func (w *expiryWatch) seen(h streamHead, delivered, adopted uint64, byDrops bool
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.adopted != adopted || w.stale(h.created) {
+	if w.adopted != adopted || w.stale(h) {
 		return
 	}
 	read := max(delivered, w.pos, w.caughtUp)
@@ -429,10 +440,14 @@ func (w *expiryWatch) cover(last uint64, kept []keptDrops) {
 	}
 }
 
-// stale reports whether a head is of a stream that has been made again since.
-// The caller holds mu.
-func (w *expiryWatch) stale(created time.Time) bool {
-	return !created.IsZero() && !w.created.IsZero() && !created.Equal(w.created)
+// stale reports whether a head is of a stream that has been made again since,
+// by its creation time or by the count taken when it was read. The caller holds
+// mu.
+func (w *expiryWatch) stale(h streamHead) bool {
+	if h.gen != 0 && h.gen != w.changes {
+		return true
+	}
+	return !h.created.IsZero() && !w.created.IsZero() && !h.created.Equal(w.created)
 }
 
 // expiredUnread returns the note for a local poll that found nothing, or ""

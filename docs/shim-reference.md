@@ -407,8 +407,11 @@ as with mail left unmarked for days in handled mode. If the inheritance of a
 predecessor's mail runs out while late mail for it still waits, the next sample
 can cover it. A stream deleted and restored with no other stream seen in between
 keeps its creation time, so nothing resets, and a restore to a shorter range can
-hide losses until it passes the old position. Mail handed back after a cancelled
-wait counts as read, so if it expires before the next poll nothing says so.
+hide losses until it passes the old position. Where another stream was seen in
+between, the restored one can give one false warning. Mail handed back after a
+cancelled wait counts as read, so if it expires before the next poll nothing says
+so. A recorded loss is forgotten once a reply carries it, so it is lost when that
+reply is never read, as on a cancel that crosses the reply.
 
 With global mode on, an empty poll also carries `global_expired_unread` when
 the hub stream this seat reads (`GLOBAL_TO_<cluster>`, or `GLOBAL_TO_DIRECTOR`

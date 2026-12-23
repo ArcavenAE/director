@@ -289,7 +289,7 @@ func (b *Bus) pendingTiersFor(ctx context.Context, counted bool) (tierCounts, er
 		return tierCounts{}, err
 	}
 	if herr == nil {
-		b.expiry.sync(head.created, since)
+		head.gen = b.expiry.sync(head.created, since)
 		looked := b.expiry.look(ctx, head, info.Delivered.Stream, adopted, info.NumPending != 0 || info.NumAckPending != 0, func() (streamHead, error) { return readStreamHeadOnce(ctx, b.js, "AGENT_INBOX") })
 		if looked && info.NumPending == 0 && info.NumAckPending == 0 {
 			b.expiry.seen(head, info.Delivered.Stream, adopted, false, func() (streamHead, error) { return readStreamHeadOnce(ctx, b.js, "AGENT_INBOX") })
@@ -345,7 +345,7 @@ func (b *Bus) pendingTiersFor(ctx context.Context, counted bool) (tierCounts, er
 		gdel = gi.NumPending + uint64(gi.NumAckPending)
 	}
 	if gherr == nil {
-		g.expiry.sync(ghead.created, gsince)
+		ghead.gen = g.expiry.sync(ghead.created, gsince)
 	}
 	if gdel > 0 {
 		g.expiry.uncover()
