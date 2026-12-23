@@ -101,8 +101,9 @@ When director-tick has written $DIRECTOR_STATE/loop-status.json, one more line f
 
 The tick is stale past DIRECTOR_TICK_MAX_MINUTES (default 90, provisional until the operator rules a cadence).
 A seat the tick marked cue_bound "no" is listed as "cue not bound" instead of under seats not live, and one
-marked "unknown", or an unread roster, as "cue not judged". Only a present cue that is not "live" lists a seat; three are shown, then "+n more". A status that does not
-parse, or has no ran_at, prints `loop: UNKNOWN (loop-status.json unreadable)`. With the status file present,
+marked "unknown", or an unread roster, as "cue not judged". A status with no cue_bound (an older tick) prints
+"cue not bound: unknown (...)", in director doctor's words. Only a present cue that is not "live" lists a seat; three are shown, then "+n more". A status that
+does not parse, or has no ran_at, prints `loop: UNKNOWN (loop-status.json unreadable)`. With the status file present,
 the waiting line also gets "digest <age> old" when digest.md was last written over 12 hours ago and
 "ledger <age> old" for workstreams.jsonl over 24 hours, before the Desk-read clause; a missing file adds
 nothing. With no loop-status.json none of this appears and the output is what it was before: no install
@@ -401,6 +402,9 @@ def loop_line():
             continue
         reason = seat.get("cue_reason")
         dead.append(f"{seat['id']} ({reason})" if isinstance(reason, str) and reason else seat["id"])
+    if any(isinstance(s, dict) and isinstance(s.get("id"), str) and "cue_bound" not in s for s in seats):
+        unbound, unjudged = [], []  # director doctor's words: an older tick judged none of them
+        line += "; cue not bound: unknown (the status has no cue_bound; the tick is older)"
     presence = doc["steps"].get("presence") if isinstance(doc.get("steps"), dict) else None
     if isinstance(presence, dict) and presence.get("status") != "ok":
         unjudged = ["presence not read"]

@@ -94,6 +94,7 @@ if [[ "$*" == "unread --json --older-than 300s" ]]; then
 fi
 if [[ "$*" == "roster --json" ]]; then
   if [[ -e "$FB_FIX/roster.fail" ]]; then echo "director-mcp roster: connect nats://127.0.0.1:1: no servers" >&2; exit 1; fi
+  if [[ -e "$FB_FIX/roster.hang" ]]; then sleep "$(cat "$FB_FIX/roster.hang")"; fi
   cat "$FB_FIX/roster.json"; exit 0
 fi
 if [[ "$*" == "unread --json" ]]; then
@@ -1066,6 +1067,10 @@ case_devch() {
 cue_rows() {
   jq -n -c '{read_at: "2026-10-21T00:05:00Z", rows: [
     {agent_id: "never", fresh: true, cue: "unverified", cue_nonces_sent: 3, connected_at: "2026-10-20T23:05:00Z"},
+    {agent_id: "at-the-wait", fresh: true, cue: "unverified", cue_nonces_sent: 0, connected_at: "2026-10-21T00:00:00Z"},
+    {agent_id: "no-start", fresh: true, cue: "unverified", cue_nonces_sent: 0},
+    {agent_id: "future-start", fresh: true, cue: "unverified", cue_nonces_sent: 0, connected_at: "2026-10-21T00:10:00Z"},
+    {agent_id: "cue-off", fresh: true, cue: "off", cue_nonces_sent: 0, connected_at: "2026-10-20T23:05:00Z"},
     {agent_id: "young", fresh: true, cue: "unverified", cue_nonces_sent: 0, connected_at: "2026-10-21T00:00:01Z"},
     {agent_id: "proved", fresh: true, cue: "unverified", cue_nonces_sent: 1, cue_proved_at: "2026-10-20T23:10:00Z", connected_at: "2026-10-20T23:05:00Z"},
     {agent_id: "live", fresh: true, cue: "live", cue_nonces_sent: 0, cue_proved_at: "2026-10-20T23:10:00Z", connected_at: "2026-10-20T23:05:00Z"},
@@ -1076,7 +1081,9 @@ cue_rows() {
 cue_lines() { grep '^- cue not ' <<<"$1" | LC_ALL=C sort || true; }
 case_cue_bound() {
   local want
-  want="$(printf '%s\n' '- cue not bound: never, connected 3600s ago' '- cue not judged: old-shim (its shim publishes no proof fields)')"
+  want="$(printf '%s\n' '- cue not bound: at-the-wait, connected 300s ago' '- cue not bound: never, connected 3600s ago' \
+    '- cue not judged: future-start (no usable start time)' '- cue not judged: no-start (no usable start time)' \
+    '- cue not judged: old-shim (its shim publishes no proof fields)')"
   fixtures; new_state; conf3; cue_rows
   out="$(run)"
   [[ "$(cue_lines "$out")" == "$want" ]] && ok "C1 the never-proved seat is named, the unjudged one apart, no other" || bad "C1 cue lines" "$(cue_lines "$out")"
@@ -1091,6 +1098,19 @@ case_cue_bound() {
   jq -n -c '{durables: []}' >"$FIX/unread.plain.json"
   out="$(run PATH="$nb:/usr/bin:/bin" FREEBUSY_DIRECTOR_MCP="$root/bin/director-mcp")"
   [[ "$(cue_lines "$out")" == "$want" ]] && ok "C3 the same lines with no marvel on PATH" || bad "C3 cue lines" "$out"
+  fixtures; new_state; conf3; echo 'not json' >"$FIX/roster.json"
+  out="$(run)"
+  grep -q '^- GAP cue: director-mcp roster was not read' <<<"$out" && [[ -z "$(cue_lines "$out")" ]] && ok "C4 a roster that prints no JSON is a GAP and names no seat" || bad "C4 cue gap" "$out"
+  fixtures; new_state; conf3
+  out="$(run FREEBUSY_DIRECTOR_MCP="$root/nope")"
+  grep -q '^- GAP cue: director-mcp not found' <<<"$out" && [[ -z "$(cue_lines "$out")" ]] && ok "C5 a missing director-mcp is a GAP and names no seat" || bad "C5 cue gap" "$out"
+  fixtures; new_state; conf3; cue_rows
+  jq -c '.read_at = "yesterday"' "$FIX/roster.json" >"$FIX/roster.tmp" && mv "$FIX/roster.tmp" "$FIX/roster.json"
+  out="$(run)"
+  grep -qx -- '- cue not judged: never (no usable start time)' <<<"$out" && ! grep -q '^- cue not bound' <<<"$out" && ok "C6 an unreadable read_at judges no seat unbound" || bad "C6 read_at" "$(cue_lines "$out")"
+  fixtures; new_state; conf3; echo 20 >"$FIX/roster.hang"
+  out="$(run FREEBUSY_CALL_TIMEOUT=2)"
+  grep -q '^- GAP cue: director-mcp roster gave no answer within 2s' <<<"$out" && [[ -z "$(cue_lines "$out")" ]] && ok "C7 a hanging roster call is a GAP within the call timeout" || bad "C7 cue hang" "$out"
 }
 
 for FB_BASH in $BASHES; do

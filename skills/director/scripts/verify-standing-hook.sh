@@ -327,7 +327,7 @@ pstatus gap '[]'
 [[ "$(loopline)" == "loop: tick 5m ago; due: nothing; cue not judged: presence not read" ]] && ok "an unread roster says the cue was not judged" || bad "unread roster" "$(loopline)"
 
 pstatus ok '[{"id":"o1","cue":"unverified","cue_reason":"r"},{"id":"o2","cue":"live"}]'
-[[ "$(loopline)" == "loop: tick 5m ago; due: nothing; cue not bound: unknown (the status has no cue_bound; the tick is older); seats not live: o1 (r)" ]] && ok "a status from an older tick says the cue was not judged, as director doctor does" || bad "older tick" "$(loopline)"
+[[ "$(loopline)" == "loop: tick 5m ago; due: nothing; cue not bound: unknown (the status has no cue_bound; the tick is older); seats not live: o1 (r)" ]] && ok "a status from an older tick says the cue was not judged, as director doctor does" || bad "older tick: a status with no cue_bound must say the cue was not judged" "$(loopline)"
 
 # placement: the loop line sits right after the stalled-ideas line; the waiting line stays last
 status 5 "$NODUE" '[]'

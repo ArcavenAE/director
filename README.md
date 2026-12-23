@@ -383,7 +383,7 @@ wired through a wrapper script with another name reads as not wired: that is a k
 negative. The check reads Claude Code settings files only. When none exists or parses, the hook is
 not checked and that is not a failure; a host that has a Claude Code settings file is checked
 even when another harness is in use. The ages block (last drain, Desk read, ledger, digest, tick) and the
-seats whose cue is not live only report. It exits 1 when `--check` exits 1, when the hook is
+seats whose cue is not live, is not bound or cannot be judged only report. It exits 1 when `--check` exits 1, when the hook is
 not wired, or when the state directory is not writable. A `hook seen:` row after the hook row says when a hook last ran, from the stamp
 `standing-hook --seen` writes (the plugin's wiring does), as an age, `never`, or `unknown`; it only
 prints.

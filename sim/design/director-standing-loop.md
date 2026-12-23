@@ -70,7 +70,7 @@ temporary name and renamed, with this shape:
 {"schema": 1, "ran_at": "<UTC>",
  "steps": {"<step>": {"status": "ok|skipped|gap", "reason": "<text unless ok>"}},
  "due": {"drain": bool, "desk_read": bool, "dashboard": bool},
- "seats": [{"id": "...", "cue": "...", "cue_reason": "..."}],
+ "seats": [{"id": "...", "cue": "...", "cue_reason": "...", "cue_bound": "yes|no|starting|unknown|n/a"}],
  "overdue": {"requests": [{"ask": "...", "owner": "...", "line": "...", "age_seconds": N, "why": "..."}]}}
 ```
 
@@ -308,8 +308,9 @@ only the last misses its mail until something rings it. The tick marks each seat
 `cue_bound`, and the hook and `director doctor` name the unbound ones "cue not
 bound"; `freebusy` reads the roster itself and does the same. Unbound means a
 fresh row that publishes the proof fields, has no `cue_proved_at`, and connected
-at least 300 s before the read: the self-test's last resend is at 70 s, and the
-echo takes a model turn that a long first turn delays. A record that cannot say
+at least 300 s before the read: the self-test's last resend is at 70 s and an echo
+counts for 120 s after it, so the self-test cannot prove the cue after 190 s. The
+wait leaves room for a long first turn. A record that cannot say
 reads "not judged". It is a report and rings nobody. The standing loop sees it
 no sooner than the next tick.
 
