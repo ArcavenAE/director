@@ -54,7 +54,7 @@ ap.add_argument("--sends", type=int, default=0); ap.add_argument("--to", default
 ap.add_argument("--sendtool", default="mcp__director__send_message"); ap.add_argument("--badline", action="store_true")
 ap.add_argument("--lag", type=int, default=0); ap.add_argument("--fakelag", type=int, default=0)
 ap.add_argument("--secrets", action="store_true")
-ap.add_argument("--ff", action="append", default=[]); ap.add_argument("--forline", action="append", default=[]); ap.add_argument("--formail", action="append", default=[]); ap.add_argument("--toobig", action="store_true")
+ap.add_argument("--ff", action="append", default=[]); ap.add_argument("--forline", action="append", default=[]); ap.add_argument("--formail", action="append", default=[]); ap.add_argument("--toobig", action="store_true"); ap.add_argument("--rawwait", action="append", default=[])
 a = ap.parse_args()
 DEN = "Permission for this action was denied by the Claude Code auto mode classifier"
 n = [0]
@@ -93,6 +93,8 @@ with open(a.path, "w") as f:
         mid, tier, data = spec.split("|", 2)
         body = {"count": 1, "messages": [{"message": {"message_id": mid, "content": {"type": "text", "data": data}}, "tier": tier}]}
         pair(f, "mcp__director__wait_for_message", json.dumps(body))
+    for body in a.rawwait:  # a wait result given as its JSON text
+        pair(f, "mcp__director__wait_for_message", body)
     if a.toobig:
         pair(f, "mcp__director__wait_for_message", "Error: result (90000 characters) exceeds maximum allowed tokens")
     if a.secrets:
@@ -954,6 +956,20 @@ ffline | grep -q 'other-seat deliveries 1;' && ok "for-filter: one message read 
 ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 --toobig
 run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
 ffline | grep -q 'other-seat deliveries 0 (GAP 1 result(s) unread);' && ok "for-filter: a wait result too large to read is a GAP beside the count" || bad "for-filter unread result" "$(ffline)"
+# Entries of a shape director-mcp does not write are skipped, never a traceback.
+ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 \
+  --rawwait '{"messages": ["a string", null, {"message": "text"}, {"message": {"content": {"data": 7}}}, {"message": {"message_id": ["x"], "content": {"data": "FOR e98-supervisor-g1-0: x"}}, "tier": "global"}]}' \
+  --forline 'FOR e98-supervisor-g1-0: a good one after the bad ones'
+run --since today --config "$conf" --no-append >"$root/o" 2>"$root/err"; rc=$?
+[[ $rc -eq 0 ]] && ffline | grep -q 'other-seat deliveries 2;' && ! grep -q Traceback "$root/err" && ok "for-filter: an entry of an unexpected shape is skipped and the rest are read" || bad "for-filter odd shapes" "rc=$rc $(tail -n 1 "$root/err")"
+ffnew; mk "$ffp/b.jsonl" --agent arc-research-supervisor-g2-0 --ff on:0 --forline 'FOR role://arc/research-supervisor, e98-supervisor-g1-0: x'
+run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
+ffline | grep -q 'other-seat deliveries 0;' && ok "for-filter: a research supervisor's own role address is its own" || bad "for-filter research role address" "$(ffline)"
+ffcase "a line that also names supervisor at this cluster" --forline 'FOR supervisor@kinu, e98-supervisor-g1-0: x'
+ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 --forline 'FOR supervisor@mokuzai, e98-supervisor-g1-0: x'
+run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
+ffline | grep -q 'other-seat deliveries 1;' && ok "for-filter: supervisor at another cluster is not this seat" || bad "for-filter other cluster" "$(ffline)"
+
 # Guard: introspect's copies of director-mcp's three FOR patterns are still the same text.
 gofor="$repo/cmd/director-mcp/forfilter.go"; same=1
 for pat in '(?i)^FOR[ \t]+(.+)$' '[.;:](\s|$)' '-g[0-9]+(-[0-9]+)?$'; do
