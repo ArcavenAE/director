@@ -594,10 +594,10 @@ func (b *Bus) seedExpiry(floor, roleFloor uint64) {
 		return
 	}
 	pos := lowestDelivered(infos)
-	if floor > 0 {
-		pos = min(pos, floor)
-		if roleFloor > 0 {
-			pos = min(pos, roleFloor)
+	// The lower of whichever floors exist.
+	for _, f := range []uint64{floor, roleFloor} {
+		if f > 0 {
+			pos = min(pos, f)
 		}
 	}
 	b.expiry.seed(pos)

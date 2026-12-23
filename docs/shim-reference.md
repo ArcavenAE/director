@@ -383,7 +383,8 @@ stream when all of them were last seen with nothing waiting. The shim looks on
 empty polls, as a poll returns (bounded at 500 ms a tier), and on its inbox
 samples (the cue watcher's, or the heartbeat's). A look compares the position with the stream before it moves
 it, so mail delivered later cannot hide an earlier loss: a gap a look finds is
-kept, and the next empty poll reports it whatever has been read since. A
+kept, and the next poll reports it, with mail or without, whatever has been read
+since. A
 caught-up seat is not warned when only other seats' mail ages out. The window is
 a range of stream sequences and not a count, because the gap also holds other
 seats' mail, and it is reported once per gap. The position is taken back when a
@@ -404,7 +405,10 @@ although it lost nothing, since an idle durable has delivered nothing; that
 repeats only while the seat is never seen with nothing waiting on any durable, as
 with mail left unmarked for days in handled mode. If the inheritance of a
 predecessor's mail runs out while late mail for it still waits, the next sample
-can cover it.
+can cover it. A stream deleted and restored with no other stream seen in between
+keeps its creation time, so nothing resets, and a restore to a shorter range can
+hide losses until it passes the old position. Mail handed back after a cancelled
+wait counts as read, so if it expires before the next poll nothing says so.
 
 With global mode on, an empty poll also carries `global_expired_unread` when
 the hub stream this seat reads (`GLOBAL_TO_<cluster>`, or `GLOBAL_TO_DIRECTOR`

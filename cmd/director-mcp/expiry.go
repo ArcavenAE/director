@@ -20,8 +20,8 @@ import (
 // seat's durables were last seen with nothing waiting. pos is the lowest
 // delivered stream sequence among them as of the last look, and it moves only
 // after that look compared it with the first sequence: a delivery made since
-// cannot hide a gap before it. A gap a look finds is kept until an empty poll
-// reports it. The delivered sequence alone moves only when the seat gets mail
+// cannot hide a gap before it. A gap a look finds is kept until the next poll
+// reports it, with mail or without. The delivered sequence alone moves only when the seat gets mail
 // of its own, so a caught-up seat was warned once other seats' traffic aged out
 // (director#875). Mail inside the gap is gone and cannot be counted, and the
 // gap also holds other seats' mail, so the signal says "may have" and never
@@ -36,6 +36,7 @@ type expiryWatch struct {
 	// the next gap apart from the last, which is of a stream since made again.
 	lost     []lostGap
 	lostShut bool
+	maxAge   time.Duration // the stream's, as of the last look, for a report
 	// dropped is how far mail was covered because all that waited was mail the
 	// FOR filter drops. It is kept apart from caughtUp since the filter's answer
 	// can change, and then it is taken back.
@@ -162,6 +163,9 @@ func (w *expiryWatch) look(ctx context.Context, h streamHead, delivered, adopted
 		}
 		h.first = after.first
 	}
+	w.mu.Lock()
+	w.maxAge = h.maxAge
+	w.mu.Unlock()
 	if !w.settle(ctx, h, waiting) {
 		return false
 	}
@@ -478,6 +482,40 @@ func (w *expiryWatch) note(stream string, first, delivered uint64, maxAge time.D
 	w.record(time.Time{}, first, delivered)
 	w.mu.Unlock()
 	return w.take(stream, maxAge)
+}
+
+// held is take for a poll that has no stream head of its own.
+func (w *expiryWatch) held(stream string) string {
+	w.mu.Lock()
+	maxAge := w.maxAge
+	w.mu.Unlock()
+	return w.take(stream, maxAge)
+}
+
+// addRecordedLoss puts a loss already on record into a poll's result, with mail
+// or without. It reads nothing. A cancelled call's result may be discarded, so
+// the record is left for the next poll.
+func (b *Bus) addRecordedLoss(ctx context.Context, out any) {
+	m, ok := out.(map[string]any)
+	if !ok || ctx.Err() != nil {
+		return
+	}
+	add := func(key, note string) {
+		if note == "" {
+			return
+		}
+		if had, ok := m[key].(string); ok {
+			note = had + "; " + note
+		}
+		m[key] = note
+	}
+	add("expired_unread", b.expiry.held("AGENT_INBOX"))
+	b.globalMu.Lock()
+	g := b.global
+	b.globalMu.Unlock()
+	if g != nil {
+		add("global_expired_unread", g.expiry.held(g.cfg.streamName()))
+	}
 }
 
 // take returns the report of the recorded gaps and forgets them, "" when there
