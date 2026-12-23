@@ -190,8 +190,10 @@ install_skill_script "$SRC/skills/director/scripts/route-ledger" "$DIRECTOR_HOME
 install_skill_script "$SRC/skills/director/scripts/schedule-ack" "$DIRECTOR_HOME/bin/schedule-ack"
 # login-expiry: the daily warning before a harness login lapses. Nothing in the skill calls it yet; the operator schedules it.
 install_skill_script "$SRC/skills/director/scripts/login-expiry" "$DIRECTOR_HOME/bin/login-expiry"
-# roster-gap: the sweep line for a seat up in marvel and absent from the director roster. Nothing in the skill calls it yet; the sweep wiring is the operator's.
+# roster-gap: the sweep line for a seat up in marvel and absent from the director roster. director-tick's unjoined_seats step runs it from beside itself.
 install_skill_script "$SRC/skills/director/scripts/roster-gap" "$DIRECTOR_HOME/bin/roster-gap"
+# roster-gap-pane: the pane reader director-tick hands to roster-gap from beside itself.
+install_skill_script "$SRC/skills/director/scripts/roster-gap-pane" "$DIRECTOR_HOME/bin/roster-gap-pane"
 # director: the seat launcher's reader of seat.env. `director env` prints the validated lines and works from a
 # --copy install; `director start` and `director prove` need the repo beside it (a link finds it).
 install_one "$SRC/scripts/director" "$DIRECTOR_HOME/bin/director"

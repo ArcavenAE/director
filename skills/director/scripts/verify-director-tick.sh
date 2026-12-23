@@ -9,8 +9,10 @@
 #    "seats":[{"id","cue","cue_reason"}],
 #    "overdue":{"requests":[{"ask","owner","line","age_seconds","why"}],
 #               "reviewed_unmerged":[{"pr","author","reviewed_at"}],
-#               "intakes":[{"intake","due_at","last_relay"}]}}
-# steps: desk_refresh, waiting_write, stalled_ideas, presence, ask_alarms, reviewed_unmerged, open_intakes,
+#               "intakes":[{"intake","due_at","last_relay"}],
+#               "unjoined_seats":[{"seat","cluster","team","age_minutes","class"}]},
+#    "unjoined_seats_no_mcp":[<the same rows>]}
+# steps: desk_refresh, waiting_write, stalled_ideas, presence, ask_alarms, reviewed_unmerged, open_intakes, unjoined_seats,
 # decided_not_built (and profile, only when a [loop] value
 # is refused). It never types into a pane, never sends or acks on the bus, never writes the Desk, and
 # never runs the dashboard writer.
@@ -139,8 +141,8 @@ s="$(status "$d")"
 [[ "$(cat "$d/rc" 2>/dev/null || echo none)" == 0 ]] && okay "tick exits 0" || miss "tick exits 0 (rc $(cat "$d/rc" 2>/dev/null || echo none): $(head -c 200 "$d/err" 2>/dev/null))"
 [[ "$(pyq "$s" 'd["schema"]')" == 1 ]] && okay "schema is 1" || miss "status-written-and-valid-json: schema 1 in $s"
 [[ "$(pyq "$s" 'd["ran_at"]')" == "$NOW" ]] && okay "ran_at is the tick clock" || miss "ran_at equals TICK_NOW"
-[[ "$(pyq "$s" 'sorted(d["steps"])')" == "['ask_alarms', 'decided_not_built', 'desk_refresh', 'digest', 'open_intakes', 'presence', 'reviewed_unmerged', 'stalled_ideas', 'waiting_write']" ]] \
-  && okay "the nine steps are named" || miss "steps should be ask_alarms, decided_not_built, desk_refresh, digest, open_intakes, presence, reviewed_unmerged, stalled_ideas, waiting_write"
+[[ "$(pyq "$s" 'sorted(d["steps"])')" == "['ask_alarms', 'decided_not_built', 'desk_refresh', 'digest', 'open_intakes', 'presence', 'reviewed_unmerged', 'stalled_ideas', 'unjoined_seats', 'waiting_write']" ]] \
+  && okay "the ten steps are named" || miss "steps should be ask_alarms, decided_not_built, desk_refresh, digest, open_intakes, presence, reviewed_unmerged, stalled_ideas, unjoined_seats, waiting_write"
 [[ "$(pyq "$s" 'all(v["status"] in ("ok","skipped","gap") for v in d["steps"].values())')" == True ]] \
   && okay "every step is ok, skipped or gap" || miss "step statuses are ok, skipped or gap"
 [[ "$(pyq "$s" 'sorted(d["due"])')" == "['dashboard', 'desk_read', 'drain']" && "$(pyq "$s" 'all(isinstance(v,bool) for v in d["due"].values())')" == True ]] \
@@ -375,6 +377,72 @@ d="$(fresh_state oi_norelay)"; intakes "$d"; itick "$d" RELAY_LOG="$d/absent.md"
   && ! -e "$d/state/intakes-triage.json" ]] \
   && okay "open_intakes_no_relay_log_is_gap: an unread relay log lists nothing" || miss "open_intakes_no_relay_log_is_gap: an unreadable relay log should be a gap with no list and no triage file"
 
+# --- unjoined_seats: seats marvel runs that never reached the roster (aae-orc-q031q) --------------------------
+# NOW is 2026-11-18T12:00Z and roster_since is 2026-11-15. alpha-1 is on the roster. held-old sits at the startup
+# prompt, created before the cut: listed. lost-old (before the cut) and lost-new (after) have no row and an idle
+# pane: only lost-new is listed. nomcp-new goes to unjoined_seats_no_mcp. quoted-new shows the prompt text in a
+# transcript above an idle composer: a plain missed join.
+mbin="$work/marvelbin"; mkdir -p "$mbin" "$work/panes"
+cat >"$mbin/marvel" <<'EOF'
+#!/bin/sh
+printf 'marvel %s\n' "$*" >>"$CALLS_LOG"
+case "$*" in
+  *--all-clusters*) echo "marvel: --all-clusters is refused inside a session" >&2; exit 1 ;;
+  "get sessions -o json") [ "${FAKE_MARVEL:-ok}" = fail ] && { echo "marvel: daemon not reachable" >&2; exit 1; }; cat "$MARVEL_FIXTURE" ;;
+  capture\ *) f="$FAKE_PANES/${2##*/}"; [ -f "$f" ] || { echo "marvel: no pane" >&2; exit 1; }; cat "$f" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$mbin/marvel"
+"$PY" -I -c '
+import json,sys
+def s(name,created): return {"Name":name,"Workspace":"w","Team":"t","State":"running","CreatedAt":created,"Runtime":{"Name":"claude","Command":"claude"}}
+json.dump([s("alpha-1","2026-11-18T01:00:00Z"),s("held-old","2026-11-10T12:00:00Z"),s("lost-old","2026-11-10T12:00:00Z"),
+ s("lost-new","2026-11-18T09:00:00Z"),s("nomcp-new","2026-11-18T09:00:00Z"),s("quoted-new","2026-11-18T09:00:00Z")],open(sys.argv[1],"w"))' "$work/marvel-sessions.json"
+prompt='  Channels: server:director
+
+  > 1. I am using this for local development
+    2. Exit
+
+  enter to confirm · esc to cancel'
+printf '  WARNING: Loading development channels\n\n%s\n\n' "$prompt" >"$work/panes/held-old"
+printf 'an idle prompt\n> \n' >"$work/panes/lost-old"; cp "$work/panes/lost-old" "$work/panes/lost-new"
+printf 'Error: no MCP server configured with that name\n> \n' >"$work/panes/nomcp-new"
+printf '%s\n\nthat was the screen\n> \n' "$prompt" >"$work/panes/quoted-new"
+useat() { # <case dir> [profile loop line] [VAR=value...]
+  local d="$1"; printf 'schema_version = 1\n[loop]\n%s\n' "${2-roster_since = \"2026-11-15T00:00:00Z\"}" >"$d/profile.toml"; shift; [[ $# -gt 0 ]] && shift
+  tick "$d" PATH="$mbin:$bin:$pydir:/usr/bin:/bin" DIRECTOR_PROFILE="$d/profile.toml" MARVEL_FIXTURE="$work/marvel-sessions.json" FAKE_PANES="$work/panes" PYTHONDONTWRITEBYTECODE=1 "$@"
+}
+seats() { pyq "$(status "$1")" '[(r["seat"], r["class"]) for r in d["overdue"]["unjoined_seats"]]'; }
+
+d="$(fresh_state us_basic)"; : >"$calls"; useat "$d"; s="$(status "$d")"
+[[ "$(pyq "$s" '[(r["seat"], r["team"], r["class"], r["age_minutes"]) for r in d["overdue"]["unjoined_seats"] if r["seat"] == "held-old"]')" \
+  == "[('held-old', 't', 'at the startup prompt', 11520)]" ]] \
+  && okay "unjoined_seats_prompt_any_age: a seat at the prompt created before the cutoff is listed" || miss "unjoined_seats_prompt_any_age: held-old should be listed as at the startup prompt"
+[[ "$(seats "$d")" == "[('held-old', 'at the startup prompt'), ('lost-new', 'no roster row'), ('quoted-new', 'no roster row')]" ]] \
+  && okay "unjoined_seats_after_cutoff_only: of the rowless seats only those created after the cutoff are listed" \
+  || miss "unjoined_seats_after_cutoff_only: overdue.unjoined_seats should be held-old, lost-new and quoted-new (a quoted prompt is not the prompt)"
+[[ "$(pyq "$s" '[r["seat"] for r in d["unjoined_seats_no_mcp"]]')" == "['nomcp-new']" ]] \
+  && okay "unjoined_seats_no_mcp_is_not_overdue: the no-MCP seat is in the status and not in overdue" || miss "unjoined_seats_no_mcp_is_not_overdue: nomcp-new should be under unjoined_seats_no_mcp only"
+{ grep -q '^marvel get sessions -o json$' "$calls" && ! grep -q 'all-clusters' "$calls" && [[ "$(pyq "$s" 'd["steps"]["unjoined_seats"]["status"]')" == ok ]] \
+  && ! grep -E '^marvel ' "$calls" | grep -Evq '^marvel (get sessions -o json|capture [^ ]+)$'; } \
+  && okay "unjoined_seats_never_all_clusters: rows come from the local list, and marvel is only read" || miss "unjoined_seats_never_all_clusters: the step should list the local cluster only and call get sessions and capture alone"
+
+d="$(fresh_state us_nosince)"; useat "$d" 'tick_interval = 30'; s="$(status "$d")"
+[[ "$(seats "$d")" == "[('held-old', 'at the startup prompt')]" && "$(pyq "$s" '"roster_since" in d["steps"]["unjoined_seats"].get("reason", "")')" == True ]] \
+  && okay "unjoined_seats_without_since: only the startup-prompt rows are kept, and the step says so" || miss "unjoined_seats_without_since: with no roster_since only held-old should be kept and the step should name the key"
+
+[[ "$(pyq "$s" '"4 other seat(s) not listed" in d["steps"]["unjoined_seats"].get("reason", "")')" == True ]] \
+  && okay "unjoined_seats_without_since_counts_dropped: the note says how many seats were left out" || miss "unjoined_seats_without_since_counts_dropped: with no roster_since the note should count the 4 seats left out"
+
+d="$(fresh_state us_gap)"; useat "$d" 'tick_interval = 30' FAKE_MARVEL=fail; s="$(status "$d")"
+[[ "$(pyq "$s" 'd["steps"]["unjoined_seats"]["status"] + "|" + str("unjoined_seats" in d.get("overdue", {}))')" == "gap|False" \
+  && "$(pyq "$s" '"daemon not reachable" in d["steps"]["unjoined_seats"]["reason"]')" == True ]] \
+  && okay "unjoined_seats_gap_is_not_zero: a failing marvel is a gap and no list" || miss "unjoined_seats_gap_is_not_zero: a failing marvel should be a gap with its error line and no list"
+d="$(fresh_state us_gap2)"; useat "$d" 'tick_interval = 30' FAKE_ROSTER=fail; s="$(status "$d")"
+[[ "$(pyq "$s" 'd["steps"]["unjoined_seats"]["status"] + "|" + str("unjoined_seats" in d.get("overdue", {}))')" == "gap|False" ]] \
+  && okay "unjoined_seats_gap_is_not_zero: an unreadable roster is a gap, not every seat missing" || miss "unjoined_seats_gap_is_not_zero: a failing roster should be a gap with no list"
+
 # --- reviewed_unmerged: review findings ------------------------------------------------------------------------
 #   11 changes requested, then a COMMENT by the same reviewer   12 two reviewers, one asks for changes
 #   13 the only review is dismissed                            14 the only review is pending
@@ -434,6 +502,52 @@ gf="$work/ghfull"; mkdir -p "$gf"; cp "$ghd/view-1.json" "$gf/view-1.json"
 d="$(fresh_state ru_full)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_GH_DIR="$gf"
 [[ "$(rstep "$d")" == gap && "$(listed "$d")" == "['acme/app#1']" ]] \
   && okay "reviewed_unmerged_full_search_is_gap: 200 results is a gap that keeps its rows" || miss "reviewed_unmerged_full_search_is_gap: 200 search results should be a gap with the rows kept"
+
+# --- unjoined_seats: review findings ---------------------------------------------------------------------------
+# blind-old has no pane to capture and was created before roster_since, so it cannot be judged: the step is a gap.
+"$PY" -I -c '
+import json,sys
+def s(name,created): return {"Name":name,"Workspace":"w","Team":"t","State":"running","CreatedAt":created,"Runtime":{"Name":"claude","Command":"claude"}}
+old="2026-11-10T12:00:00Z"
+json.dump([s("alpha-1","2026-11-18T01:00:00Z"),s("held-old",old),s("blind-old",old)],open(sys.argv[1],"w"))' "$work/marvel-blind.json"
+ust() { pyq "$(status "$1")" 'd["steps"]["unjoined_seats"]["status"] + "|" + d["steps"]["unjoined_seats"].get("reason", "")'; }
+
+d="$(fresh_state us_blind)"; useat "$d" 'roster_since = "2026-11-15T00:00:00Z"' MARVEL_FIXTURE="$work/marvel-blind.json"
+[[ "$(ust "$d")" == gap\|*"1 seat(s) with an unreadable pane"* && "$(seats "$d")" == "[('held-old', 'at the startup prompt')]" ]] \
+  && okay "unjoined_seats_unreadable_pane_is_gap: an old seat that cannot be read is counted in a gap" || miss "unjoined_seats_unreadable_pane_is_gap: with roster_since set, a dropped unreadable seat should make a gap that keeps held-old"
+d="$(fresh_state us_blind2)"; useat "$d" 'tick_interval = 30' MARVEL_FIXTURE="$work/marvel-blind.json"
+[[ "$(ust "$d")" == gap\|*"1 seat(s) with an unreadable pane"* ]] \
+  && okay "unjoined_seats_unreadable_pane_is_gap: and with no roster_since" || miss "unjoined_seats_unreadable_pane_is_gap: with no roster_since the step should also be a gap"
+
+# the pane reader missing beside the tick: every pane is unread
+d="$(fresh_state us_noreader)"; mkdir -p "$d/beside"
+for f in "$here"/*; do case "$(basename "$f")" in director-tick|roster-gap-pane) ;; *) ln -s "$f" "$d/beside/" ;; esac; done
+cp "$TICK" "$d/beside/director-tick"; saved="$TICK"; TICK="$d/beside/director-tick"; useat "$d"; TICK="$saved"
+[[ "$(ust "$d")" == gap\|*"unreadable pane"* ]] \
+  && okay "unjoined_seats_missing_reader_is_gap" || miss "unjoined_seats_missing_reader_is_gap: with no pane reader the dropped seats should make a gap"
+
+d="$(fresh_state us_cut)"; : >"$calls"; useat "$d"
+[[ "$(ust "$d")" == ok\|*"1 seat(s) created before roster_since not listed"* ]] \
+  && okay "unjoined_seats_cutoff_is_counted: a readable seat dropped by the cutoff is counted in the reason" || miss "unjoined_seats_cutoff_is_counted: the reason should count lost-old"
+grep -qx 'marvel capture w/held-old' "$calls" \
+  && okay "unjoined_seats_capture_uses_session_key" || miss "unjoined_seats_capture_uses_session_key: capture should be called with workspace/name"
+
+# roster-gap's own output, from a fake beside the tick: a GAP line, and a seat line the tick cannot parse
+fakegap() { # <case> <lines>
+  local d; d="$(fresh_state "$1")"; mkdir -p "$d/beside"
+  for f in "$here"/*; do case "$(basename "$f")" in director-tick|roster-gap) ;; *) ln -s "$f" "$d/beside/" ;; esac; done
+  cp "$TICK" "$d/beside/director-tick"; printf '#!/bin/sh\ncat <<'"'"'OUT'"'"'\n%s\nOUT\n' "$2" >"$d/beside/roster-gap"; chmod +x "$d/beside/roster-gap"
+  local saved="$TICK"; TICK="$d/beside/director-tick"; useat "$d"; TICK="$saved"; printf '%s' "$d"
+}
+d="$(fakegap us_gapline 'roster-gap: GAP cluster gamma (no_answer_in_time)
+roster-gap: checked 0 claude seat(s) past 10 min, 0 without a roster row, 1 cluster gap(s)')"
+[[ "$(ust "$d")" == gap\|*"GAP cluster gamma"* ]] \
+  && okay "unjoined_seats_gap_line_is_gap" || miss "unjoined_seats_gap_line_is_gap: a roster-gap GAP line should be a gap"
+d="$(fakegap us_unparsed 'roster-gap: c/held-old team t running 200 min, at the startup prompt
+roster-gap: a line in a new shape
+roster-gap: checked 2 claude seat(s) past 10 min, 2 without a roster row, 0 cluster gap(s)')"
+[[ "$(ust "$d")" == gap\|*"1 of 2"* && "$(seats "$d")" == "[('held-old', 'at the startup prompt')]" ]] \
+  && okay "unjoined_seats_unparsed_line_is_gap: a seat line that cannot be read is not dropped in silence" || miss "unjoined_seats_unparsed_line_is_gap: 1 parsed of 2 without a row should be a gap that keeps the row read"
 
 # --- open_intakes: a relay log read only in part, and a triage file from an incomplete pass ---------------------------
 relayadd() { printf '## R-9 (%s) -> someone\n%s**Text, verbatim:**\nx\n\n' "$2" "$3" >>"$1/relay.md"; }
@@ -500,6 +614,12 @@ d="$(fresh_state oi_askclose)"; intakes "$d"; printf '{"event":"close","ask_id":
 d="$(fresh_state oi_blank)"; intakes "$d"; printf '\n  \n' >"$d/state/asks.jsonl"; itick "$d"
 [[ "$(ost "$d")" == gap\|*asks.jsonl* && ! -e "$d/state/intakes-triage.json" ]] \
   && okay "open_intakes_blank_lines_asks_is_gap" || miss "open_intakes_blank_lines_asks_is_gap: a file of blank lines should be a gap, as an empty one is"
+
+d="$(fakegap us_nocount 'roster-gap: c/held-old team t running 200 min, at the startup prompt
+roster-gap: a line in a new shape
+roster-gap: checked 2 claude seat(s) past 10 min, two without a roster row, 0 cluster gap(s)')"
+[[ "$(ust "$d")" == gap\|*"count"* && "$(seats "$d")" == "[('held-old', 'at the startup prompt')]" ]] \
+  && okay "unjoined_seats_unreadable_count_is_gap" || miss "unjoined_seats_unreadable_count_is_gap: a checked line with no readable count should be a gap that keeps the row read"
 
 # --- due-flags-from-stamps ------------------------------------------------------------------------------------
 due() { pyq "$(status "$1")" "d[\"due\"][\"$2\"]"; }
@@ -717,7 +837,7 @@ for mode in 1 0; do
   rc=0; env -i HOME="$d/home" TMPDIR="$d/tmp" PATH="$bin:$pydir:/usr/bin:/bin" LANG=C DIRECTOR_STATE="$d/state" CALLS_LOG="$calls" TICK_NOW="$NOW" \
     "$d/beside/director-tick" >"$d/out" 2>"$d/err" || rc=$?
   s="$(status "$d")"
-  { [[ "$rc" == 0 ]] && [[ "$(pyq "$s" 'all(v["status"]=="ok" or (v["status"] in ("gap","skipped") and len(v["reason"])>0) for k,v in d["steps"].items() if k in ("decided_not_built","digest","reviewed_unmerged","open_intakes")) and all(v["status"]=="ok" or (v["status"]=="gap" and len(v["reason"])>0) for k,v in d["steps"].items() if k not in ("decided_not_built","digest","reviewed_unmerged","open_intakes"))')" == True ]] \
+  { [[ "$rc" == 0 ]] && [[ "$(pyq "$s" 'all(v["status"]=="ok" or (v["status"] in ("gap","skipped") and len(v["reason"])>0) for k,v in d["steps"].items() if k in ("decided_not_built","digest","reviewed_unmerged","open_intakes","unjoined_seats")) and all(v["status"]=="ok" or (v["status"]=="gap" and len(v["reason"])>0) for k,v in d["steps"].items() if k not in ("decided_not_built","digest","reviewed_unmerged","open_intakes","unjoined_seats"))')" == True ]] \
     && [[ "$(pyq "$s" 'd["steps"]["desk_refresh"]["status"] in ("ok","gap")')" == True ]]; } \
     && okay "invalid output bytes from dws and dbi (exit $mode) leave the tick at exit 0 with a status" \
     || miss "invalid-byte: a step printing a non-UTF-8 byte (exit $mode) failed the tick or left no status (rc $rc: $(head -c 160 "$d/err" 2>/dev/null))"
