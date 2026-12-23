@@ -375,18 +375,25 @@ looks empty.
 
 An empty poll also carries `expired_unread` when the local inbox stream has
 aged past this seat's position: mail for the seat inside that gap may have
-expired unread, so the quiet is not proof of no mail. The position is the later
-of the last message the seat read and the end of the stream when its durable was
-last seen with nothing waiting, which the shim records on empty polls and on its
+expired unread, so the quiet is not proof of no mail. A seat can read the local
+inbox through several durables (its own subject's, its role's and, for a while,
+a predecessor's). The position is the later of the lowest last-delivered
+sequence among them and the end of the stream when all of them were last seen
+with nothing waiting, which the shim records on empty polls and on its
 inbox samples (the cue watcher's, or the heartbeat's). A caught-up seat is
 therefore not warned when only other seats' mail ages out. The position never
 moves past a gap that has not been reported: the stream is read again after the
 seat is seen with nothing waiting, so mail that expires during that look is not
 covered. It is a window of stream sequences
 and not a count, because the gap also holds other seats' mail, and it is
-reported once per gap. It is kept in memory, so after a shim restart an idle
-seat can see one warning although it lost nothing. A sender whose ask went
-unanswered resends.
+reported once per gap. It is taken back when a predecessor's durable is taken
+on, and starts again when the stream has been deleted and made again. It is kept
+in memory, so after a shim restart an idle seat can see one warning although it
+lost nothing. A seat with a role can too, since an idle durable has delivered
+nothing; that repeats only while the seat is never seen with nothing waiting on
+any durable, as with mail left unmarked for days in handled mode. If the
+inheritance of a predecessor's mail runs out while late mail for it still waits,
+the next sample can cover it. A sender whose ask went unanswered resends.
 
 With global mode on, an empty poll also carries `global_expired_unread` when
 the hub stream this seat reads (`GLOBAL_TO_<cluster>`, or `GLOBAL_TO_DIRECTOR`
@@ -396,8 +403,10 @@ gap, with the stream's max age in the text. It uses only the seat's own
 consumer info and the stream's info, so it needs no consumer listing, and a
 read that fails adds nothing. With the FOR filter on, an inbox sample where
 all the waiting global mail is mail the filter drops also counts as caught up.
-Deciding that lists the waiting mail, at most once every 30 s. Mail kept for
-the seat because its failure notice could not be sent counts as waiting. The
+Deciding that lists the waiting mail, at most once every 30 s, or 5 s after a
+listing that could not decide. That coverage is taken back when anything counts
+as waiting, so a changed roster answer is not held against the mail. Mail kept
+for the seat because its failure notice could not be sent counts as waiting. The
 sender's side of a global send is not covered.
 
 With global mode on, the poll first takes a message already waiting, from
