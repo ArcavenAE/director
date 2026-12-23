@@ -302,6 +302,17 @@ and the hook list seats that are not live. The existing tests have the test rig
 send the echo itself, so a host-run `verify-cue-live.sh` against a real client
 becomes the release check.
 
+**A seat that never proved is named** (aae-orc-0tr7z). "Not live" mixes a
+seat that has just started, one that lost a read, and one whose cue never bound;
+only the last misses its mail until something rings it. The tick marks each seat
+`cue_bound`, and the hook and `director doctor` name the unbound ones "cue not
+bound"; `freebusy` reads the roster itself and does the same. Unbound means a
+fresh row that publishes the proof fields, has no `cue_proved_at`, and connected
+at least 300 s before the read: the self-test's last resend is at 70 s, and the
+echo takes a model turn that a long first turn delays. A record that cannot say
+reads "not judged". It is a report and rings nobody. The standing loop sees it
+no sooner than the next tick.
+
 ## 6. The Desk and cards
 
 **Cards come from the seat that knows the work.** Every role in the role library

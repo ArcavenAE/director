@@ -170,6 +170,7 @@ fixtures() {
   printf '%s\n' 'class Marvel < Formula' '  version "0.1.0-alpha.1"' 'end' >"$FIX/marvel.rb"
   unread '[]'
   : >"$FIX/devch-failed.log"
+  rm -f "$FIX"/roster.*; echo '{"read_at":"2026-10-21T00:05:00Z","rows":[]}' >"$FIX/roster.json"
 }
 unread() { # unread ROWS: the durables director-mcp unread reports; each row is {agent_id, state, age, over}
   jq -n -c --argjson r "$1" '{stream: "AGENT_INBOX", read_at: "2026-10-21T00:05:00Z", older_than: "5m0s",
@@ -311,7 +312,7 @@ case_no_writes() {
   [[ "$(grep -c '^get ' "$FIX/marvel.log")" == "$(grep -c '^get .*--cluster ' "$FIX/marvel.log")" ]] && ok "7  every get names its cluster" || bad "7  a get without --cluster"
   grep -q -- '--socket' "$FIX/marvel.log" && bad "7  a call carried --socket" || ok "7  no call carries --socket"
   [[ "$(sort -u "$FIX/marvel.env")" == "MARVEL_SOCKET=unset MARVEL_HOME=unset" ]] && ok "7  marvel saw no MARVEL_SOCKET or MARVEL_HOME that the script set" || bad "7  marvel env" "$(sort -u "$FIX/marvel.env")"
-  [[ "$(sort -u "$FIX/mcp.log")" == "$(printf '%s\n' 'asks --json' 'unread --json --global' 'unread --json --older-than 300s')" ]] && ok "7  director-mcp was only asked for asks --json, unread --json --global and unread --json --older-than 300s" || bad "7  mcp" "$(cat "$FIX/mcp.log")"
+  [[ "$(sort -u "$FIX/mcp.log")" == "$(printf '%s\n' 'asks --json' 'roster --json' 'unread --json --global' 'unread --json --older-than 300s')" ]] && ok "7  director-mcp was only asked for asks --json, roster --json, unread --json --global and unread --json --older-than 300s" || bad "7  mcp" "$(cat "$FIX/mcp.log")"
   if grep -vE '^[[:space:]]*#' "$FB" | grep -qE 'MARVEL_SOCKET|MARVEL_HOME|--socket'; then bad "7  the script text sets or names MARVEL_SOCKET, MARVEL_HOME or --socket"; else ok "7  the script text never sets MARVEL_SOCKET, MARVEL_HOME or --socket"; fi
   # the script text: no bus send, inject, bd write or gh call (comments excluded)
   local code hits
@@ -966,7 +967,7 @@ case_devch() {
   grep -q '1 blocked' <<<"$out" && ok "D1 the count line counts it as blocked" || bad "D1 count" "$out"
   grep -q 'devch.*this host' <<<"$out" && ok "D1 the output says the file is read on this host only" || bad "D1 scope note" "$out"
   [[ "$(shasum -a 256 "$FIX/devch-failed.log" | cut -d' ' -f1)" == "$sha" ]] && ok "D1 the log is left as it was" || bad "D1 log changed"
-  ! grep -q -v -E '^(unread --json( --older-than 300s| --global)?|asks --json)$' "$FIX/mcp.log" && ok "D1 no bus read beyond the ones freebusy already makes" || bad "D1 new bus read" "$(cat "$FIX/mcp.log")"
+  ! grep -q -v -E '^(unread --json( --older-than 300s| --global)?|asks --json|roster --json)$' "$FIX/mcp.log" && ok "D1 no bus read beyond the ones freebusy already makes" || bad "D1 new bus read" "$(cat "$FIX/mcp.log")"
   # D2 a presence row newer than the line: not held; an older one: still held
   dv_presence crew-builder-2 "$T4"
   out="$(run "${base[@]}")"
@@ -1060,12 +1061,44 @@ case_devch() {
   grep -q 'devch: .*not read without marvel' <<<"$out" && [[ -z "$(dv_class crew-builder-2)" ]] && ok "D10 with no marvel the log is not judged, and the output says so" || bad "D10 roster mode" "$out"
 }
 
+# aae-orc-0tr7z: a seat whose cue never proved is named "cue not bound". Ages are read_at minus
+# connected_at, both the roster's own times. A young seat is not named, an unjudgeable one is named apart.
+cue_rows() {
+  jq -n -c '{read_at: "2026-10-21T00:05:00Z", rows: [
+    {agent_id: "never", fresh: true, cue: "unverified", cue_nonces_sent: 3, connected_at: "2026-10-20T23:05:00Z"},
+    {agent_id: "young", fresh: true, cue: "unverified", cue_nonces_sent: 0, connected_at: "2026-10-21T00:00:01Z"},
+    {agent_id: "proved", fresh: true, cue: "unverified", cue_nonces_sent: 1, cue_proved_at: "2026-10-20T23:10:00Z", connected_at: "2026-10-20T23:05:00Z"},
+    {agent_id: "live", fresh: true, cue: "live", cue_nonces_sent: 0, cue_proved_at: "2026-10-20T23:10:00Z", connected_at: "2026-10-20T23:05:00Z"},
+    {agent_id: "old-shim", fresh: true, cue: "unverified", connected_at: "2026-10-20T23:05:00Z"},
+    {agent_id: "stale", fresh: false, cue: "unverified", cue_nonces_sent: 0, connected_at: "2026-10-20T23:05:00Z"},
+    {agent_id: "no-cue", fresh: true, connected_at: "2026-10-20T23:05:00Z"}]}' >"$FIX/roster.json"
+}
+cue_lines() { grep '^- cue not ' <<<"$1" | LC_ALL=C sort || true; }
+case_cue_bound() {
+  local want
+  want="$(printf '%s\n' '- cue not bound: never, connected 3600s ago' '- cue not judged: old-shim (its shim publishes no proof fields)')"
+  fixtures; new_state; conf3; cue_rows
+  out="$(run)"
+  [[ "$(cue_lines "$out")" == "$want" ]] && ok "C1 the never-proved seat is named, the unjudged one apart, no other" || bad "C1 cue lines" "$(cue_lines "$out")"
+  [[ "$(cat "$root/rc")" == 0 ]] && ok "C1 a diagnostic: exit 0" || bad "C1 rc" "$(cat "$root/rc")"
+  fixtures; new_state; conf3; touch "$FIX/roster.fail"
+  out="$(run)"; rm -f "$FIX/roster.fail"
+  grep -q '^- GAP cue: director-mcp roster' <<<"$out" && [[ -z "$(cue_lines "$out")" ]] && ok "C2 an unread roster is a GAP and names no seat" || bad "C2 cue gap" "$out"
+  fixtures; new_state; conf3; cue_rows
+  local nb="$root/bin-nomarvel-cue"
+  rm -rf "$nb"; mkdir -p "$nb"
+  for t in director-mcp bd gh ssh; do ln -s "$root/bin/$t" "$nb/$t"; done
+  jq -n -c '{durables: []}' >"$FIX/unread.plain.json"
+  out="$(run PATH="$nb:/usr/bin:/bin" FREEBUSY_DIRECTOR_MCP="$root/bin/director-mcp")"
+  [[ "$(cue_lines "$out")" == "$want" ]] && ok "C3 the same lines with no marvel on PATH" || bad "C3 cue lines" "$out"
+}
+
 for FB_BASH in $BASHES; do
   export FB_BASH
   echo "== $FB_BASH =="
   if ! "$FB_BASH" -n "$FB"; then bad "0  bash -n ($FB_BASH)"; else ok "0  bash -n passes ($FB_BASH)"; fi
   case_all_read; case_parked; case_cluster_down; case_asks; case_modes
-  case_no_writes; case_health; case_concurrent; case_hung_read; case_flow_and_turn; case_conf; case_formats; case_lock_age; case_empty_list; case_discovery; case_lock_min; case_over_bound; case_i467; case_no_marvel; case_devch
+  case_no_writes; case_health; case_concurrent; case_hung_read; case_flow_and_turn; case_conf; case_formats; case_lock_age; case_empty_list; case_discovery; case_lock_min; case_over_bound; case_i467; case_no_marvel; case_devch; case_cue_bound
 done
 
 echo "$pass passed, $fail failed"

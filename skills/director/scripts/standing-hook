@@ -100,7 +100,8 @@ When director-tick has written $DIRECTOR_STATE/loop-status.json, one more line f
   loop: tick <age> ago[ (stale, over <N>m)]; due: <drain, desk_read, dashboard | nothing>[; seats not live: <id> (<reason>), ...]
 
 The tick is stale past DIRECTOR_TICK_MAX_MINUTES (default 90, provisional until the operator rules a cadence).
-Only a present cue that is not "live" lists a seat; three are shown, then "+n more". A status that does not
+A seat the tick marked cue_bound "no" is listed as "cue not bound" instead of under seats not live, and one
+marked "unknown", or an unread roster, as "cue not judged". Only a present cue that is not "live" lists a seat; three are shown, then "+n more". A status that does not
 parse, or has no ran_at, prints `loop: UNKNOWN (loop-status.json unreadable)`. With the status file present,
 the waiting line also gets "digest <age> old" when digest.md was last written over 12 hours ago and
 "ledger <age> old" for workstreams.jsonl over 24 hours, before the Desk-read clause; a missing file adds
@@ -386,20 +387,29 @@ def loop_line():
     owed = [k for k in ("drain", "desk_read", "dashboard") if due.get(k) is True]
     ago = f"{int(age // 60)}m" if age < 7200 else age_text(age)  # minutes up to two hours, then hours
     line = f"loop: tick {ago} ago{stale}; due: {', '.join(owed) or 'nothing'}"
-    dead = []
+    dead, unbound, unjudged = [], [], []
     for seat in seats:
         if not isinstance(seat, dict) or not isinstance(seat.get("id"), str):
             continue
+        if seat.get("cue_bound") == "no":  # named once, under its own label
+            unbound.append(seat["id"])
+            continue
+        if seat.get("cue_bound") == "unknown":
+            unjudged.append(seat["id"])
         cue = seat.get("cue")
         if not isinstance(cue, str) or cue in ("", "live"):
             continue
         reason = seat.get("cue_reason")
         dead.append(f"{seat['id']} ({reason})" if isinstance(reason, str) and reason else seat["id"])
-    if dead:
-        shown = dead[:SEATS_SHOWN]
-        if len(dead) > SEATS_SHOWN:
-            shown.append(f"+{len(dead) - SEATS_SHOWN} more")
-        line += "; seats not live: " + ", ".join(shown)
+    presence = doc["steps"].get("presence") if isinstance(doc.get("steps"), dict) else None
+    if isinstance(presence, dict) and presence.get("status") != "ok":
+        unjudged = ["presence not read"]
+    for label, ids in (("cue not bound", unbound), ("cue not judged", unjudged), ("seats not live", dead)):
+        if ids:
+            shown = ids[:SEATS_SHOWN]
+            if len(ids) > SEATS_SHOWN:
+                shown.append(f"+{len(ids) - SEATS_SHOWN} more")
+            line += f"; {label}: " + ", ".join(shown)
     return line
 
 
