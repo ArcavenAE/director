@@ -61,11 +61,11 @@ review() { # login state submittedAt [commit-oid]
     "$1" "$2" "$3" "${4:-abc1234def5678}"
 }
 GOOD_REVIEW="$(review reviewer APPROVED 2026-09-28T11:00:00Z)"
-view() { # state draft merge-state [rollup-json]; LABELS is the label names, comma separated
+view() { # state draft merge-state [rollup-json, default one SUCCESS run]; LABELS is the label names, comma separated
   local labels="" l list="${LABELS-}"
   for l in ${list//,/ }; do labels="${labels:+$labels,}{\"name\":\"$l\"}"; done
   printf '{"state":"%s","isDraft":%s,"mergeStateStatus":"%s","baseRefName":"%s","headRefName":"%s","headRefOid":"abc1234def5678","statusCheckRollup":%s,"author":{"login":"builder"},"commits":[{"oid":"0000000old","committedDate":"2026-09-27T09:00:00Z"},{"oid":"abc1234def5678","committedDate":"%s"}],"reviews":[%s],"labels":[%s]}\n' \
-    "$1" "$2" "$3" "${BASE-main}" "${HEAD_REF-feat/x}" "${4:-[]}" "$HEAD_AT" "${REVIEWS-$GOOD_REVIEW}" "$labels"
+    "$1" "$2" "$3" "${BASE-main}" "${HEAD_REF-feat/x}" "${4:-[$SUCCESS_RUN]}" "$HEAD_AT" "${REVIEWS-$GOOD_REVIEW}" "$labels"
 }
 SUCCESS_RUN='{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}'
 SKIPPED_RUN='{"__typename":"CheckRun","name":"harden","status":"COMPLETED","conclusion":"SKIPPED"}'
@@ -129,12 +129,6 @@ expect_stop() { # name, text the STOP line must carry
 fixture; view OPEN false CLEAN "[$SUCCESS_RUN,$SKIPPED_RUN,$GREEN_STATUS]" > "$fx/view.json"
 expect_proceed "CLEAN, open, not draft, checks passing, no child: PROCEED with the head sha"
 
-fixture; view OPEN false CLEAN > "$fx/view.json"
-expect_proceed "CLEAN with no checks reported: PROCEED (CLEAN already covers required checks)"
-grep -q "CLEAN, no checks configured, approved" "$fx/out" && ! grep -q "check(s) passing" "$fx/out" \
-  && ok "an empty rollup says 'no checks configured', never '0 check(s) passing'" \
-  || bad "an empty rollup says 'no checks configured', never '0 check(s) passing'" "$(cat "$fx/out")"
-
 # --- UNKNOWN fails closed ---------------------------------------------------------
 fixture; view OPEN false UNKNOWN > "$fx/view.json"
 expect_stop "UNKNOWN that never resolves: STOP" "UNKNOWN"
@@ -180,20 +174,52 @@ fixture; view OPEN false CLEAN "[$PENDING_RUN]" > "$fx/view.json"
 expect_stop "a check still running: STOP" "IN_PROGRESS"
 fixture; view OPEN false CLEAN "null" > "$fx/view.json"
 expect_stop "a check rollup that is not a list: STOP" "check"
-# A rollup whose only check-runs are SKIPPED or NEUTRAL means nothing ran (a PR that conflicts with
-# its base runs no pull_request workflow, and its one check-run can be a skipped one). It is not a pass.
+# A rollup that is empty, or whose only check-runs are SKIPPED or NEUTRAL, means no check ran (a PR
+# that conflicts with its base runs no pull_request workflow, and a branch with no required checks is
+# CLEAN with nothing tested). It is not a pass (aae-orc-z73jw). --allow-no-checks is the explicit
+# answer for a repo that has no CI by design.
 NEUTRAL_RUN='{"__typename":"CheckRun","name":"advisory","status":"COMPLETED","conclusion":"NEUTRAL"}'
-fixture; view OPEN false CLEAN "[$SKIPPED_RUN]" > "$fx/view.json"
-expect_stop "only a SKIPPED check-run: STOP, no check ran" "no check ran"
-# NEUTRAL keeps its current reading (it passes); whether it should is a question for director.
-# These two pin today's behavior: a NEUTRAL check-run alone proceeds, and a NEUTRAL beside a SKIPPED
-# one proceeds with only the NEUTRAL counted.
-fixture; view OPEN false CLEAN "[$NEUTRAL_RUN]" > "$fx/view.json"
-expect_proceed "only a NEUTRAL check-run: PROCEED (NEUTRAL still passes)"
-grep -q "1 check(s) passing" "$fx/out" && ok "a lone NEUTRAL check-run counts as 1" || bad "a lone NEUTRAL check-run counts as 1" "$(cat "$fx/out")"
-fixture; view OPEN false CLEAN "[$SKIPPED_RUN,$NEUTRAL_RUN]" > "$fx/view.json"
-expect_proceed "a SKIPPED and a NEUTRAL check-run: PROCEED on the NEUTRAL one"
-grep -q "1 check(s) passing" "$fx/out" && ok "a SKIPPED beside a NEUTRAL counts only the NEUTRAL" || bad "a SKIPPED beside a NEUTRAL counts only the NEUTRAL" "$(cat "$fx/out")"
+no_check_shapes=(
+  "an empty rollup|[]"
+  "only a SKIPPED check-run|[$SKIPPED_RUN]"
+  "only a NEUTRAL check-run|[$NEUTRAL_RUN]"
+  "a SKIPPED and a NEUTRAL check-run|[$SKIPPED_RUN,$NEUTRAL_RUN]"
+)
+for shape in "${no_check_shapes[@]}"; do
+  fixture; view OPEN false CLEAN "${shape#*|}" > "$fx/view.json"
+  expect_stop "${shape%%|*}: STOP, no check ran" "no check ran"
+  fixture; view OPEN false CLEAN "${shape#*|}" > "$fx/view.json"
+  FLAGS="--allow-no-checks" expect_proceed "${shape%%|*} with --allow-no-checks: PROCEED"
+  grep -q "no check ran (allowed by --allow-no-checks)" "$fx/out" && ! grep -q "check(s) passing" "$fx/out" \
+    && ok "${shape%%|*}: the PROCEED line says no check ran and that the flag allowed it" \
+    || bad "${shape%%|*}: the PROCEED line says no check ran and that the flag allowed it" "$(cat "$fx/out")"
+done
+# The flag waives the no-check stop alone: never a failed or a pending check, nor any other stop.
+fixture; view OPEN false CLEAN "[$SKIPPED_RUN,$FAILED_RUN]" > "$fx/view.json"
+FLAGS="--allow-no-checks" expect_stop "--allow-no-checks does not pass a failed check" "ci.*FAILURE"
+fixture; view OPEN false CLEAN "[$NEUTRAL_RUN,$PENDING_RUN]" > "$fx/view.json"
+FLAGS="--allow-no-checks" expect_stop "--allow-no-checks does not pass a pending check" "IN_PROGRESS"
+fixture; view OPEN false CLEAN '[{"__typename":"StatusContext","context":"legacy","state":"PENDING"}]' > "$fx/view.json"
+FLAGS="--allow-no-checks" expect_stop "--allow-no-checks does not pass a pending status context" "legacy PENDING"
+fixture; view OPEN false CLEAN "null" > "$fx/view.json"
+FLAGS="--allow-no-checks" expect_stop "--allow-no-checks does not pass an unreadable rollup" "not a list"
+fixture; view OPEN false BLOCKED "[]" > "$fx/view.json"
+FLAGS="--allow-no-checks" expect_stop "--allow-no-checks does not pass a BLOCKED merge state" "BLOCKED"
+fixture; REVIEWS="" view OPEN false CLEAN "[]" > "$fx/view.json"
+FLAGS="--allow-no-checks" expect_stop "--allow-no-checks does not waive the approval" "no approval"
+fixture; view OPEN false CLEAN "[]" > "$fx/view.json"; echo '[{"number":9}]' > "$fx/list.json"
+FLAGS="--allow-no-checks" expect_keep "--allow-no-checks with a stacked child: PROCEED-KEEP-BRANCH" "#9"
+fixture; view OPEN false CLEAN > "$fx/view.json"
+FLAGS="--allow-no-checks" expect_proceed "--allow-no-checks on a PR whose checks ran: PROCEED"
+grep -q "1 check(s) passing" "$fx/out" && ! grep -q "allowed by --allow-no-checks" "$fx/out" \
+  && ok "the flag is not named when a check ran" || bad "the flag is not named when a check ran" "$(cat "$fx/out")"
+fixture; view OPEN false CLEAN "[$GREEN_STATUS]" > "$fx/view.json"
+expect_proceed "a SUCCESS status context alone: PROCEED"
+fixture; view OPEN false CLEAN "[$SUCCESS_RUN,$NEUTRAL_RUN]" > "$fx/view.json"
+expect_proceed "a SUCCESS beside a NEUTRAL check-run: PROCEED"
+grep -q "2 check(s) passing" "$fx/out" && ok "a NEUTRAL beside a SUCCESS is still counted" || bad "a NEUTRAL beside a SUCCESS is still counted" "$(cat "$fx/out")"
+fixture; rc=0; guard --allow-no-checks --allow-no-checks org/repo 7 || rc=$?
+[[ $rc -eq 2 ]] && ok "--allow-no-checks twice is a usage error" || bad "allow-no-checks twice" "rc=$rc $(cat "$fx/out")"
 fixture; view OPEN false CLEAN "[$SUCCESS_RUN,$SKIPPED_RUN]" > "$fx/view.json"
 expect_proceed "a SUCCESS beside a SKIPPED check-run: PROCEED"
 grep -q "1 check(s) passing" "$fx/out" && ok "the PROCEED line counts only the check that ran" || bad "the PROCEED line counts only the check that ran" "$(cat "$fx/out")"
