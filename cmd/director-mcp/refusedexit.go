@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -31,7 +32,6 @@ const (
 // and see the exit; production never changes them.
 var (
 	refusedProbePolicy = retryPolicy{first: refusedProbeFirst, max: refusedProbeCap, total: refusedProbeTotal}
-	refusedExit        = os.Exit
 	refusedLog         = func(format string, a ...any) { fmt.Fprintf(os.Stderr, "director-mcp: "+format+"\n", a...) }
 	// refusedDial is one bare dial with the credential read now. A nil error
 	// means the broker accepted it; the connection is closed again at once.
@@ -52,6 +52,19 @@ var (
 		return nil
 	}
 )
+
+// refusedExitHook replaces the exit in a test; production leaves it nil. It is
+// atomic because a probe goroutine reads it while a test swaps it.
+var refusedExitHook atomic.Pointer[func(int)]
+
+// refusedExit leaves the process.
+func refusedExit(code int) {
+	if f := refusedExitHook.Load(); f != nil {
+		(*f)(code)
+		return
+	}
+	os.Exit(code)
+}
 
 // probes is the set of running probes. A test stops them (stopRefusedProbes)
 // before it restores the exit, so a probe cannot call the real exit from a
