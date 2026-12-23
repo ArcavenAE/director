@@ -218,6 +218,40 @@ expect_proceed "a SUCCESS status context alone: PROCEED"
 fixture; view OPEN false CLEAN "[$SUCCESS_RUN,$NEUTRAL_RUN]" > "$fx/view.json"
 expect_proceed "a SUCCESS beside a NEUTRAL check-run: PROCEED"
 grep -q "2 check(s) passing" "$fx/out" && ok "a NEUTRAL beside a SUCCESS is still counted" || bad "a NEUTRAL beside a SUCCESS is still counted" "$(cat "$fx/out")"
+# An answer the guard cannot read never reaches the waiver (director#884 review). Only a check-run
+# with a name and a status, and a status context with a context and a state, are read; anything
+# else STOPs, and so does a jq read of the checks that fails, with the flag or without it.
+unreadable_shapes=(
+  "a bare value ahead of a failed run|[\"x\",$FAILED_RUN]"
+  "an unknown type that says SUCCESS|[{\"__typename\":\"Other\",\"name\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}]"
+  "no type|[{\"name\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}]"
+  "a check-run with no name|[{\"__typename\":\"CheckRun\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}]"
+  "a check-run with no status|[{\"__typename\":\"CheckRun\",\"name\":\"ci\",\"conclusion\":\"SUCCESS\"}]"
+  "a status context with no context|[{\"__typename\":\"StatusContext\",\"state\":\"SUCCESS\"}]"
+)
+for shape in "${unreadable_shapes[@]}"; do
+  fixture; view OPEN false CLEAN "${shape#*|}" > "$fx/view.json"
+  expect_stop "${shape%%|*}: STOP, the checks cannot be read" "cannot read the checks"
+  fixture; view OPEN false CLEAN "${shape#*|}" > "$fx/view.json"
+  FLAGS="--allow-no-checks" expect_stop "${shape%%|*} with --allow-no-checks: STOP" "cannot read the checks"
+done
+# A jq that fails on one read of the checks. The stub fails when an argument holds JQ_FAIL and
+# otherwise runs the real jq. Each needle is text of one read's program.
+real_jq="$(PATH=/usr/bin:/bin command -v jq)"
+printf '#!/usr/bin/env bash\nif [[ -n "${JQ_FAIL-}" ]]; then for a in "$@"; do [[ "$a" == *"$JQ_FAIL"* ]] && { echo "jq: stub failure" >&2; exit 5; }; done; fi\nexec "%s" "$@"\n' "$real_jq" > "$root/bin/jq"
+chmod +x "$root/bin/jq"
+jq_reads=(
+  'the entry-shape read|"CheckRun"'
+  'the not-passing read|select(.state != "SUCCESS")'
+  'the ran count|!= "SKIPPED"'
+  'the success count|.conclusion == "SUCCESS"'
+)
+for r in "${jq_reads[@]}"; do
+  fixture; view OPEN false CLEAN "[$SUCCESS_RUN]" > "$fx/view.json"
+  JQ_FAIL="${r#*|}" expect_stop "${r%%|*} fails: STOP" "cannot read the checks"
+  fixture; view OPEN false CLEAN "[$SKIPPED_RUN]" > "$fx/view.json"
+  JQ_FAIL="${r#*|}" FLAGS="--allow-no-checks" expect_stop "${r%%|*} fails with --allow-no-checks: STOP" "cannot read the checks"
+done
 fixture; rc=0; guard --allow-no-checks --allow-no-checks org/repo 7 || rc=$?
 [[ $rc -eq 2 ]] && ok "--allow-no-checks twice is a usage error" || bad "allow-no-checks twice" "rc=$rc $(cat "$fx/out")"
 fixture; view OPEN false CLEAN "[$SUCCESS_RUN,$SKIPPED_RUN]" > "$fx/view.json"
