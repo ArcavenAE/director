@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -80,5 +81,63 @@ func TestPositionFromAnOldStreamIsNotWrittenOverANewOne(t *testing.T) {
 	})
 	if note := w.note("AGENT_INBOX", 5, 0, time.Minute); note == "" {
 		t.Fatal("sequences 1 to 4 of the new stream are gone and the old position hid them")
+	}
+}
+
+// With more dropped mail waiting than one look lists, none of it is covered.
+func TestMoreDroppedMailThanALookListsIsReported(t *testing.T) {
+	longSampleRead(t)
+	old := cueFilterPeekMax
+	cueFilterPeekMax = 2
+	t.Cleanup(func() { cueFilterPeekMax = old })
+	r := foreignSeat(t)
+	publishDropped(t, r)
+	pubEnv(t, r.ctx, r.gjs, r.bus.global.cfg.inboxSubject(), "drop2", "INFORM", "FOR alpha-supervisor\nnor this")
+	sample(t, r)
+	time.Sleep(pastMaxAge)
+	if _, ok := globalNote(t, r); !ok {
+		t.Fatal("dropped mail past what a look lists aged out and no poll said so")
+	}
+}
+
+// A roster that cannot be read after the expiry leaves a doubt, which reports.
+func TestUnreadableRosterAfterTheExpiryIsReported(t *testing.T) {
+	longSampleRead(t)
+	r := foreignSeat(t)
+	publishDropped(t, r)
+	sample(t, r)
+
+	r.bus.global.forFilter.roster = func(context.Context) ([]map[string]any, error) { return nil, errors.New("unreadable") }
+	time.Sleep(pastMaxAge)
+	otherSubjectMail(t, r)
+	sample(t, r)
+	if _, ok := globalNote(t, r); !ok {
+		t.Fatal("the roster could not be read after dropped mail expired and no poll said so")
+	}
+}
+
+// A predecessor's durable taken on after the check listed its durables is not
+// covered by that check.
+func TestDurableAdoptedAfterTheListIsNotCovered(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	url, js := shortLocalInbox(t, ctx)
+	pred := lineConnect(t, ctx, url, "pred", "", "")
+	lineExit(t, ctx, pred)
+	pubEnv(t, ctx, js, lineInbox("pred"), "p1", "REQUEST", "left unread by the predecessor")
+	succ := lineConnect(t, ctx, url, "succ", "", "pred")
+
+	old := expiryListed
+	t.Cleanup(func() { expiryListed = old })
+	expiryListed = func() {
+		expiryListed = old
+		stop := runHeartbeat(t, ctx, succ, 40*time.Millisecond)
+		defer stop()
+		if !waitFor(3*time.Second, func() bool { c, _ := succ.inheritCons(); return c != nil }) {
+			t.Fatal("control: no inherited durable")
+		}
+	}
+	if n := warningsAround(ctx, succ); n != 1 {
+		t.Fatalf("mail of a durable adopted after the list aged out unread: %d warnings, want 1", n)
 	}
 }
