@@ -219,6 +219,10 @@ func (w *expiryWatch) seen(h streamHead, delivered, adopted uint64, byDrops bool
 	w.caughtUp = max(w.caughtUp, h.last)
 }
 
+// expiryListed runs between the list of durables and the check over it. It does
+// nothing outside tests, which use it to add a durable in that gap.
+var expiryListed = func() {}
+
 // expiredUnread returns the note for a local poll that found nothing, or ""
 // when the stream has not aged past the seat's read position, the gap was
 // already reported, or either read failed.
@@ -227,6 +231,7 @@ func (b *Bus) expiredUnread(ctx context.Context) string {
 	if ic, _ := b.inheritCons(); ic != nil {
 		cons = append(cons, ic)
 	}
+	expiryListed()
 	return b.expiry.check(ctx, b.js, "AGENT_INBOX", cons...)
 }
 
