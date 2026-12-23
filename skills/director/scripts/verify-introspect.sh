@@ -964,7 +964,7 @@ run --since today --config "$conf" --no-append >"$root/o" 2>"$root/err"; rc=$?
 [[ $rc -eq 0 ]] && ffline | grep -q 'other-seat deliveries 2;' && ! grep -q Traceback "$root/err" && ok "for-filter: an entry of an unexpected shape is skipped and the rest are read" || bad "for-filter odd shapes" "rc=$rc $(tail -n 1 "$root/err")"
 ffnew; mk "$ffp/b.jsonl" --agent arc-research-supervisor-g2-0 --ff on:0 --forline 'FOR role://arc/research-supervisor, e98-supervisor-g1-0: x'
 run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
-ffline | grep -q 'for-filter' && bad "for-filter excluded research seat" "$(ffline)" || ok "for-filter: a research supervisor seat is excluded by default"
+grep -q 'excluded 1/1' "$root/o" && ! ffline | grep -q 'for-filter' && ok "for-filter: a research supervisor seat is excluded by default" || bad "for-filter excluded research seat" "$(head -n 1 "$root/o") $(ffline)"
 writeconf <<<"exclude_agent_names=introspector,retrospector
 projects_dir=$root/ffproj"
 run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
@@ -988,6 +988,18 @@ import json, sys
 d = json.load(open(sys.argv[1])); c = d["counts"]
 assert c["denials"] == 24 and c["denials_research"] == 3, c
 assert "excluded 3/5" in d["header"], d["header"]
+PY
+
+# A subagent file at any depth under <session>/subagents/ takes the session's name.
+ffnew; mkdir -p "$ffp/sess/subagents/wf1"
+mk "$ffp/sess.jsonl" --agent e98-research-supervisor-g7-0 --ok 1
+mk "$ffp/sess/subagents/wf1/a.jsonl" --den 32
+run --since today --config "$conf" --no-append --json >"$root/j" 2>/dev/null
+python3 - "$root/j" <<'PY' && ok "a nested subagent file of a research session is excluded with it" || bad "nested subagent exclusion" "$(head -c 300 "$root/j")"
+import json, sys
+d = json.load(open(sys.argv[1])); c = d["counts"]
+assert c["denials"] == 0 and c["denials_research"] == 32, c
+assert "excluded 2/2" in d["header"], d["header"]
 PY
 
 # Guard: introspect's copies of director-mcp's three FOR patterns are still the same text.
