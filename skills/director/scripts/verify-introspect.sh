@@ -54,6 +54,7 @@ ap.add_argument("--sends", type=int, default=0); ap.add_argument("--to", default
 ap.add_argument("--sendtool", default="mcp__director__send_message"); ap.add_argument("--badline", action="store_true")
 ap.add_argument("--lag", type=int, default=0); ap.add_argument("--fakelag", type=int, default=0)
 ap.add_argument("--secrets", action="store_true")
+ap.add_argument("--ff", action="append", default=[]); ap.add_argument("--forline", action="append", default=[]); ap.add_argument("--formail", action="append", default=[]); ap.add_argument("--toobig", action="store_true"); ap.add_argument("--rawwait", action="append", default=[])
 a = ap.parse_args()
 DEN = "Permission for this action was denied by the Claude Code auto mode classifier"
 n = [0]
@@ -82,6 +83,20 @@ with open(a.path, "w") as f:
     # a content field that carries text shaped like an envelope: it must never be read as one
     fake = '{"sent_at": "%sT01:00:00Z"}' % a.day
     for _ in range(a.fakelag): wait("%sT09:59:59Z" % a.day, 'x "sent_at": "%sT01:00:00Z" ' % a.day + fake.replace('"', '\\"'))
+    for spec in a.ff:  # an inbox_summary result carrying the shim's for_filter field, "state:dropped"
+        state, dropped = spec.split(":")
+        pair(f, "mcp__director__inbox_summary", json.dumps({"for_filter": {"state": state, "dropped": int(dropped)}, "waiting": 0}))
+    for data in a.forline:  # a delivered global message; the text takes "\n" as a line break
+        body = {"count": 1, "messages": [{"message": {"sent_at": "%sT09:59:59Z" % a.day, "content": {"type": "text", "data": data.replace("\\n", "\n")}}, "tier": "global"}]}
+        pair(f, "mcp__director__wait_for_message", json.dumps(body))
+    for spec in a.formail:  # "message_id|tier|data": a delivery with an id and a tier
+        mid, tier, data = spec.split("|", 2)
+        body = {"count": 1, "messages": [{"message": {"message_id": mid, "content": {"type": "text", "data": data}}, "tier": tier}]}
+        pair(f, "mcp__director__wait_for_message", json.dumps(body))
+    for body in a.rawwait:  # a wait result given as its JSON text
+        pair(f, "mcp__director__wait_for_message", body)
+    if a.toobig:
+        pair(f, "mcp__director__wait_for_message", "Error: result (90000 characters) exceeds maximum allowed tokens")
     if a.secrets:
         pair(f, "Bash", "o " + "ghp_" + "Zq7" * 12)
         pair(f, "Bash", "o " + "SA" + "B2" * 28)
@@ -886,6 +901,83 @@ grep -q '^Introspect:' "$sk" && ok "the reply shape has an Introspect block" || 
 grep -q 'never an R-entry\|never an R-entry, a rule' "$sk" && ok "the skill says a count is cited under harvest step 6 only and never becomes an R-entry" || bad "M1 sentence"
 grep -q 'introspect' "$repo/install.sh" && ok "install.sh installs introspect into the bin home" || bad "install line"
 [[ -z "$(git -C "$repo" grep -l introspect HEAD -- sim/requirements.md 2>/dev/null || true)" ]] && ok "M1 no count or script is cited in sim/requirements.md" || bad "M1 requirements"
+
+# ================================================================ the FOR filter line (I-1340)
+# One line over the supervisor seats seen in the window: the shim's drop counters, the deliveries whose first
+# line is a FOR line naming another seat, and the seats whose filter is off. Counts and supervisor seat ids
+# only; a seat with no counter read is a GAP, never a 0.
+ffp="$root/ffproj/-work-aae-orc"; mkdir -p "$ffp"
+mk "$ffp/a.jsonl" --agent review-supervisor-g1-0 --ff off:0
+mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:3 --ff on:7 \
+  --forline 'FOR e98-supervisor-g1-0: CANARY-FOR-7731' --forline 'FOR arc-supervisor-g2-0: own' \
+  --forline 'FOR arc-supervisor-g1-0: a predecessor' --forline 'status\nFOR e98-supervisor-g1-0: not the first line'
+mk "$ffp/c.jsonl" --agent e98-supervisor-g9-0 --ok 1
+mk "$ffp/d.jsonl" --agent arc-builder-g1-0 --ff off:99 --forline 'FOR e98-supervisor-g1-0: a builder reads it'
+ffconf() { writeconf <<<"projects_dir=$root/ffproj"; }
+ffline() { grep '^for-filter ' "$root/o"; }
+ffconf; rm -f "$state/introspector/records.jsonl"
+run --since today --config "$conf" >"$root/o" 2>"$root/err"
+ffline | grep -q 'drops 7 (2 of 3 seats read)' && ok "for-filter: the latest drop counter of each supervisor seat is summed, over the seats read" || bad "for-filter drops" "$(ffline)"
+ffline | grep -q 'other-seat deliveries 1;' && ok "for-filter: only a first-line FOR naming another seat counts, not own, a predecessor or a later line" || bad "for-filter other-seat deliveries" "$(ffline)"
+ffline | grep -q 'filter off: review-supervisor-g1-0;' && ok "for-filter: a supervisor seat with its filter off is named, and no other role" || bad "for-filter off seats" "$(ffline)"
+ffline | grep -q 'GAP no counter: e98-supervisor-g9-0 ' && ok "for-filter: a supervisor seat with no counter read is a GAP by name" || bad "for-filter gap seat" "$(ffline)"
+ffline >/dev/null && ! grep -q CANARY-FOR "$root/o" "$root/err" "$state/introspector/records.jsonl" && ok "for-filter: no text of a FOR line reaches the output or the records" || bad "for-filter quotes nothing"
+python3 - "$state/introspector/records.jsonl" <<'PY' && ok "for-filter: the record holds the drop count and the seats read" || bad "for-filter record"
+import json, sys
+r = [x for x in (json.loads(l) for l in open(sys.argv[1])) if x["line"] == "for-filter"]
+assert len(r) == 1 and (r[0]["state"], r[0]["n"], r[0]["d"]) == ("count", 7, 2), r
+PY
+mk "$ffp/e.jsonl" --agent director --ok 3 --secrets
+run --since today --window week --config "$conf" --no-append >"$root/o" 2>/dev/null
+ffline >/dev/null && grep -q '^+[0-9]* more$' "$root/o" && [[ "$(sed 1d "$root/o" | grep -vc '^for-filter ')" -eq 7 ]] && ok "for-filter: the line is outside the 7 lines and is never folded" || bad "for-filter fold" "$(sed 1d "$root/o")"
+rm -rf "$root/ffproj"; mkdir -p "$ffp"; mk "$ffp/c.jsonl" --agent e98-supervisor-g9-0 --ok 1
+run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
+ffline | grep -q 'drops GAP' && ! ffline | grep -q 'drops 0' && ok "for-filter: with no counter read at all the drops are a GAP, never 0" || bad "for-filter all-gap" "$(ffline)"
+# ---------------------------------------------------------------- review of director#903
+# A run also opens transcripts older than its window (changed lately), so a replaced seat must not show.
+ffnew() { rm -rf "$root/ffproj"; mkdir -p "$ffp"; }
+ffnew
+for n in 1 2 3 4; do mk "$ffp/gone$n.jsonl" --agent "e98-supervisor-g$n-0" --ok 1 --day 2026-10-17; done
+mk "$ffp/live.jsonl" --agent arc-supervisor-g9-0 --ok 1
+run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
+ffline | grep -q '(0 of 1 seats read)' && ffline | grep -q 'GAP no counter: arc-supervisor-g9-0 ' && ok "for-filter: a seat with no record inside the window is not counted or named" || bad "for-filter gone seats" "$(ffline)"
+ffcase() { # label, then the --forline or --formail arguments; wants no other-seat delivery
+  local label="$1"; shift; ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 "$@"
+  run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
+  ffline | grep -q 'other-seat deliveries 0;' && ok "for-filter: $label is not another seat's mail" || bad "for-filter $label" "$(ffline)"
+}
+ffcase "a predecessor named with a bare generation" --forline 'FOR arc-supervisor-g1: x'
+ffcase "a line that also names this seat's role address" --forline 'FOR role://arc/supervisor, e98-supervisor-g1-0: x'
+ffcase "a seat id in prose after a comma" --forline 'FOR everyone, the handoff from e98-supervisor-g1-0 is done'
+ffcase "a line on local mail" --formail 'm1|local|FOR e98-supervisor-g1-0: x'
+ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 --formail 'm1|global|FOR e98-supervisor-g1-0: x' --formail 'm1|global|FOR e98-supervisor-g1-0: x'
+run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
+ffline | grep -q 'other-seat deliveries 1;' && ok "for-filter: one message read twice counts once" || bad "for-filter read twice" "$(ffline)"
+ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 --toobig
+run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
+ffline | grep -q 'other-seat deliveries 0 (GAP 1 result(s) unread);' && ok "for-filter: a wait result too large to read is a GAP beside the count" || bad "for-filter unread result" "$(ffline)"
+# Entries of a shape director-mcp does not write are skipped, never a traceback.
+ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 \
+  --rawwait '{"messages": ["a string", null, {"message": "text"}, {"message": {"content": {"data": 7}}}, {"message": {"message_id": ["x"], "content": {"data": "FOR e98-supervisor-g1-0: x"}}, "tier": "global"}]}' \
+  --forline 'FOR e98-supervisor-g1-0: a good one after the bad ones'
+run --since today --config "$conf" --no-append >"$root/o" 2>"$root/err"; rc=$?
+[[ $rc -eq 0 ]] && ffline | grep -q 'other-seat deliveries 2;' && ! grep -q Traceback "$root/err" && ok "for-filter: an entry of an unexpected shape is skipped and the rest are read" || bad "for-filter odd shapes" "rc=$rc $(tail -n 1 "$root/err")"
+ffnew; mk "$ffp/b.jsonl" --agent arc-research-supervisor-g2-0 --ff on:0 --forline 'FOR role://arc/research-supervisor, e98-supervisor-g1-0: x'
+run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
+ffline | grep -q 'other-seat deliveries 0;' && ok "for-filter: a research supervisor's own role address is its own" || bad "for-filter research role address" "$(ffline)"
+ffcase "a line that also names supervisor at this cluster" --forline 'FOR supervisor@kinu, e98-supervisor-g1-0: x'
+ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 --forline 'FOR supervisor@mokuzai, e98-supervisor-g1-0: x'
+run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
+ffline | grep -q 'other-seat deliveries 1;' && ok "for-filter: supervisor at another cluster is not this seat" || bad "for-filter other cluster" "$(ffline)"
+
+# Guard: introspect's copies of director-mcp's three FOR patterns are still the same text.
+gofor="$repo/cmd/director-mcp/forfilter.go"; same=1
+for pat in '(?i)^FOR[ \t]+(.+)$' '[.;:](\s|$)' '-g[0-9]+(-[0-9]+)?$'; do
+  grep -qF "regexp.MustCompile(\`$pat\`)" "$gofor" && grep -qF "r\"$pat\"" "$S" || same=0
+done
+[[ $same -eq 1 ]] && ok "for-filter: the FOR patterns match director-mcp's" || bad "for-filter patterns drifted from forfilter.go"
+
+writeconf </dev/null
 
 # Every repo the run made under the scratch root, swept at the end, so a commit made after the fixtures
 # by any route is still checked. A path git does not read as a repository is skipped.
