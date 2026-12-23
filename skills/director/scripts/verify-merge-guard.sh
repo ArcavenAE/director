@@ -235,6 +235,29 @@ for shape in "${unreadable_shapes[@]}"; do
   fixture; view OPEN false CLEAN "${shape#*|}" > "$fx/view.json"
   FLAGS="--allow-no-checks" expect_stop "${shape%%|*} with --allow-no-checks: STOP" "cannot read the checks"
 done
+# A check-run's status and conclusion must be known and agree (director#884 review): a status GitHub
+# defines, a conclusion that is text, null or absent, and COMPLETED for a passing conclusion.
+run_with() { printf '[{"__typename":"CheckRun","name":"ci","status":%s,"conclusion":%s}]' "$1" "$2"; }
+disagreeing_runs=(
+  "QUEUED with SUCCESS|$(run_with '"QUEUED"' '"SUCCESS"')"
+  "IN_PROGRESS with NEUTRAL|$(run_with '"IN_PROGRESS"' '"NEUTRAL"')"
+  "PENDING with SKIPPED|$(run_with '"PENDING"' '"SKIPPED"')"
+  "an unknown status|$(run_with '"DONE"' '"SUCCESS"')"
+  "a conclusion that is a list|$(run_with '"COMPLETED"' '["SUCCESS"]')"
+  "a conclusion that is a number|$(run_with '"COMPLETED"' '1')"
+  "a conclusion that is false|$(run_with '"COMPLETED"' 'false')"
+)
+for shape in "${disagreeing_runs[@]}"; do
+  fixture; view OPEN false CLEAN "${shape#*|}" > "$fx/view.json"
+  expect_stop "${shape%%|*}: STOP, the checks cannot be read" "cannot read the checks"
+  fixture; view OPEN false CLEAN "${shape#*|}" > "$fx/view.json"
+  FLAGS="--allow-no-checks" expect_stop "${shape%%|*} with --allow-no-checks: STOP" "cannot read the checks"
+done
+# gh gives a running check an empty conclusion. That is not passing, never unreadable.
+for st in QUEUED IN_PROGRESS WAITING PENDING REQUESTED COMPLETED; do
+  fixture; view OPEN false CLEAN "$(run_with "\"$st\"" '""')" > "$fx/view.json"
+  FLAGS="--allow-no-checks" expect_stop "$st with an empty conclusion: STOP as not passing" "checks not passing"
+done
 # A jq that fails on one read of the checks. The stub fails when an argument holds JQ_FAIL and
 # otherwise runs the real jq. Each needle is text of one read's program.
 real_jq="$(PATH=/usr/bin:/bin command -v jq)"
@@ -252,6 +275,9 @@ for r in "${jq_reads[@]}"; do
   fixture; view OPEN false CLEAN "[$SKIPPED_RUN]" > "$fx/view.json"
   JQ_FAIL="${r#*|}" FLAGS="--allow-no-checks" expect_stop "${r%%|*} fails with --allow-no-checks: STOP" "cannot read the checks"
 done
+# The total count is read only with no success and no flag.
+fixture; view OPEN false CLEAN "[$SKIPPED_RUN]" > "$fx/view.json"
+JQ_FAIL='.statusCheckRollup | length' expect_stop "the total count fails: STOP" "cannot read the checks"
 fixture; rc=0; guard --allow-no-checks --allow-no-checks org/repo 7 || rc=$?
 [[ $rc -eq 2 ]] && ok "--allow-no-checks twice is a usage error" || bad "allow-no-checks twice" "rc=$rc $(cat "$fx/out")"
 fixture; view OPEN false CLEAN "[$SUCCESS_RUN,$SKIPPED_RUN]" > "$fx/view.json"
