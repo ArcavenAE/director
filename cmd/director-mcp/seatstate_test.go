@@ -386,6 +386,26 @@ func TestHandledModeIsRefusedForASeatWithNoStateRoot(t *testing.T) {
 	wantNoStateDir(t, root)
 }
 
+// The root itself is what a seat does not make, even where its parent is there.
+func TestASeatDoesNotMakeStateUnderAnExistingDirectorHome(t *testing.T) {
+	root := rootlessSeat(t, "seat-a")
+	if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if beatLastDrain(clean, nil, time.Now()) {
+		t.Errorf("the beat reports a written stamp with no state directory")
+	}
+	t.Setenv("DIRECTOR_HANDLED", "1")
+	if _, err := handledFromEnv(); err == nil {
+		t.Errorf("handled mode starts with no state directory")
+	}
+
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Errorf("a seat made %s (stat: %v)", root, err)
+	}
+}
+
 // A root that goes away after the start is not made again, by the drain or by
 // the ledger: the seat's folder is made one level deep and no further.
 func TestASeatDoesNotRemakeARootThatWentAway(t *testing.T) {
@@ -412,15 +432,19 @@ func TestASeatDoesNotRemakeARootThatWentAway(t *testing.T) {
 // The director, and anyone with DIRECTOR_STATE set, still make their state
 // directory. A pin: it holds on main too.
 func TestTheDirectorAndASetStateDirStillMakeTheirDirectory(t *testing.T) {
-	for _, c := range []string{"director", "DIRECTOR_STATE"} {
-		t.Run(c, func(t *testing.T) {
+	for _, c := range []struct{ key, value string }{
+		{"DIRECTOR_GLOBAL_ROLE", "director"},
+		{"DIRECTOR_HOOK_SESSION", "1"},
+		{"DIRECTOR_LAUNCH_ID", "1700000000-42"},
+		{"DIRECTOR_STATE", ""},
+	} {
+		t.Run(c.key, func(t *testing.T) {
 			dir := rootlessSeat(t, "seat-a")
-			if c == "director" {
-				t.Setenv("DIRECTOR_GLOBAL_ROLE", "director")
-			} else {
+			if c.key == "DIRECTOR_STATE" {
 				dir = filepath.Join(t.TempDir(), "a", "b")
-				t.Setenv("DIRECTOR_STATE", dir)
+				c.value = dir
 			}
+			t.Setenv(c.key, c.value)
 			t.Setenv("DIRECTOR_HANDLED", "1")
 			if !beatLastDrain(clean, nil, time.Now()) {
 				t.Errorf("no stamp written into a directory that had to be made")
