@@ -261,6 +261,12 @@ func runDossierCmd(ctx context.Context, url string, cli cliArgs, out, errw io.Wr
 		_, _ = fmt.Fprintf(errw, "director-mcp dossier: no state directory, so nothing is written and the retention sweep is skipped: %v\n", err)
 		st = ""
 	}
+	if st != "" && keepsOwnFolder() {
+		if _, err := os.Stat(st); errors.Is(err, os.ErrNotExist) {
+			_, _ = fmt.Fprintf(errw, "director-mcp dossier: %v: %s, so nothing is written\n", errNoStateRoot, st)
+			st = ""
+		}
+	}
 	o := dossierOpts{Role: cli.role, Predecessor: cli.pred, PredSource: "flag", PredState: cli.predState,
 		HandoffPath: cli.handoffPath, HandoffMark: cli.handoffMark, Pointers: cli.pointers, JSON: cli.json, State: st, DWS: os.Getenv("DIRECTOR_DWS"), Now: time.Now()}
 	o.Successor = os.Getenv("DIRECTOR_AGENT_ID")
@@ -765,25 +771,29 @@ func readWindow(ctx context.Context, d *dossier, s jetstream.Stream, info *jetst
 	}
 }
 
-// predecessorLedgerDir is where the predecessor's handled ledger is: its own
-// folder under --predecessor-state when it has one (seatStateDir), else that
-// directory itself. The director keeps its records in the directory itself,
-// whatever folders sit beside them.
+// predecessorLedgerDir is where the predecessor's handled ledger is, or ""
+// when none of its own is found. Its folder under --predecessor-state comes
+// first (seatStateDir). The directory itself holds a director's records, so it
+// is read only for a director predecessor, or when it is not the default state
+// directory: then the caller, or a set DIRECTOR_STATE, named it.
 func predecessorLedgerDir(o dossierOpts) (string, error) {
-	if isDirectorProcess() || validToken("predecessor", o.Predecessor) != nil {
+	if validToken("predecessor", o.Predecessor) == nil {
+		own := filepath.Join(o.PredState, o.Predecessor)
+		_, err := os.Stat(filepath.Join(own, "handled.jsonl"))
+		switch {
+		case err == nil:
+			return own, nil
+		case !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR):
+			return "", err
+		}
+	}
+	if o.Predecessor == roleDirector || strings.HasSuffix(o.Role, "/"+roleDirector) {
 		return o.PredState, nil
 	}
-	own := filepath.Join(o.PredState, o.Predecessor)
-	fi, err := os.Stat(own)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return o.PredState, nil
-	case err != nil:
-		return "", err
-	case !fi.IsDir():
-		return o.PredState, nil
+	if home, err := os.UserHomeDir(); err == nil && filepath.Clean(o.PredState) == filepath.Join(home, ".director", "state") {
+		return "", nil
 	}
-	return own, nil
+	return o.PredState, nil
 }
 
 func collectHandled(d *dossier, o dossierOpts) {
@@ -798,6 +808,10 @@ func collectHandled(d *dossier, o dossierOpts) {
 	dir, err := predecessorLedgerDir(o)
 	if err != nil {
 		d.unread(7, "handled.jsonl: "+err.Error())
+		return
+	}
+	if dir == "" {
+		d.set(7, stNotKept, "no handled ledger of the predecessor's own was found; records from before seats kept their own folder may be in "+o.PredState)
 		return
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "handled.jsonl"))

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync/atomic"
 )
 
@@ -15,15 +17,26 @@ var errNoStateRoot = errors.New("the state directory does not exist and a seat d
 // noStateRootSaid holds the log line about a missing state directory to one.
 var noStateRootSaid atomic.Bool
 
-// isDirectorProcess reports whether this process is the director: it holds the
-// global director role, or it carries the mark of a launcher that starts only
-// the director. director-session exports DIRECTOR_HOOK_SESSION for a director
-// with the global tier off and unsets it for every seat; director start sets
-// DIRECTOR_LAUNCH_ID, and its seat file need not name a global role.
+// isDirectorProcess reports whether this process is the director. The shim's
+// own claim decides (directorClaim): it refuses a claim its launcher did not
+// mark. A director may also carry no claim, with the global tier off and
+// another agent id. Then a launcher's mark counts, and only with the role mark
+// of this process's own parent, so one inherited from a director's shell does
+// not: director start's launch id ends in that pid, and director-session
+// exports DIRECTOR_HOOK_SESSION to a director, which holds no role.
 func isDirectorProcess() bool {
-	return os.Getenv("DIRECTOR_GLOBAL_ROLE") == roleDirector ||
-		os.Getenv("DIRECTOR_HOOK_SESSION") == "1" ||
-		os.Getenv("DIRECTOR_LAUNCH_ID") != ""
+	role, globalRole := os.Getenv("DIRECTOR_ROLE"), os.Getenv("DIRECTOR_GLOBAL_ROLE")
+	if directorClaim(seatAgentID(), role, globalRole) != "" {
+		return true
+	}
+	mark := os.Getenv(roleMarkEnv)
+	if mark != strconv.Itoa(os.Getppid()) {
+		return false
+	}
+	if strings.HasSuffix(os.Getenv("DIRECTOR_LAUNCH_ID"), "-"+mark) {
+		return true
+	}
+	return role == "" && globalRole == "" && os.Getenv("DIRECTOR_HOOK_SESSION") == "1"
 }
 
 // seatStateDir is where this seat's own records are written: its drain stamp,
@@ -38,7 +51,7 @@ func seatStateDir() (string, error) {
 	if err != nil || !keepsOwnFolder() {
 		return root, err
 	}
-	id := os.Getenv("DIRECTOR_AGENT_ID")
+	id := seatAgentID()
 	if err := validToken("DIRECTOR_AGENT_ID", id); err != nil {
 		return "", err
 	}
