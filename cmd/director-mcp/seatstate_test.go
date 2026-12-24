@@ -523,3 +523,70 @@ func TestTheDirectorAndASetStateDirStillMakeTheirDirectory(t *testing.T) {
 		})
 	}
 }
+
+// The dossier's ledger line names the file it read, or looked for, so a wrong
+// choice can be seen by whoever reads it.
+func TestDossierNamesTheLedgerItRead(t *testing.T) {
+	root := scratchSeat(t, "seat-b")
+	own := filepath.Join(root, "seat-a")
+	if err := os.MkdirAll(own, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(own, "handled.jsonl"), []byte(`{"message_id":"m1","tier":"local","disposition":"parked"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := t.TempDir()
+	for _, c := range []struct{ dir, want string }{
+		{root, filepath.Join(own, "handled.jsonl")},
+		{elsewhere, filepath.Join(elsewhere, "handled.jsonl")},
+	} {
+		d := &dossier{Predecessor: "seat-a"}
+		d.set(7, "", "")
+		collectHandled(d, dossierOpts{Role: "t/builder", Predecessor: "seat-a", PredState: c.dir})
+		if why := d.sec(7).Why; !strings.Contains(why, c.want) {
+			t.Errorf("section 7 says %q, want it to name %s", why, c.want)
+		}
+	}
+}
+
+// A link where the seat's folder should be is refused like any unwritable
+// folder, so it cannot send the seat's records into the director's files.
+func TestALinkInPlaceOfTheSeatFolderIsRefused(t *testing.T) {
+	for _, target := range []string{"the state directory", "somewhere else"} {
+		t.Run(target, func(t *testing.T) {
+			root := scratchSeat(t, "seat-a")
+			seedDirectorDrain(t, root)
+			to := root
+			if target == "somewhere else" {
+				to = t.TempDir()
+			}
+			if err := os.Symlink(to, filepath.Join(root, "seat-a")); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("DIRECTOR_HANDLED", "1")
+
+			if beatLastDrain(clean, nil, time.Now()) {
+				t.Errorf("the beat reports a written stamp through a link")
+			}
+			h, err := handledFromEnv()
+			if err != nil {
+				t.Fatalf("a link must not stop the start: %v", err)
+			}
+			if _, err := h.ledger.record(handledEvent{MessageID: "m1", Tier: "local", Disposition: "answered"}); err == nil {
+				t.Errorf("the record reports success through a link")
+			}
+
+			wantDirectorDrainUntouched(t, root)
+			for _, name := range []string{"handled.jsonl", "handled.lock"} {
+				if _, err := os.Lstat(filepath.Join(to, name)); err == nil {
+					t.Errorf("%s was written through the link", name)
+				}
+			}
+			if to != root {
+				if ents, err := os.ReadDir(to); err != nil || len(ents) != 0 {
+					t.Errorf("the link's target holds %d entries (%v), want none", len(ents), err)
+				}
+			}
+		})
+	}
+}
