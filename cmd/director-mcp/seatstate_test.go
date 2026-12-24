@@ -612,3 +612,59 @@ func TestDossierDoesNotFollowALinkedPredecessorFolder(t *testing.T) {
 		t.Errorf("a linked predecessor folder shows %d records, note %q; want none and a note that names %s", len(s.Items), s.Why, link)
 	}
 }
+
+// Another spelling of the default directory is still the default directory.
+func TestDossierKnowsTheDefaultDirectoryUnderAnotherName(t *testing.T) {
+	root := scratchSeat(t, "seat-b")
+	if err := os.WriteFile(filepath.Join(root, "handled.jsonl"), []byte(`{"message_id":"m-root","tier":"local","disposition":"parked"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Dir(root))
+	for _, dir := range []string{alias, filepath.Base(root)} {
+		d := &dossier{Predecessor: "seat-a"}
+		d.set(7, "", "")
+		collectHandled(d, dossierOpts{Role: "t/builder", Predecessor: "seat-a", PredState: dir})
+		if n := len(d.sec(7).Items); n != 0 {
+			t.Errorf("--predecessor-state %q reads %d of the director's records as a seat's", dir, n)
+		}
+	}
+}
+
+// A linked ledger is refused like a linked folder, in the seat's folder and in
+// a named directory, whether or not its target is there.
+func TestDossierDoesNotFollowALinkedLedger(t *testing.T) {
+	root := scratchSeat(t, "seat-b")
+	target := filepath.Join(root, "handled.jsonl")
+	if err := os.WriteFile(target, []byte(`{"message_id":"m-root","tier":"local","disposition":"parked"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	named := t.TempDir()
+	for _, c := range []struct{ name, dir, ledger, to string }{
+		{"in the seat's folder", root, filepath.Join(root, "seat-a", "handled.jsonl"), target},
+		{"dangling, in the seat's folder", root, filepath.Join(root, "seat-c", "handled.jsonl"), filepath.Join(root, "gone")},
+		{"in a named directory", named, filepath.Join(named, "handled.jsonl"), target},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if err := os.MkdirAll(filepath.Dir(c.ledger), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(c.to, c.ledger); err != nil {
+				t.Fatal(err)
+			}
+			pred := "seat-a"
+			if strings.Contains(c.ledger, "seat-c") {
+				pred = "seat-c"
+			}
+			d := &dossier{Predecessor: pred}
+			d.set(7, "", "")
+			collectHandled(d, dossierOpts{Role: "t/builder", Predecessor: pred, PredState: c.dir})
+			if s := d.sec(7); len(s.Items) != 0 || !strings.Contains(s.Why, c.ledger+" is a link") {
+				t.Errorf("a linked ledger shows %d records, note %q", len(s.Items), s.Why)
+			}
+		})
+	}
+}
