@@ -516,7 +516,7 @@ func beatSilence(ctx context.Context, b *Bus, now time.Time) {
 }
 
 func writeLastDrain(now time.Time) error {
-	dir, err := stateDir()
+	dir, err := seatStateDir()
 	if err != nil {
 		return err
 	}
@@ -549,7 +549,7 @@ func writeLastDrain(now time.Time) error {
 // appendDrainLog adds one line to drain.log with a single O_APPEND write. The
 // file is never rewritten or rotated here.
 func appendDrainLog(now time.Time, ended, stamp string) error {
-	dir, err := stateDir()
+	dir, err := seatStateDir()
 	if err != nil {
 		return err
 	}

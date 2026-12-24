@@ -434,8 +434,12 @@ func handledFromEnv() (*handledState, error) {
 	if err != nil {
 		return nil, err
 	}
+	own, err := seatStateDir()
+	if err != nil {
+		return nil, err
+	}
 	return &handledState{
-		ledger:  newHandledLedger(dir),
+		ledger:  newHandledLedger(own),
 		ackWait: table[thresholdHandledAckWait],
 		now:     time.Now,
 		pending: map[string]*heldMsg{},
