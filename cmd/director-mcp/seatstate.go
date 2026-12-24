@@ -3,7 +3,11 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"sync/atomic"
 )
+
+// noStateRootSaid holds the log line about a missing state directory to one.
+var noStateRootSaid atomic.Bool
 
 // isDirectorProcess reports whether this process is the director: it holds the
 // global director role, or it carries the mark of a launcher that starts only

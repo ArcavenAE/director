@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -11,6 +14,16 @@ import (
 // none of the director markers, and returns the shared state root.
 func scratchSeat(t *testing.T, agentID string) string {
 	t.Helper()
+	root := rootlessSeat(t, agentID)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// rootlessSeat is scratchSeat on a host that has no state directory yet.
+func rootlessSeat(t *testing.T, agentID string) string {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("DIRECTOR_STATE", "")
@@ -18,11 +31,7 @@ func scratchSeat(t *testing.T, agentID string) string {
 	for _, k := range []string{"DIRECTOR_GLOBAL_ROLE", "DIRECTOR_ROLE", "DIRECTOR_HOOK_SESSION", "DIRECTOR_LAUNCH_ID", "DIRECTOR_PRESENCE_WATCH", "DIRECTOR_HANDLED"} {
 		t.Setenv(k, "")
 	}
-	root := filepath.Join(home, ".director", "state")
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return root
+	return filepath.Join(home, ".director", "state")
 }
 
 var clean = map[string]uint64{"local": 0, "global": 0}
@@ -335,4 +344,99 @@ func TestTheHandledLedgerNeverFallsBackToTheRoot(t *testing.T) {
 			t.Errorf("the record landed in the director's ledger")
 		}
 	})
+}
+
+// wantNoStateDir fails when anything was made at root or at its parent.
+func wantNoStateDir(t *testing.T, root string) {
+	t.Helper()
+	if _, err := os.Lstat(filepath.Dir(root)); !os.IsNotExist(err) {
+		t.Errorf("a seat made %s (stat: %v) on a host that had none", filepath.Dir(root), err)
+	}
+}
+
+func TestASeatsDrainNeverCreatesTheStateRoot(t *testing.T) {
+	root := rootlessSeat(t, "seat-a")
+	noStateRootSaid.Store(false)
+	var logged bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	for range 3 {
+		if beatLastDrain(clean, nil, time.Now()) {
+			t.Errorf("the beat reports a written stamp with no state directory")
+		}
+	}
+
+	wantNoStateDir(t, root)
+	if n := strings.Count(logged.String(), "\n"); n != 1 || !strings.Contains(logged.String(), root) {
+		t.Errorf("three drains logged %d lines, want one that names %s: %q", n, root, logged.String())
+	}
+}
+
+func TestHandledModeIsRefusedForASeatWithNoStateRoot(t *testing.T) {
+	root := rootlessSeat(t, "seat-a")
+	t.Setenv("DIRECTOR_HANDLED", "1")
+
+	_, err := handledFromEnv()
+
+	if err == nil || !strings.Contains(err.Error(), "DIRECTOR_STATE") || !strings.Contains(err.Error(), root) {
+		t.Errorf("handledFromEnv = %v, want a refusal that names %s and DIRECTOR_STATE", err, root)
+	}
+	wantNoStateDir(t, root)
+}
+
+// A root that goes away after the start is not made again, by the drain or by
+// the ledger: the seat's folder is made one level deep and no further.
+func TestASeatDoesNotRemakeARootThatWentAway(t *testing.T) {
+	root := scratchSeat(t, "seat-a")
+	t.Setenv("DIRECTOR_HANDLED", "1")
+	h, err := handledFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Dir(root), filepath.Dir(root)+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+
+	if beatLastDrain(clean, nil, time.Now()) {
+		t.Errorf("the beat reports a written stamp with the state directory gone")
+	}
+	if _, err := h.ledger.record(handledEvent{MessageID: "m1", Tier: "local", Disposition: "answered"}); err == nil {
+		t.Errorf("the record reports success with the state directory gone")
+	}
+
+	wantNoStateDir(t, root)
+}
+
+// The director, and anyone with DIRECTOR_STATE set, still make their state
+// directory. A pin: it holds on main too.
+func TestTheDirectorAndASetStateDirStillMakeTheirDirectory(t *testing.T) {
+	for _, c := range []string{"director", "DIRECTOR_STATE"} {
+		t.Run(c, func(t *testing.T) {
+			dir := rootlessSeat(t, "seat-a")
+			if c == "director" {
+				t.Setenv("DIRECTOR_GLOBAL_ROLE", "director")
+			} else {
+				dir = filepath.Join(t.TempDir(), "a", "b")
+				t.Setenv("DIRECTOR_STATE", dir)
+			}
+			t.Setenv("DIRECTOR_HANDLED", "1")
+			if !beatLastDrain(clean, nil, time.Now()) {
+				t.Errorf("no stamp written into a directory that had to be made")
+			}
+			h, err := handledFromEnv()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.ledger.record(handledEvent{MessageID: "m1", Tier: "local", Disposition: "answered"}); err != nil {
+				t.Errorf("record: %v", err)
+			}
+			for _, name := range []string{"last-drain", "drain.log", "handled.jsonl"} {
+				if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+					t.Errorf("%s: %v", name, err)
+				}
+			}
+		})
+	}
 }
