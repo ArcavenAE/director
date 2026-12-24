@@ -307,7 +307,9 @@ func TestDossierReadsThePredecessorsOwnLedger(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "seat-a", "handled.jsonl"), line("m-own"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	seat := func(pred string) dossierOpts { return dossierOpts{Role: "t/builder", Predecessor: pred, PredState: root} }
+	seat := func(pred string) dossierOpts {
+		return dossierOpts{Role: "t/builder", Predecessor: pred, PredState: root}
+	}
 
 	if ids, _ := read(seat("seat-a")); !only(ids, "m-own") {
 		t.Errorf("parked = %v, want [m-own] from the predecessor's own folder", ids)
