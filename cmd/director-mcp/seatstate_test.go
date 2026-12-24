@@ -590,3 +590,25 @@ func TestALinkInPlaceOfTheSeatFolderIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// Nor is a link followed to read a predecessor's ledger: a linked folder that
+// points at the state directory would report the director's records as the
+// seat's.
+func TestDossierDoesNotFollowALinkedPredecessorFolder(t *testing.T) {
+	root := scratchSeat(t, "seat-b")
+	if err := os.WriteFile(filepath.Join(root, "handled.jsonl"), []byte(`{"message_id":"m-root","tier":"local","disposition":"parked"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "seat-a")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	d := &dossier{Predecessor: "seat-a"}
+	d.set(7, "", "")
+
+	collectHandled(d, dossierOpts{Role: "t/builder", Predecessor: "seat-a", PredState: root})
+
+	if s := d.sec(7); len(s.Items) != 0 || !strings.Contains(s.Why, link) {
+		t.Errorf("a linked predecessor folder shows %d records, note %q; want none and a note that names %s", len(s.Items), s.Why, link)
+	}
+}
