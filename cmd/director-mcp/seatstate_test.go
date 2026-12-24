@@ -668,3 +668,28 @@ func TestDossierDoesNotFollowALinkedLedger(t *testing.T) {
 		})
 	}
 }
+
+// Where the default directory cannot be compared as a file, only its own path
+// is the default: a directory the caller typed is still read.
+func TestDossierReadsATypedDirectoryWhenTheDefaultCannotBeCompared(t *testing.T) {
+	for _, c := range []string{"no HOME", "a default that cannot be statted"} {
+		t.Run(c, func(t *testing.T) {
+			root := rootlessSeat(t, "seat-b")
+			if c == "no HOME" {
+				t.Setenv("HOME", "")
+			} else if err := os.WriteFile(filepath.Dir(root), []byte("in the way"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			typed := t.TempDir()
+			if err := os.WriteFile(filepath.Join(typed, "handled.jsonl"), []byte(`{"message_id":"m-typed","tier":"local","disposition":"parked"}`+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			d := &dossier{Predecessor: "seat-a"}
+			d.set(7, "", "")
+			collectHandled(d, dossierOpts{Role: "t/builder", Predecessor: "seat-a", PredState: typed})
+			if s := d.sec(7); len(s.Items) != 1 {
+				t.Errorf("the typed directory's ledger shows %d records, want 1; note %q", len(s.Items), s.Why)
+			}
+		})
+	}
+}
