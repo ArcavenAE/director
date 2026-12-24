@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +30,7 @@ func rootlessSeat(t *testing.T, agentID string) string {
 	t.Setenv("HOME", home)
 	t.Setenv("DIRECTOR_STATE", "")
 	t.Setenv("DIRECTOR_AGENT_ID", agentID)
-	for _, k := range []string{"DIRECTOR_GLOBAL_ROLE", "DIRECTOR_ROLE", "DIRECTOR_HOOK_SESSION", "DIRECTOR_LAUNCH_ID", "DIRECTOR_PRESENCE_WATCH", "DIRECTOR_HANDLED"} {
+	for _, k := range []string{"DIRECTOR_GLOBAL_ROLE", "DIRECTOR_ROLE", "DIRECTOR_HOOK_SESSION", "DIRECTOR_LAUNCH_ID", "DIRECTOR_PRESENCE_WATCH", "DIRECTOR_HANDLED", "DIRECTOR_ROLE_MARK", "MARVEL_SESSION"} {
 		t.Setenv(k, "")
 	}
 	return filepath.Join(home, ".director", "state")
@@ -173,30 +175,38 @@ func TestASeatWithAnUnsafeAgentIDWritesNoDrainFiles(t *testing.T) {
 	}
 }
 
-// Who keeps the root: the director, by its global role or by the mark one of
-// its two launchers leaves (director-session, director start), and anyone with
-// DIRECTOR_STATE set keeps that directory. Presence watch is a feature flag a
-// seat may turn on, and nothing launches a director with DIRECTOR_ROLE alone,
-// so neither one is the test.
+// Who keeps the root: the director, by the shim's own claim (either role lever
+// or the id "director"), or, for a director with no claim, a launcher mark that
+// matches this process's parent, so an inherited one does not count. Anyone
+// with DIRECTOR_STATE set keeps that directory.
 func TestWhoseRecordsGoWhere(t *testing.T) {
+	mine := strconv.Itoa(os.Getppid())
+	other := strconv.Itoa(os.Getppid() + 1)
 	cases := []struct {
-		name, key, value string
-		ownFolder        bool
+		name      string
+		env       map[string]string
+		ownFolder bool
 	}{
 		{name: "a plain seat", ownFolder: true},
-		{name: "a global supervisor", key: "DIRECTOR_GLOBAL_ROLE", value: "supervisor", ownFolder: true},
-		{name: "a local builder role", key: "DIRECTOR_ROLE", value: "builder", ownFolder: true},
-		{name: "a seat with presence watch on", key: "DIRECTOR_PRESENCE_WATCH", value: "1", ownFolder: true},
-		{name: "a local director role alone", key: "DIRECTOR_ROLE", value: "director", ownFolder: true},
-		{name: "global director role", key: "DIRECTOR_GLOBAL_ROLE", value: "director"},
-		{name: "launched by director-session", key: "DIRECTOR_HOOK_SESSION", value: "1"},
-		{name: "launched by director start", key: "DIRECTOR_LAUNCH_ID", value: "1700000000-42"},
+		{name: "a global supervisor", env: map[string]string{"DIRECTOR_GLOBAL_ROLE": "supervisor"}, ownFolder: true},
+		{name: "a local builder role", env: map[string]string{"DIRECTOR_ROLE": "builder"}, ownFolder: true},
+		{name: "a seat with presence watch on", env: map[string]string{"DIRECTOR_PRESENCE_WATCH": "1"}, ownFolder: true},
+		{name: "a seat that inherits director start's launch id", env: map[string]string{"DIRECTOR_LAUNCH_ID": "1700000000-" + other, "DIRECTOR_ROLE_MARK": mine, "DIRECTOR_ROLE": "builder"}, ownFolder: true},
+		{name: "a seat with no role that inherits a launch id", env: map[string]string{"DIRECTOR_LAUNCH_ID": "1700000000-" + other}, ownFolder: true},
+		{name: "a cast seat that inherits the hook session", env: map[string]string{"DIRECTOR_HOOK_SESSION": "1", "DIRECTOR_ROLE_MARK": mine, "DIRECTOR_ROLE": "builder"}, ownFolder: true},
+		{name: "a harness that inherits the hook session and a mark", env: map[string]string{"DIRECTOR_HOOK_SESSION": "1", "DIRECTOR_ROLE_MARK": other}, ownFolder: true},
+		{name: "global director role", env: map[string]string{"DIRECTOR_GLOBAL_ROLE": "director"}},
+		{name: "local director role alone", env: map[string]string{"DIRECTOR_ROLE": "director"}},
+		{name: "agent id director", env: map[string]string{"DIRECTOR_AGENT_ID": "director"}},
+		{name: "marvel session director", env: map[string]string{"DIRECTOR_AGENT_ID": "", "MARVEL_SESSION": "director"}},
+		{name: "director-session with no claim", env: map[string]string{"DIRECTOR_HOOK_SESSION": "1", "DIRECTOR_ROLE_MARK": mine}},
+		{name: "director start with no claim", env: map[string]string{"DIRECTOR_LAUNCH_ID": "1700000000-" + mine, "DIRECTOR_ROLE_MARK": mine}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			root := scratchSeat(t, "seat-a")
-			if c.key != "" {
-				t.Setenv(c.key, c.value)
+			for k, v := range c.env {
+				t.Setenv(k, v)
 			}
 			want := root
 			if c.ownFolder {
@@ -211,6 +221,30 @@ func TestWhoseRecordsGoWhere(t *testing.T) {
 				t.Errorf("with DIRECTOR_STATE set, seatStateDir() = %q, %v; want %q", got, err, set)
 			}
 		})
+	}
+}
+
+// A seat launched with no DIRECTOR_AGENT_ID takes the shim's fallback,
+// MARVEL_SESSION: it keeps its records under that name and handled mode starts.
+func TestASeatKnownOnlyByItsMarvelSessionKeepsItsOwnFolder(t *testing.T) {
+	root := scratchSeat(t, "")
+	t.Setenv("MARVEL_SESSION", "seat-m")
+	t.Setenv("DIRECTOR_HANDLED", "1")
+
+	if !beatLastDrain(clean, nil, time.Now()) {
+		t.Errorf("no stamp written")
+	}
+	h, err := handledFromEnv()
+	if err != nil {
+		t.Fatalf("handled mode does not start, so the seat would not connect: %v", err)
+	}
+	if _, err := h.ledger.record(handledEvent{MessageID: "m1", Tier: "local", Disposition: "answered"}); err != nil {
+		t.Errorf("record: %v", err)
+	}
+	for _, name := range []string{"last-drain", "drain.log", "handled.jsonl"} {
+		if _, err := os.Stat(filepath.Join(root, "seat-m", name)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
@@ -243,12 +277,14 @@ func TestASeatStillReadsTheSharedRoot(t *testing.T) {
 	}
 }
 
-// The dossier reads the predecessor's ledger from its own folder.
+// The dossier reads the predecessor's own ledger. The state directory itself
+// is read only for a director predecessor, or where the caller names another
+// directory: it holds the director's records, not a seat's.
 func TestDossierReadsThePredecessorsOwnLedger(t *testing.T) {
 	line := func(id string) []byte {
 		return []byte(`{"message_id":"` + id + `","tier":"local","disposition":"parked","reason":"waiting"}` + "\n")
 	}
-	parked := func(o dossierOpts) []string {
+	read := func(o dossierOpts) ([]string, string) {
 		d := &dossier{Predecessor: o.Predecessor}
 		d.set(7, "", "")
 		collectHandled(d, o)
@@ -256,41 +292,57 @@ func TestDossierReadsThePredecessorsOwnLedger(t *testing.T) {
 		for _, it := range d.sec(7).Items {
 			ids = append(ids, it.MessageID)
 		}
-		return ids
+		return ids, d.sec(7).Why
 	}
-	root := t.TempDir()
+	only := func(ids []string, want string) bool { return len(ids) == 1 && ids[0] == want }
+	root := scratchSeat(t, "seat-b")
 	if err := os.WriteFile(filepath.Join(root, "handled.jsonl"), line("m-root"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	scratchSeat(t, "seat-b") // the successor is a seat, not the director
-	o := dossierOpts{Predecessor: "seat-a", PredState: root}
-	// A predecessor with no folder of its own, the director among them, is read at the root.
-	if got := parked(o); len(got) != 1 || got[0] != "m-root" {
-		t.Errorf("with no folder for the predecessor, parked = %v, want [m-root]", got)
-	}
-	if err := os.MkdirAll(filepath.Join(root, "seat-a"), 0o700); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{"seat-a", "seat-c"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(root, "seat-a", "handled.jsonl"), line("m-own"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := parked(o); len(got) != 1 || got[0] != "m-own" {
-		t.Errorf("parked = %v, want [m-own] from the predecessor's own folder", got)
+	seat := func(pred string) dossierOpts { return dossierOpts{Role: "t/builder", Predecessor: pred, PredState: root} }
+
+	if ids, _ := read(seat("seat-a")); !only(ids, "m-own") {
+		t.Errorf("parked = %v, want [m-own] from the predecessor's own folder", ids)
 	}
-	// A seat predecessor with a folder and no ledger kept none: the director's
-	// records are not its.
-	if err := os.MkdirAll(filepath.Join(root, "seat-c"), 0o700); err != nil {
+	for _, pred := range []string{"seat-c", "seat-never"} {
+		ids, why := read(seat(pred))
+		if len(ids) != 0 || !strings.Contains(why, root) {
+			t.Errorf("%s: parked = %v, note %q; want none and a note that names %s", pred, ids, why, root)
+		}
+	}
+	if ids, _ := read(dossierOpts{Role: "t/director", Predecessor: "seat-never", PredState: root}); !only(ids, "m-root") {
+		t.Errorf("a director's predecessor reads %v, want [m-root]", ids)
+	}
+	elsewhere := t.TempDir()
+	if err := os.WriteFile(filepath.Join(elsewhere, "handled.jsonl"), line("m-elsewhere"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := parked(dossierOpts{Predecessor: "seat-c", PredState: root}); len(got) != 0 {
-		t.Errorf("a predecessor with a folder and no ledger shows %v, want nothing", got)
+	if ids, _ := read(dossierOpts{Role: "t/builder", Predecessor: "seat-never", PredState: elsewhere}); !only(ids, "m-elsewhere") {
+		t.Errorf("a named directory reads %v, want [m-elsewhere]", ids)
 	}
-	// The director's records stay at the root even where its name has a folder,
-	// for a handoff say.
+	// Who runs the command does not decide whose ledger it is.
 	t.Setenv("DIRECTOR_GLOBAL_ROLE", "director")
-	if got := parked(dossierOpts{Predecessor: "seat-c", PredState: root}); len(got) != 1 || got[0] != "m-root" {
-		t.Errorf("a director successor reads %v, want [m-root]", got)
+	if ids, _ := read(seat("seat-a")); !only(ids, "m-own") {
+		t.Errorf("a director reading a seat's dossier sees %v, want [m-own]", ids)
 	}
+}
+
+// The dossier command does not create the state directory for a seat either.
+func TestASeatsDossierNeverCreatesTheStateRoot(t *testing.T) {
+	root := rootlessSeat(t, "seat-a")
+	var out, errw bytes.Buffer
+
+	runDossierCmd(context.Background(), "nats://127.0.0.1:1", cliArgs{role: "t/builder"}, &out, &errw)
+
+	wantNoStateDir(t, root)
 }
 
 // A predecessor name that is not a safe folder name is never joined to the path.
@@ -432,10 +484,11 @@ func TestASeatDoesNotRemakeARootThatWentAway(t *testing.T) {
 // The director, and anyone with DIRECTOR_STATE set, still make their state
 // directory. A pin: it holds on main too.
 func TestTheDirectorAndASetStateDirStillMakeTheirDirectory(t *testing.T) {
+	mine := strconv.Itoa(os.Getppid())
 	for _, c := range []struct{ key, value string }{
 		{"DIRECTOR_GLOBAL_ROLE", "director"},
 		{"DIRECTOR_HOOK_SESSION", "1"},
-		{"DIRECTOR_LAUNCH_ID", "1700000000-42"},
+		{"DIRECTOR_LAUNCH_ID", "1700000000-" + mine},
 		{"DIRECTOR_STATE", ""},
 	} {
 		t.Run(c.key, func(t *testing.T) {
@@ -445,6 +498,7 @@ func TestTheDirectorAndASetStateDirStillMakeTheirDirectory(t *testing.T) {
 				c.value = dir
 			}
 			t.Setenv(c.key, c.value)
+			t.Setenv("DIRECTOR_ROLE_MARK", mine)
 			t.Setenv("DIRECTOR_HANDLED", "1")
 			if !beatLastDrain(clean, nil, time.Now()) {
 				t.Errorf("no stamp written into a directory that had to be made")
