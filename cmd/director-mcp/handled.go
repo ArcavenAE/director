@@ -279,7 +279,7 @@ func (l *handledLedger) fold() (*handledFold, error) {
 
 // lockLedger takes the exclusive flock, waiting up to ledgerLockTimeout.
 func (l *handledLedger) lockLedger() (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(l.lock), 0o700); err != nil {
+	if err := makeStateDir(filepath.Dir(l.lock)); err != nil {
 		return nil, fmt.Errorf("handled ledger: %w", err)
 	}
 	f, err := os.OpenFile(l.lock, os.O_CREATE|os.O_RDWR, 0o600)
@@ -434,8 +434,18 @@ func handledFromEnv() (*handledState, error) {
 	if err != nil {
 		return nil, err
 	}
+	own, err := seatStateDir()
+	if err != nil {
+		return nil, err
+	}
+	if keepsOwnFolder() {
+		// Refused here and not at the first record: the mode is opted into.
+		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("handled mode: %w: %s; set DIRECTOR_STATE to a directory of this seat's own", errNoStateRoot, dir)
+		}
+	}
 	return &handledState{
-		ledger:  newHandledLedger(dir),
+		ledger:  newHandledLedger(own),
 		ackWait: table[thresholdHandledAckWait],
 		now:     time.Now,
 		pending: map[string]*heldMsg{},

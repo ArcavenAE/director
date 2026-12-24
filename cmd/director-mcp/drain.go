@@ -491,6 +491,13 @@ func beatDrained(rem map[string]uint64, failed []string, now time.Time, ended st
 		return false
 	}
 	err := writeLastDrain(now)
+	if errors.Is(err, errNoStateRoot) {
+		// Said once: every drain on such a host ends here.
+		if noStateRootSaid.CompareAndSwap(false, true) {
+			log.Printf("director-mcp: no last-drain or drain.log is kept: %v", err)
+		}
+		return false
+	}
 	result := "written"
 	if err != nil {
 		log.Printf("director-mcp: last-drain not written: %v", err)
@@ -516,11 +523,11 @@ func beatSilence(ctx context.Context, b *Bus, now time.Time) {
 }
 
 func writeLastDrain(now time.Time) error {
-	dir, err := stateDir()
+	dir, err := seatStateDir()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := makeStateDir(dir); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(dir, ".stamp.")
@@ -549,11 +556,11 @@ func writeLastDrain(now time.Time) error {
 // appendDrainLog adds one line to drain.log with a single O_APPEND write. The
 // file is never rewritten or rotated here.
 func appendDrainLog(now time.Time, ended, stamp string) error {
-	dir, err := stateDir()
+	dir, err := seatStateDir()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := makeStateDir(dir); err != nil {
 		return err
 	}
 	f, err := os.OpenFile(filepath.Join(dir, drainLogFile), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)

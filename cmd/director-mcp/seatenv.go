@@ -52,11 +52,14 @@ const seatTeamRefusal = "DIRECTOR_TEAM and DIRECTOR_WORKSPACE are required\n" +
 	"  outside a marvel session. Set them in the registration, or run this\n" +
 	"  inside a session marvel spawned."
 
+// seatAgentID is the id the seat registers under.
+func seatAgentID() string { return env("DIRECTOR_AGENT_ID", os.Getenv("MARVEL_SESSION")) }
+
 // resolveSeatEnv reads the seat launch's identity and credential from the
 // environment, per the chain above.
 func resolveSeatEnv() (seatEnv, error) {
 	se := seatEnv{self: Sender{
-		AgentID:   env("DIRECTOR_AGENT_ID", os.Getenv("MARVEL_SESSION")),
+		AgentID:   seatAgentID(),
 		Role:      os.Getenv("DIRECTOR_ROLE"),
 		Team:      env("DIRECTOR_TEAM", os.Getenv("MARVEL_TEAM")),
 		Workspace: env("DIRECTOR_WORKSPACE", os.Getenv("MARVEL_WORKSPACE")),
