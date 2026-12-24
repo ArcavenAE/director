@@ -1,10 +1,16 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 )
+
+// errNoStateRoot is a seat on a host with no state directory: the seat does
+// not create it.
+var errNoStateRoot = errors.New("the state directory does not exist and a seat does not create it")
 
 // noStateRootSaid holds the log line about a missing state directory to one.
 var noStateRootSaid atomic.Bool
@@ -29,7 +35,7 @@ func isDirectorProcess() bool {
 // Shared files (asks.jsonl, thresholds.json and the rest) stay at stateDir().
 func seatStateDir() (string, error) {
 	root, err := stateDir()
-	if err != nil || os.Getenv("DIRECTOR_STATE") != "" || isDirectorProcess() {
+	if err != nil || !keepsOwnFolder() {
 		return root, err
 	}
 	id := os.Getenv("DIRECTOR_AGENT_ID")
@@ -37,4 +43,27 @@ func seatStateDir() (string, error) {
 		return "", err
 	}
 	return filepath.Join(root, id), nil
+}
+
+// keepsOwnFolder reports whether this process writes its records into a folder
+// of its own: DIRECTOR_STATE is unset and it is not the director.
+func keepsOwnFolder() bool {
+	return os.Getenv("DIRECTOR_STATE") == "" && !isDirectorProcess()
+}
+
+// makeStateDir makes the directory a record is about to be written into. A
+// seat's own folder is made one level deep and never its parents, so a host
+// with no state directory gets none; Mkdir does that with no check to race.
+func makeStateDir(dir string) error {
+	if !keepsOwnFolder() {
+		return os.MkdirAll(dir, 0o700)
+	}
+	switch err := os.Mkdir(dir, 0o700); {
+	case err == nil, errors.Is(err, os.ErrExist):
+		return nil
+	case errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("%w: %s", errNoStateRoot, filepath.Dir(dir))
+	default:
+		return err
+	}
 }

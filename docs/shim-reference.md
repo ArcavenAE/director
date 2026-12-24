@@ -90,7 +90,7 @@ changes.
 | Variable | Meaning |
 |---|---|
 | `DIRECTOR_HANDLED` | `1` turns the handled mode on; anything else leaves ack-on-read as it is |
-| `DIRECTOR_STATE` | the state directory, default `~/.director/state`. When set, everything below is in it. When unset, the director keeps its records at the default, and every other seat writes `last-drain`, `drain.log`, `handled.jsonl` and its lock under `~/.director/state/<DIRECTOR_AGENT_ID>/`; shared files such as `asks.jsonl` and `thresholds.json` are read from the default. The director is the process with `DIRECTOR_GLOBAL_ROLE=director`, `DIRECTOR_HOOK_SESSION=1` (`director-session`) or `DIRECTOR_LAUNCH_ID` (`director start`) |
+| `DIRECTOR_STATE` | the state directory, default `~/.director/state`. When set, everything below is in it. When unset, the director keeps its records at the default, and every other seat writes `last-drain`, `drain.log`, `handled.jsonl` and its lock under `~/.director/state/<DIRECTOR_AGENT_ID>/`; shared files such as `asks.jsonl` and `thresholds.json` are read from the default. Such a seat never creates the default directory: on a host without it, no `last-drain` or `drain.log` is kept (one log line says so) and `DIRECTOR_HANDLED=1` is refused at start. The director is the process with `DIRECTOR_GLOBAL_ROLE=director`, `DIRECTOR_HOOK_SESSION=1` (`director-session`) or `DIRECTOR_LAUNCH_ID` (`director start`) |
 
 The channel cue (#166). On when `DIRECTOR_CUE` is unset and off for any value other than `1`, per process. The launcher sets it to `1` when it binds the channel and `0` when it does not, so the two agree.
 

@@ -491,6 +491,13 @@ func beatDrained(rem map[string]uint64, failed []string, now time.Time, ended st
 		return false
 	}
 	err := writeLastDrain(now)
+	if errors.Is(err, errNoStateRoot) {
+		// Said once: every drain on such a host ends here.
+		if noStateRootSaid.CompareAndSwap(false, true) {
+			log.Printf("director-mcp: no last-drain or drain.log is kept: %v", err)
+		}
+		return false
+	}
 	result := "written"
 	if err != nil {
 		log.Printf("director-mcp: last-drain not written: %v", err)
@@ -520,7 +527,7 @@ func writeLastDrain(now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := makeStateDir(dir); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(dir, ".stamp.")
@@ -553,7 +560,7 @@ func appendDrainLog(now time.Time, ended, stamp string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := makeStateDir(dir); err != nil {
 		return err
 	}
 	f, err := os.OpenFile(filepath.Join(dir, drainLogFile), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
