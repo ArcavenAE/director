@@ -253,6 +253,7 @@ func TestDossierReadsThePredecessorsOwnLedger(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "handled.jsonl"), line("m-root"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	scratchSeat(t, "seat-b") // the successor is a seat, not the director
 	o := dossierOpts{Predecessor: "seat-a", PredState: root}
 	// A predecessor with no folder of its own, the director among them, is read at the root.
 	if got := parked(o); len(got) != 1 || got[0] != "m-root" {
@@ -267,4 +268,71 @@ func TestDossierReadsThePredecessorsOwnLedger(t *testing.T) {
 	if got := parked(o); len(got) != 1 || got[0] != "m-own" {
 		t.Errorf("parked = %v, want [m-own] from the predecessor's own folder", got)
 	}
+	// A seat predecessor with a folder and no ledger kept none: the director's
+	// records are not its.
+	if err := os.MkdirAll(filepath.Join(root, "seat-c"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := parked(dossierOpts{Predecessor: "seat-c", PredState: root}); len(got) != 0 {
+		t.Errorf("a predecessor with a folder and no ledger shows %v, want nothing", got)
+	}
+	// The director's records stay at the root even where its name has a folder,
+	// for a handoff say.
+	t.Setenv("DIRECTOR_GLOBAL_ROLE", "director")
+	if got := parked(dossierOpts{Predecessor: "seat-c", PredState: root}); len(got) != 1 || got[0] != "m-root" {
+		t.Errorf("a director successor reads %v, want [m-root]", got)
+	}
+}
+
+// A predecessor name that is not a safe folder name is never joined to the path.
+// A pin: it holds on main too.
+func TestDossierNeverJoinsAnUnsafePredecessorName(t *testing.T) {
+	scratchSeat(t, "seat-b")
+	base := t.TempDir()
+	root := filepath.Join(base, "state")
+	for _, dir := range []string{root, filepath.Join(base, "x")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(base, "x", "handled.jsonl"), []byte(`{"message_id":"m-outside","tier":"local","disposition":"parked"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := &dossier{Predecessor: "../x"}
+	d.set(7, "", "")
+	collectHandled(d, dossierOpts{Predecessor: "../x", PredState: root})
+	if n := len(d.sec(7).Items); n != 0 {
+		t.Errorf("an unsafe predecessor name read %d records from outside the state directory", n)
+	}
+}
+
+// The handled ledger has no fallback to the root: an unsafe agent id refuses the
+// mode, and an unwritable folder fails the record.
+func TestTheHandledLedgerNeverFallsBackToTheRoot(t *testing.T) {
+	for _, id := range []string{"", "..", "a/b"} {
+		t.Run("unsafe id "+id, func(t *testing.T) {
+			scratchSeat(t, id)
+			t.Setenv("DIRECTOR_HANDLED", "1")
+			if h, err := handledFromEnv(); err == nil {
+				t.Errorf("agent id %q: handled mode starts with ledger %s", id, h.ledger.path)
+			}
+		})
+	}
+	t.Run("unwritable folder", func(t *testing.T) {
+		root := scratchSeat(t, "seat-a")
+		t.Setenv("DIRECTOR_HANDLED", "1")
+		if err := os.WriteFile(filepath.Join(root, "seat-a"), []byte("in the way"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h, err := handledFromEnv()
+		if err != nil {
+			t.Fatalf("an unwritable folder must not stop the start: %v", err)
+		}
+		if _, err := h.ledger.record(handledEvent{MessageID: "m1", Tier: "local", Disposition: "answered"}); err == nil {
+			t.Errorf("the record reports success with the seat's folder unwritable")
+		}
+		if _, err := os.Stat(filepath.Join(root, "handled.jsonl")); err == nil {
+			t.Errorf("the record landed in the director's ledger")
+		}
+	})
 }
