@@ -800,19 +800,20 @@ func predecessorLedgerDir(o dossierOpts) (string, error) {
 }
 
 // isDefaultStateDir reports whether dir is the default state directory, under
-// any spelling or link. What cannot be resolved counts as the default, except
-// that with no default directory there is nothing for dir to be another name of.
+// any spelling or link. Where the two cannot be compared as files, only the
+// default's own path is the default. With no home there is no default.
 func isDefaultStateDir(dir string) bool {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return true
-	}
-	def, err := os.Stat(filepath.Join(home, ".director", "state"))
-	if errors.Is(err, os.ErrNotExist) {
 		return false
 	}
+	path := filepath.Join(home, ".director", "state")
+	def, err := os.Stat(path)
 	given, gerr := os.Stat(dir)
-	return err != nil || gerr != nil || os.SameFile(def, given)
+	if err == nil && gerr == nil {
+		return os.SameFile(def, given)
+	}
+	return filepath.Clean(dir) == path
 }
 
 func collectHandled(d *dossier, o dossierOpts) {
