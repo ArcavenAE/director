@@ -765,6 +765,27 @@ func readWindow(ctx context.Context, d *dossier, s jetstream.Stream, info *jetst
 	}
 }
 
+// predecessorLedgerDir is where the predecessor's handled ledger is: its own
+// folder under --predecessor-state when it has one (seatStateDir), else that
+// directory itself. The director keeps its records in the directory itself,
+// whatever folders sit beside them.
+func predecessorLedgerDir(o dossierOpts) (string, error) {
+	if isDirectorProcess() || validToken("predecessor", o.Predecessor) != nil {
+		return o.PredState, nil
+	}
+	own := filepath.Join(o.PredState, o.Predecessor)
+	fi, err := os.Stat(own)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return o.PredState, nil
+	case err != nil:
+		return "", err
+	case !fi.IsDir():
+		return o.PredState, nil
+	}
+	return own, nil
+}
+
 func collectHandled(d *dossier, o dossierOpts) {
 	if d.Predecessor == "" {
 		d.set(7, stUnknown, "")
@@ -774,7 +795,12 @@ func collectHandled(d *dossier, o dossierOpts) {
 		d.unread(7, "no predecessor state directory given (--predecessor-state)")
 		return
 	}
-	b, err := os.ReadFile(filepath.Join(o.PredState, "handled.jsonl"))
+	dir, err := predecessorLedgerDir(o)
+	if err != nil {
+		d.unread(7, "handled.jsonl: "+err.Error())
+		return
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "handled.jsonl"))
 	if errors.Is(err, os.ErrNotExist) {
 		d.set(7, stNotKept, "the seat kept no handled ledger")
 		return

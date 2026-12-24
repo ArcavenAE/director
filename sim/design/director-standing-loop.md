@@ -247,7 +247,7 @@ the shim on the same path that writes `last-drain`.
 
 - Path: `drain.log` in the state directory, so `$DIRECTOR_STATE/drain.log`, default
   `$HOME/.director/state/drain.log`. The shim resolves it with the function that
-  resolves `last-drain`, and the hook with `state_dir()`, so the two files never
+  resolves `last-drain`, and the hook with `state_dir()`, so for the director the two files never
   sit in different places.
 - Line: `<time> ended=<batch|silence> stamp=<written|failed>`, space separated,
   one line, newline ended. `time` is the RFC 3339 UTC stamp `last-drain` carries
