@@ -779,6 +779,9 @@ func readWindow(ctx context.Context, d *dossier, s jetstream.Stream, info *jetst
 func predecessorLedgerDir(o dossierOpts) (string, error) {
 	if validToken("predecessor", o.Predecessor) == nil {
 		own := filepath.Join(o.PredState, o.Predecessor)
+		if fi, err := os.Lstat(own); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%s is a link and is not followed", own)
+		}
 		_, err := os.Stat(filepath.Join(own, "handled.jsonl"))
 		switch {
 		case err == nil:
@@ -814,15 +817,18 @@ func collectHandled(d *dossier, o dossierOpts) {
 		d.set(7, stNotKept, "no handled ledger of the predecessor's own was found; records from before seats kept their own folder may be in "+o.PredState)
 		return
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "handled.jsonl"))
+	ledger := filepath.Join(dir, "handled.jsonl")
+	b, err := os.ReadFile(ledger)
 	if errors.Is(err, os.ErrNotExist) {
-		d.set(7, stNotKept, "the seat kept no handled ledger")
+		d.set(7, stNotKept, "the seat kept no handled ledger at "+ledger)
 		return
 	}
 	if err != nil {
 		d.unread(7, "handled.jsonl: "+err.Error())
 		return
 	}
+	// The line names the file, so a wrong choice of ledger shows.
+	d.sec(7).Why = "read " + ledger
 	f := foldLines(b)
 	var items []dItem
 	for id, e := range f.ByID {

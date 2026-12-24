@@ -72,7 +72,13 @@ func makeStateDir(dir string) error {
 		return os.MkdirAll(dir, 0o700)
 	}
 	switch err := os.Mkdir(dir, 0o700); {
-	case err == nil, errors.Is(err, os.ErrExist):
+	case err == nil:
+		return nil
+	case errors.Is(err, os.ErrExist):
+		// A link is not followed: it could point at the director's records.
+		if fi, lerr := os.Lstat(dir); lerr != nil || !fi.IsDir() {
+			return fmt.Errorf("%s is not a folder", dir)
+		}
 		return nil
 	case errors.Is(err, os.ErrNotExist):
 		return fmt.Errorf("%w: %s", errNoStateRoot, filepath.Dir(dir))
