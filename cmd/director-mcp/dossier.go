@@ -782,7 +782,7 @@ func predecessorLedgerDir(o dossierOpts) (string, error) {
 		if fi, err := os.Lstat(own); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 			return "", fmt.Errorf("%s is a link and is not followed", own)
 		}
-		_, err := os.Stat(filepath.Join(own, "handled.jsonl"))
+		_, err := os.Lstat(filepath.Join(own, "handled.jsonl"))
 		switch {
 		case err == nil:
 			return own, nil
@@ -793,10 +793,26 @@ func predecessorLedgerDir(o dossierOpts) (string, error) {
 	if o.Predecessor == roleDirector || strings.HasSuffix(o.Role, "/"+roleDirector) {
 		return o.PredState, nil
 	}
-	if home, err := os.UserHomeDir(); err == nil && filepath.Clean(o.PredState) == filepath.Join(home, ".director", "state") {
+	if isDefaultStateDir(o.PredState) {
 		return "", nil
 	}
 	return o.PredState, nil
+}
+
+// isDefaultStateDir reports whether dir is the default state directory, under
+// any spelling or link. What cannot be resolved counts as the default, except
+// that with no default directory there is nothing for dir to be another name of.
+func isDefaultStateDir(dir string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return true
+	}
+	def, err := os.Stat(filepath.Join(home, ".director", "state"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	given, gerr := os.Stat(dir)
+	return err != nil || gerr != nil || os.SameFile(def, given)
 }
 
 func collectHandled(d *dossier, o dossierOpts) {
@@ -818,6 +834,10 @@ func collectHandled(d *dossier, o dossierOpts) {
 		return
 	}
 	ledger := filepath.Join(dir, "handled.jsonl")
+	if fi, err := os.Lstat(ledger); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		d.unread(7, ledger+" is a link and is not followed")
+		return
+	}
 	b, err := os.ReadFile(ledger)
 	if errors.Is(err, os.ErrNotExist) {
 		d.set(7, stNotKept, "the seat kept no handled ledger at "+ledger)
