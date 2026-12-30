@@ -2320,6 +2320,25 @@ else
   bad "ci-red-sweep cast" "$(cat "$root/out/stderr")"
 fi
 
+# --- lost-work-digest: the scheduled weekly digest role ------------------------
+# Same class as ci-red-sweep: without a row it falls through to
+# WROLE=$MARVEL_ROLE, there is no role named lost-work-digest, and slice.sh exits 1
+# with "no role 'lost-work-digest'". Its scope comes from the manifest's CAST_SCOPE,
+# so the row carries none.
+if cast lost-work-digest "${GLOBAL_ON[@]}"; then
+  grep -qx "stub slice for worker" "$root/out/claude.args" \
+    && ok "lost-work-digest: slices the worker role" \
+    || bad "lost-work-digest: slices the worker role" "$(grep -o 'stub slice for [^ ]*' "$root/out/claude.args" | head -1)"
+  grep -q "recorded by the supervisor" "$root/out/claude.args" \
+    && bad "lost-work-digest: carries a cast scope it should not" \
+    || ok "lost-work-digest: no cast scope"
+  has_env DIRECTOR_GLOBAL_ROLE claude.env \
+    && bad "lost-work-digest: leaked a global role" \
+    || ok "lost-work-digest: the global levers are cleared like any worker"
+else
+  bad "lost-work-digest cast" "$(cat "$root/out/stderr")"
+fi
+
 # --- renovate-lane: the scheduled Renovate role --------------------------------
 # Same class as beadle-board-refresh: without a row it falls through to
 # WROLE=$MARVEL_ROLE, there is no role named renovate-lane, and slice.sh exits 1.
