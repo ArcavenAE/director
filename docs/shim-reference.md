@@ -32,8 +32,11 @@ Broker credentials, all optional. Unset means an anonymous connection.
 | Variable | Meaning |
 |---|---|
 | `DIRECTOR_NATS_USER`, `DIRECTOR_NATS_PASS` | user and password for a broker running the authorization block |
-| `DIRECTOR_NATS_CREDS` | path to a `.creds` file (NKey or JWT); the forward path, not wired at the Phase 0 broker |
+| `DIRECTOR_NATS_CREDS` | path to a `.creds` file with a JWT and a seed; checked at start and on every connect; the forward path, not wired at the Phase 0 broker |
 | `MARVEL_BUS_STATE` | the directory that holds `director.pass`, the seat password the shim reads when no credential is set; default `~/.marvel/state/nats` |
+
+The shim dials only the servers `NATS_URL` lists. A server the broker announces
+is ignored, so a server to fail over to must be listed there.
 
 With `DIRECTOR_NATS_USER` set and no creds file, the shim's replies arrive on an inbox of
 its own, `_INBOX.<user>.` with any dot in the user name written as `~`, which a

@@ -107,6 +107,40 @@ func readCreds(path string) (jwt, seed string, ok bool) {
 	return jwt, string(raw), true
 }
 
+// errCredsUnusable names the setting and not the path.
+var errCredsUnusable = errors.New("DIRECTOR_NATS_CREDS does not name a readable credentials file with a JWT and a seed")
+
+// checkedCredentials logs in from a credentials file that holds a JWT and a
+// seed. The file is read when the option is applied, so a bad one fails at
+// start, and again on every connect and reconnect, so a rotated file takes
+// effect. The JWT sent and the seed that signs come from the same read. A
+// reconnect that meets a bad file fails on this side, which the client retries.
+func checkedCredentials(path string) nats.Option {
+	return func(o *nats.Options) error {
+		if _, _, ok := readCreds(path); !ok {
+			return errCredsUnusable
+		}
+		var seed string
+		o.UserJWT = func() (string, error) {
+			jwt, s, ok := readCreds(path)
+			if !ok {
+				return "", errCredsUnusable
+			}
+			seed = s
+			return jwt, nil
+		}
+		o.SignatureCB = func(nonce []byte) ([]byte, error) {
+			kp, err := nkeys.FromSeed([]byte(seed))
+			if err != nil {
+				return nil, errCredsUnusable
+			}
+			defer kp.Wipe()
+			return kp.Sign(nonce)
+		}
+		return nil
+	}
+}
+
 // natsAuthOption is the dial credential, from the environment:
 //
 //	DIRECTOR_NATS_CREDS      a .creds file, wins when set
@@ -123,7 +157,7 @@ func natsAuthOption() (nats.Option, error) {
 // to a password-file error met while connecting. That error names the file.
 func natsAuthOptionReport(report func(error)) (nats.Option, error) {
 	if creds := os.Getenv("DIRECTOR_NATS_CREDS"); creds != "" {
-		return nats.UserCredentials(creds), nil
+		return checkedCredentials(creds), nil
 	}
 	user := os.Getenv("DIRECTOR_NATS_USER")
 	file := os.Getenv("DIRECTOR_NATS_PASS_FILE")
