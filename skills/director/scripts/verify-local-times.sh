@@ -73,7 +73,7 @@ done
 
 # --- the rule --------------------------------------------------------------------------------------
 sec="$(sed -n '/^## Relaying/,/^## Capture triggers/p' "$SKILL")"
-printf '%s\n' "$sec" | grep -q 'America/Chicago' && ok "SKILL.md names America/Chicago under Relaying" || bad "SKILL.md names America/Chicago under Relaying"
+printf '%s\n' "$sec" | tr '\n' ' ' | grep -Eiq 'every time you show the operator is local, with the zone written' && ok "SKILL.md states the local-time rule under Relaying" || bad "SKILL.md states the local-time rule under Relaying"
 printf '%s\n' "$sec" | tr '\n' ' ' | grep -Eiq 'records, logs, ledgers and bus text stay UTC' && ok "SKILL.md keeps records, logs, ledgers and bus text UTC" || bad "SKILL.md keeps stored text UTC"
 tr '\n' ' ' <"$SKILL" | grep -Eiq 'times shown here are local' && ok "the sweep shape points at the local-time rule" || bad "the sweep shape points at the local-time rule"
 

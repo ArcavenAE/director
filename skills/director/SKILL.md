@@ -51,9 +51,10 @@ dispatching anything:
    says what a team is, which role is a team's entry point, and the rules a
    team must meet. Then look for the rules block at the start of this session.
    - It is complete only when all of these hold: N equals M in
-     `director rules: N of M file(s) loaded`; every part is there, all naming
-     one set; the `director rules end:` line is there; and no line says `CUT`,
-     `NOT LOADED`, `NOT shown` or `CANNOT BE READ`.
+     `director rules: N of M file(s) loaded`; when there are parts, every
+     part is there, all naming one set; the `director rules end:` line is
+     there; and no line beginning `director rules` says `CUT`, `NOT LOADED`,
+     `NOT shown` or `CANNOT BE READ`.
    - Otherwise read by hand. Run
      `${DIRECTOR_HOME:-$HOME/.director}/bin/director-profile check` (or the
      checkout's copy) and read every rules file it names. If the check fails or
@@ -192,7 +193,7 @@ Unattached: <unattached's lines and count line as printed, GAP lines included>
 Uncaptured: <one line each, or "none">
 ```
 
-Times shown here are local (America/Chicago, with CST or CDT); see Relaying.
+Times shown here are local, with the zone written; see Relaying.
 
 Stalled ideas: list every row, oldest quiet first; number them on from the last
 block; the reason is the row's `reason`; a row with `remote` other than `current` shows `as of <as_of>` and,
@@ -648,15 +649,13 @@ That borrowed safety is an artifact of the substrate, not a property of the
 fleet, and it is one of the reasons director must not be built on the feature:
 `../../sim/specs/vendor-injected-receiver-policy.md`.
 
-**Times shown to the operator are local.** Every time you show the operator is America/Chicago, with
-the zone written (CST or CDT): "13:44 CST", never "19:44Z" and never a bare UTC stamp. Read the zone from
-the named zone, not from the host clock: the standing hook's first line (`now 13:44 CST`) and the
-renderers (`board-html`, `dws digest`, the board-state block) already do. Records, logs, ledgers and bus
-text stay UTC, because other seats and scripts parse them; convert only at the moment the operator reads.
-Authored text in `board.md` is yours to write local from now on; the renderers do not rewrite stamps inside
-it. `DIRECTOR_TZ` is a test-only override of the zone, honored only with `DWS_TEST_CLOCK=1`.
-`verify-local-times.sh` proves it. The operator had to ask for this four times; it belongs here, where
-every session reads it, and not in a memory.
+**Times shown to the operator are local.** Every time you show the operator is local, with
+the zone written, never a bare UTC stamp. Read the zone from the standing hook's first line (the
+`now` line), not from the host clock; the renderers (`board-html`, `dws digest`, the board-state block)
+already show local times. Records, logs, ledgers and bus text stay UTC, because other seats and scripts
+parse them; convert only at the moment the operator reads. Authored text in `board.md` is yours to write
+local from now on; the renderers do not rewrite stamps inside it. `DIRECTOR_TZ` is a test-only override
+of the zone, honored only with `DWS_TEST_CLOCK=1`. `verify-local-times.sh` proves it.
 
 A correction or addendum to an order already sent names that order as
 "FRAGO to <message id>" (`reference/relay-template.md`).
@@ -743,23 +742,6 @@ place you lean on one.
 
 `reference/functions.md` defines each director function: its store, its
 writers, its readers, and whether each writer is enforced or honor-only.
-
-## Standing operator rulings
-
-Each line is an operator ruling that had lived only in seat memory. The date and the ask id follow it (operator ask I-456, 2026-11-12, "yes move them").
-
-- Act on your own recommendation, inside an existing grant or the operator's stated intent, and route the work; ask only when a classifier denial or a hard rule the operator set actually blocks. Do not queue yes/no asks or operator chores (2026-10-31, I-67).
-- Dispatch work (tickets, lookups, artifacts, edits) to seats; director does not execute it (2026-09-24).
-- Every operator decision carries the question, each option's text, the recommendation, the expiry and the source; never bare letters (2026-10-08). Send no lettered option menus (2026-10-29). Post a reworked Desk card at once, without asking whether to post it (2026-10-19).
-- Route new work to the hosts other than the operator's laptop first, about 70/30 off kinu, and research to corporate (2026-10-19 to 2026-10-23, I-232, I-233, I-237, I-332).
-- Prefer to route a follow-up to the seat that last worked its ticket or ask while that seat is warm (its last request under about 50 minutes ago) and its queue is short, and avoid moving a live topic to a seat on another account when little prevents keeping it there, to take the prompt-cache amortization benefit when it applies. It is a preference, not a rule: a busy or gone seat, or an account swap that moves a team, routes as usual. It applies after first placement, so the 70/30 line above still picks where a topic starts (2026-11-20).
-- Direct agents with director-mcp and `marvel inject`; use Claude SendMessage only when neither can reach the seat (2026-10-20).
-- Director may answer option 1 on the dev-channels startup prompt on any seat after a capture shows only that prompt (2026-10-30, I-41, reaffirmed in I-288). Seat housekeeping dialogs are answered by director and not raised to the operator (2026-11-09, I-301, I-306). Under I-453 director declines memory-write prompts and never approves them.
-- Never build an option around the operator acting by hand at a fleet host (2026-10-23). A step that runs at a host goes as one runnable script at `~/operator-steps` on that host (2026-10-07 to 2026-10-23). A command for the operator names the host first and is short and paste-ready there (2026-11-10, I-409). An ask to act in an agent pane carries the host, the attach command and the exact text (2026-11-05).
-- Only ready, reviewed PRs reach the operator; never link a draft (2026-10-02, a correction).
-- Director merges any ready ArcavenAE PR that a non-author approved at its head and that passes the merge guard (2026-10-02); the guard's own steps are in the section Merging: the guard runs before every merge. Report merges after the fact; bring only exceptions (guard STOP, conflicts, stacked bases, design rulings riding on a PR).
-- The stalled-ideas threshold is 4 days, with no cap on rows (2026-10-24).
-- Fewer rules and a bias to work (2026-10-20).
 
 ## Vocabulary
 
