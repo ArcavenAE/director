@@ -49,14 +49,20 @@ dispatching anything:
 1. **Read the operating profile** (`$DIRECTOR_PROFILE`, else
    `$DIRECTOR_STATE/operating-profile.toml`) and the rules text it names. It
    says what a team is, which role is a team's entry point, and the rules a
-   team must meet. Look for the rules block at the start of this session: it
-   has a line beginning `director rules: N of M file(s) loaded` and closes with
-   one beginning `director rules end:`. If there is none, or a part is missing,
-   or a line says `CUT` or `NOT LOADED`, run `director-profile check`
-   (installed, or the copy in the checkout), read every rules file it names,
-   and tell the operator that you read the rules by hand and why. Do the same
-   after a compaction, because text read by hand can be lost there. If the
-   profile names no rules file, or there is no profile, say so. With no
+   team must meet. Then look for the rules block at the start of this session.
+   - It is complete only when all of these hold: N equals M in
+     `director rules: N of M file(s) loaded`; every part is there, all naming
+     one set; the `director rules end:` line is there; and no line says `CUT`,
+     `NOT LOADED`, `NOT shown` or `CANNOT BE READ`.
+   - Otherwise read by hand. Run
+     `${DIRECTOR_HOME:-$HOME/.director}/bin/director-profile check` (or the
+     checkout's copy) and read every rules file it names. If the check fails or
+     cannot run, take the list from `rules_text` in the profile, read every
+     file that can be read, and say which could not.
+   - Tell the operator that you read the rules by hand and why. Do the same
+     after a compaction, because text read by hand can be lost there.
+
+   If the profile names no rules file, or there is no profile, say so. With no
    profile, ask the operator for one; do not invent a team shape.
 2. **Read the fleet** from the sources the profile names. With marvel, that is
    `marvel get register --cluster <c>` for each cluster `marvel config list`
