@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // A restart can cast a seat before the hub is up. The preflight then waits for
@@ -56,6 +57,16 @@ func hubNotAnswering(err error, ring *violationRing, since time.Time) bool {
 		return !ring.any(since)
 	}
 	return false
+}
+
+// refusedForGood reports a refusal a dropped connection cannot have made: the
+// hub answering that the bucket or stream is not there, or the local broker
+// having refused a publish. Anything else from an interrupted attempt is unknown.
+func refusedForGood(err error, ring *violationRing, since time.Time) bool {
+	if errors.Is(err, jetstream.ErrBucketNotFound) || errors.Is(err, jetstream.ErrStreamNotFound) {
+		return true
+	}
+	return !errors.Is(err, nats.ErrNoResponders) && ring.any(since)
 }
 
 // preflightAttemptHook runs as each attempt starts, with the bound's deadline
@@ -125,9 +136,12 @@ func preflightGlobalWaiting(ctx context.Context, nc *nats.Conn, cfg globalConfig
 		if total == 0 || ctx.Err() != nil {
 			return err
 		}
-		// An attempt that lost the local connection says nothing about the
-		// hub: it is tried again, whatever its error. Requests on a lost
-		// connection time out as an unreachable hub's do.
+		if refusedForGood(err, ring, start) {
+			return err
+		}
+		// Otherwise an attempt that lost the local connection says nothing
+		// about the hub, and is tried again. Requests on a lost connection
+		// time out as an unreachable hub's do.
 		if dropped() || !nc.IsConnected() {
 			if !localUp() {
 				if ctx.Err() != nil {
