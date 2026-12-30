@@ -43,8 +43,8 @@ its own, `_INBOX.<user>.` with any dot in the user name written as `~`, which a
 grant on `_INBOX.>` covers. Otherwise it uses the client library's `_INBOX.`.
 A user written inside `NATS_URL` is not read for the inbox: alone it keeps the
 default, and beside `DIRECTOR_NATS_USER` it wins when connecting while the inbox
-carries the variable's name, so set the user in one place. `look` connects from
-the URL alone and keeps the default.
+carries the variable's name, so set the user in one place. `look` takes the same
+inbox.
 `cmd/director-mcp/bus-calls.tsv` lists the JetStream and KV calls the shim makes
 and the stream or bucket each one names. A test fails when a function's calls or
 their count differ from the list. Of the stream or bucket column it checks only

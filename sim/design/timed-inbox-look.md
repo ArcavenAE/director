@@ -22,9 +22,8 @@ carries the rulings and the operator's added request (3.4.1).
   I-707) bars installing a launch agent. The scheduled role is not one of
   the panel's votes.
 - Built as of 2026-12-30: `director-mcp look` (`cmd/director-mcp/look.go`),
-  except that it connects to the broker with no login, so it cannot run on a
-  marvel-managed broker. That change is pending, not merged (3.2).
-  `look-notify`, `look-check` and `look-clear` are not built.
+  with its broker login (3.2). `look-notify`, `look-check` and `look-clear`
+  are not built.
 
 ## 1. Why
 
@@ -117,14 +116,16 @@ What changes with the move:
   the role. It was launchd, outside any session.
 - **How it reaches the bus.** The run gets the environment marvel gives every
   session: `NATS_URL`, and on a marvel-managed broker the team's credential.
-  **`look` does not use that credential yet:** `lookFetch`
-  (`cmd/director-mcp/look.go`) connects with the URL and no login, so on a
-  managed broker every run would fail. The role needs that code change first;
-  it is pending in its own pull request, not done. Once it logs in, that
-  credential may publish to `$JS.API.>` (marvel
-  `internal/bus/declared.go`), which is wider than the table in 3.5. It is
-  the same kind of interim credential 3.5 describes, and the read-only user
-  replaces it the same way.
+  `look` logs in from `DIRECTOR_NATS_CREDS`, or from `DIRECTOR_NATS_USER`
+  with `DIRECTOR_NATS_PASS_FILE` or `DIRECTOR_NATS_PASS` (`lookConnect` in
+  `cmd/director-mcp/look.go`). It does not read the seat password under
+  `MARVEL_BUS_STATE`, so with none of those set it sends no login unless
+  `NATS_URL` carries one. Its reply inbox is `_INBOX.<user>.`, with a dot in
+  the name written as `~`; with no user name, a name that cannot be a subject
+  token, or a creds file, it is the client library's `_INBOX.`. The team's
+  credential may publish to `$JS.API.>` (marvel `internal/bus/declared.go`),
+  which is wider than the table in 3.5. It is the same kind of interim
+  credential 3.5 describes, and the read-only user replaces it the same way.
 - **How it is paused.** `suspend = true` in the schedule block, applied with
   `marvel work`. A resumed schedule catches nothing up. Pausing does not
   stop the freshness alarm: 30 minutes after its last success a paused look
@@ -463,8 +464,8 @@ The look is safe to run unattended for these reasons, in order of strength:
 
 **The interim credential, stated plainly.** Until that user exists, `look`
 is meant to connect as director-mcp does on that host, with the same
-connection settings and the same credential (today it connects with no login,
-see 3.2). That credential can do whatever
+connection settings and the same credential (it logs in from the
+`DIRECTOR_NATS_*` settings, see 3.2). That credential can do whatever
 director-mcp can: publish to any inbox, ack and consume mail, and create and
 delete consumers. Nothing at the broker stops a changed `look` from doing any
 of that. In the interim, read-only rests on facts 1 and 2: no model, and a
