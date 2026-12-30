@@ -30,10 +30,16 @@ mkdir -p "$DIRECTOR_PHASE0_STORE" "$DIRECTOR_PHASE0_HOME/log"
 leaf="$here/leaf-kinu.conf"
 if [[ -z "${DIRECTOR_PHASE0_CONF:-}" ]]; then
   if [[ ! -e "$leaf" && ! -L "$leaf" ]]; then
-    ( umask 077; set -C; : > "$leaf" )  # -C: refuse one installed since the check
-    # -C lets a write through to a device, so look again for a late link.
-    if [[ -L "$leaf" ]]; then
-      echo "start.sh: $leaf became a link while start.sh was creating it; stopping" >&2
+    # A private file made beside it and hard-linked into place: the link fails if
+    # anything is there, and nothing is ever written through what was put there.
+    tmp="$(mktemp "$leaf.XXXXXX")"
+    linked=0
+    ln "$tmp" "$leaf" || linked=$?
+    # Into a directory, ln succeeds inside it; take that name back too.
+    if [[ -d "$leaf" ]]; then rm -f "$leaf/${tmp##*/}"; fi
+    rm -f "$tmp"
+    if [[ $linked -ne 0 || -L "$leaf" || ! -f "$leaf" ]]; then
+      echo "start.sh: could not create $leaf, something was put there meanwhile; stopping" >&2
       exit 1
     fi
   fi
