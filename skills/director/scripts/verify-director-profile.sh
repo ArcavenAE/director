@@ -61,6 +61,8 @@ run() {
 
 # wprof <file> <line>...: write a profile, one argument per line (printf, not a here-document).
 wprof() { local f="$1"; shift; printf '%s\n' "$@" >"$f"; }
+# rules_text files the fixtures below name must exist, because check now reads them.
+for f in "$state/rules.md" "$work/rules.md" "$home/rules.md" "$work/prof/notes.md" "$work/prof/$HOME/literal.md" "$work/prof/\$HOME/literal.md"; do mkdir -p "$(dirname "$f")"; printf 'x\n' >"$f"; done
 
 good=(
   'schema_version = 1'
@@ -240,6 +242,37 @@ mkdir -p "$work/badbin"
 printf 'not a program\n' >"$work/badbin/python3.12"; chmod +x "$work/badbin/python3.12"
 old_py "$work/badbin"
 [[ $rc -eq 2 && "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" == "1" && "$out" == *"python3 3.11 or newer"* ]] || miss "L3 a python3.N that cannot be executed must fall through to the one-line refusal: rc=$rc out=$out"
+
+# ---- rules_text must load: check refuses a file it cannot use, rules shows what a session is given ----
+r="$work/rules"; mkdir -p "$r/adir"
+printf 'keep the lamp lit\nshut the gate\n' >"$r/mine.md"
+: >"$r/blank.md"
+sha="$(shasum -a 256 "$r/mine.md" | cut -d' ' -f1)"
+for c in "absent.md|no such file" "blank.md|empty" "adir|directory"; do
+  wprof "$r/p.toml" 'schema_version = 1' "rules_text = [\"mine.md\", \"${c%%|*}\"]"
+  run -- check "$r/p.toml"
+  [[ $rc -eq 1 && "$out" == *"rules_text: $r/${c%%|*}: "*"${c##*|}"* && "$out" != *"profile ok"* ]] || miss "R1 check must refuse ${c%%|*}: rc=$rc out=$out"
+  run -- rules "$r/p.toml"
+  [[ $rc -eq 0 && "$out" == *"1 of 2 file(s) loaded"* && "$out" == *"$r/${c%%|*}: CANNOT BE READ"* && "$out" == *"shut the gate"* ]] || miss "R2 rules must say ${c%%|*} was not loaded and show the rest: rc=$rc out=$out"
+done
+wprof "$r/p.toml" 'schema_version = 1' 'rules_text = ["mine.md"]'
+run -- check "$r/p.toml"
+[[ $rc -eq 0 && "$out" == *"rules_text: $r/mine.md (2 lines, sha256 $sha)"* ]] || miss "R3 check prints each file's line count and sha256: rc=$rc out=$out"
+run -- rules "$r/p.toml"
+[[ $rc -eq 0 && "$out" == *"$r/mine.md (2 lines, sha256 $sha)"* && "$out" == *"keep the lamp lit"*"shut the gate"* && "$out" != *CUT* && "${out##*$'\n'}" == "director rules end: $r/mine.md 2 lines, sha256 $sha" ]] || miss "R4 rules prints the text with its count and sha256: rc=$rc out=$out"
+run -- rules
+[[ $rc -eq 0 && "$out" == "director rules: no rules text configured" ]] || miss "R5 with no profile, one line: rc=$rc out=$out"
+wprof "$r/p.toml" 'schema_version = 1'
+run -- rules "$r/p.toml"
+[[ $rc -eq 0 && "$out" == "director rules: no rules text configured" ]] || miss "R6 with no rules_text, one line: rc=$rc out=$out"
+run -- rules "$r/nowhere.toml"
+[[ $rc -eq 0 && "$out" == *"NOT LOADED"* ]] || miss "R7 a profile that cannot be read is said: rc=$rc out=$out"
+for _ in $(seq 1 600); do printf 'a long rule line that fills the space\n'; done >"$r/long.md"
+wprof "$r/p.toml" 'schema_version = 1' 'rules_text = ["long.md"]'
+run -- rules "$r/p.toml"
+[[ $rc -eq 0 && ${#out} -le 9000 && "$out" == "director rules: CUT: "* && "$out" == *"$r/long.md (600 lines"* && "${out##*$'\n'}" == "director rules end: $r/long.md 600 lines, sha256 "* ]] || miss "R8 a cut is said first, the output is bounded and the end line is last: rc=$rc len=${#out} head=${out:0:200}"
+cutn="${out#director rules: CUT: }"; cutn="${cutn%% of *}"
+[[ $((cutn + $(printf '%s\n' "$out" | grep -cx 'a long rule line that fills the space'))) -eq 600 ]] || miss "R9 cut=$cutn and the shown lines must add to 600"
 
 if [[ $fail -ne 0 ]]; then echo "FAIL"; exit 1; fi
 echo "ok: director-profile reads the first-build profile, refuses what is not in it, and names every key it refuses"

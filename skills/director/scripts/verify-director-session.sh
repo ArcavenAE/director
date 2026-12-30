@@ -569,5 +569,17 @@ run "$work/plain" "${seat_env[@]}" DIRECTOR_PRESENCE_WATCH=1 -- --marvel-role; [
 run "$work/plain" DIRECTOR_PRESENCE_WATCH=1 -- --own-config director; [[ "$pwmark" == 1 ]] || miss "presence watch: the director launch lost the value its own shell set (got '$pwmark')"
 run "$work/plain" -- --own-config director;             [[ "$pwmark" == unset ]] || miss "presence watch: the director launch set it itself (got '$pwmark')"
 
+# ---- the rules hook: the director's own claude launch carries it with --settings, a seat's never does ----
+want="/standing-hook --rules --from-launcher"
+rules_on() { [[ "$rc" -eq 0 && "$(count --settings)" == 1 && "$argv" == *'"SessionStart"'*"$want"* ]]; }
+run "$work/plain" "${cfgenv[@]}" --; rules_on || miss "rules hook: the default launch: rc=$rc argv=$argv out=$out"
+run "$work/plain" "${cfgenv[@]}" -- --channel --resume 0000-seat; { rules_on && [[ "$(count --resume)" == 1 && "$(count 0000-seat)" == 1 && "$(count --dangerously-load-development-channels)" == 1 ]]; } || miss "rules hook: a resumed director session keeps --resume and gets the hook: rc=$rc argv=$argv"
+runtty "$work/plain" "${cfgenv[@]}" -- --receiver --resume 0000-seat; { rules_on && [[ "$(count --resume)" == 1 && "$(count 0000-seat)" == 1 ]]; } || miss "rules hook: --receiver --resume: rc=$rc argv=$argv out=$out"
+run "$work/plain" -- --own-config director; rules_on || miss "rules hook: --own-config director: rc=$rc argv=$argv"
+run "$work/plain" -- --own-config planner; [[ "$rc" -eq 0 && "$(count --settings)" == 0 ]] || miss "rules hook: a planner seat must not get it: $argv"
+run "$work/plain" "${seat_env[@]}" -- --marvel-role; [[ "$rc" -eq 0 && "$(count --settings)" == 0 ]] || miss "rules hook: a marvel role must not get it: rc=$rc argv=$argv"
+run "$work/plain" "${cfgenv[@]}" -- --settings '{}'
+[[ "$rc" -eq 0 && "$(count --settings)" == 1 && "$argv" != *"$want"* && "$out" == *"you passed --settings"* ]] || miss "rules hook: a caller's --settings is kept and the loss is said: rc=$rc argv=$argv out=$out"
+
 if [[ $fail -ne 0 ]]; then echo "FAIL"; exit 1; fi
 echo "ok: director-session looks the channel server up from the user's config, keys only, and keeps every ID-A launch check"

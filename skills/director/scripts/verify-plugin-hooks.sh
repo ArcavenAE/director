@@ -39,7 +39,7 @@ trap 'rm -rf "$root"' EXIT
 mkdir -p "$root/tmp" "$root/home" "$root/state"
 
 WANT_PROMPT='"${CLAUDE_PLUGIN_ROOT}/scripts/standing-hook" --seen'
-WANT_START='"${CLAUDE_PLUGIN_ROOT}/scripts/standing-hook" --loop-line --seen'
+WANT_START='"${CLAUDE_PLUGIN_ROOT}/scripts/standing-hook" --loop-line --rules --seen'
 
 # jq-free reader: pj <file> <python expression over d>
 pj() { "$PY" -I -c 'import json,sys;d=json.load(open(sys.argv[1]));print(eval(sys.argv[2]))' "$1" "$2" 2>/dev/null; }
@@ -69,7 +69,7 @@ got="$( [[ -d "$T" ]] && (cd "$T" && find . \( -type f -o -type l \) | LC_ALL=C 
 # --- each command finds its script through the plugin root ------------------------------------------------------
 run_cmd() { # run_cmd <name> <command> : the command as Claude Code runs it, plugin root set, scratch state
   local rc=0
-  env -i HOME="$root/home" TMPDIR="$root/tmp" PATH=/usr/bin:/bin LANG=C DIRECTOR_HOOK_SESSION=1 CLAUDE_PLUGIN_ROOT="$T" DIRECTOR_STATE="$root/state" \
+  env -i HOME="$root/home" TMPDIR="$root/tmp" PATH="$(dirname "$PY"):/usr/bin:/bin" LANG=C DIRECTOR_HOOK_SESSION=1 CLAUDE_PLUGIN_ROOT="$T" DIRECTOR_STATE="$root/state" \
     DWS_TEST_CLOCK=1 DWS_NOW=2026-11-18T12:00:00Z sh -c "$2" >"$root/$1.out" 2>"$root/$1.err" </dev/null || rc=$?
   printf '%s' "$rc" >"$root/$1.rc"
 }
@@ -79,8 +79,27 @@ run_cmd prompt "$WANT_PROMPT"
   && ok "the UserPromptSubmit command runs from the plugin root, prints the hook's text and stamps hook-seen" || bad "UserPromptSubmit run" "rc=$(cat "$root/prompt.rc") err=[$(head -c 200 "$root/prompt.err")]"
 rm -rf "$root/state"; mkdir -p "$root/state"
 run_cmd start "$WANT_START"
-{ [[ "$(cat "$root/start.rc")" == 0 ]] && [[ -s "$root/state/hook-seen" ]] && [[ ! -s "$root/start.out" ]]; } \
-  && ok "the SessionStart command prints nothing with no tick and still stamps hook-seen" || bad "SessionStart run" "rc=$(cat "$root/start.rc") out=[$(head -c 200 "$root/start.out")]"
+{ [[ "$(cat "$root/start.rc")" == 0 ]] && [[ -s "$root/state/hook-seen" ]] && [[ "$(cat "$root/start.out")" == "director rules: no rules text configured" ]]; } \
+  && ok "the SessionStart command prints the one rules line with no tick and stamps hook-seen" || bad "SessionStart run" "rc=$(cat "$root/start.rc") out=[$(head -c 200 "$root/start.out")]"
+
+# --- the rules text at session start, and only once when the launcher shows it --------------------------------
+[[ "$(pj "$HJ" '"matcher" in d["hooks"]["SessionStart"][0]')" == False ]] \
+  && ok "SessionStart has no matcher, so it also fires after a compaction" || bad "SessionStart matcher"
+printf 'keep the lamp lit\n' >"$root/state/mine.md"
+printf 'schema_version = 1\nrules_text = ["mine.md"]\n' >"$root/state/operating-profile.toml"
+run_cmd rules "$WANT_START"
+{ [[ "$(cat "$root/rules.rc")" == 0 ]] && grep -q 'keep the lamp lit' "$root/rules.out" && grep -q 'mine.md (1 lines, sha256 ' "$root/rules.out"; } \
+  && ok "the SessionStart command shows the rules text with its count and sha256" || bad "rules at start" "[$(head -c 300 "$root/rules.out") $(head -c 200 "$root/rules.err")]"
+run_cmd twice "DIRECTOR_RULES_HOOK=launcher $WANT_START"
+{ [[ "$(cat "$root/twice.rc")" == 0 ]] && ! grep -q 'director rules' "$root/twice.out"; } \
+  && ok "the plugin shows no rules when the launcher's hook does" || bad "double print" "[$(head -c 300 "$root/twice.out")]"
+run_cmd launcher "DIRECTOR_RULES_HOOK=launcher \"\${CLAUDE_PLUGIN_ROOT}/scripts/standing-hook\" --rules --from-launcher"
+{ [[ "$(cat "$root/launcher.rc")" == 0 ]] && [[ "$(grep -c 'keep the lamp lit' "$root/launcher.out")" == 1 ]]; } \
+  && ok "the launcher's hook command shows them once" || bad "launcher command" "[$(head -c 300 "$root/launcher.out") $(head -c 200 "$root/launcher.err")]"
+
+run_cmd seat "DIRECTOR_HOOK_SESSION= $WANT_START"
+{ [[ "$(cat "$root/seat.rc")" == 0 ]] && [[ ! -s "$root/seat.out" ]]; } \
+  && ok "a session not marked as the director's is shown no rules" || bad "rules outside a director session" "[$(head -c 300 "$root/seat.out")]"
 
 # --- claude plugin validate, no model call ----------------------------------------------------------------------
 CL="$(command -v claude || true)"
