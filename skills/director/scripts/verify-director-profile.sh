@@ -301,5 +301,32 @@ run -- rules "$r/p.toml" --part 1
 run -- rules "$r/p.toml" --part 2
 [[ $rc -eq 0 && -z "$out" ]] || miss "R12 a short file has no part 2: $out"
 
+# R13: every part names one set id, so parts read from two versions of a file show it.
+many 450 >"$r/long.md"
+setof() { sed -n 's/^director rules: part [0-9] of [0-9] (set \([0-9a-f]\{8\}\)).*/\1/p' <<<"$1"; }
+run -- rules "$r/p.toml" --part 1; one="$(setof "$out")"
+[[ -n "$one" && "$out" == *"if a part is missing or names another set, read the files"* ]] || miss "R13 the first part says what a missing or differing part means: ${out:0:300}"
+run -- rules "$r/p.toml" --part 2; [[ "$(setof "$out")" == "$one" ]] || miss "R13 parts of one text share the set id"
+printf 'one more\n' >>"$r/long.md"
+run -- rules "$r/p.toml" --part 3; [[ -n "$(setof "$out")" && "$(setof "$out")" != "$one" ]] || miss "R13 a file changed between parts gives another set id: $(setof "$out")"
+
+# R14: the limit counts everything printed, in UTF-16 units, the closing line included.
+u16() { "$PY" -I -c 'import sys;print(len(sys.stdin.buffer.read().decode().encode("utf-16-le"))//2)'; }
+files=""
+for i in $(seq 1 50); do n="$(printf 'f%0199d.md' "$i")"; printf 'rule of file %s\n' "$i" >"$r/$n"; files+="\"$n\", "; done
+wprof "$r/p.toml" 'schema_version = 1' "rules_text = [${files%, }]"
+for k in 1 2 3 4 5 6; do run -- rules "$r/p.toml" --part "$k"; [[ $(printf '%s' "$out" | u16) -le 9000 ]] || miss "R14 50 long names: part $k is $(printf '%s' "$out" | u16) units"; done
+wprof "$r/p.toml" 'schema_version = 1' 'rules_text = ["long.md"]'
+"$PY" -I -c 'print(("\U0001F512"*40+"\n")*200,end="")' >"$r/long.md"
+run -- rules "$r/p.toml" --part 1; [[ $(printf '%s' "$out" | u16) -le 9000 && "$out" == *"part 1 of "* ]] || miss "R14 two-unit characters: $(printf '%s' "$out" | u16) units"
+
+# R15: a profile that is a broken link is not the same as no profile.
+ln -s "$r/gone.toml" "$state/operating-profile.toml.new" && mv "$state/operating-profile.toml.new" "$state/operating-profile.toml"
+run -- rules; [[ $rc -eq 0 && "$out" == *"NOT LOADED"* ]] || miss "R15 a broken profile link reads NOT LOADED: $out"
+printf 'schema_version = 1\n' >"$state/gone-is-back.toml"; ln -s "$state/gone-is-back.toml" "$state/l.new" && mv "$state/l.new" "$state/operating-profile.toml"
+
+# R16: the usage line names --part.
+run -- nonsense; [[ $rc -eq 2 && "$out" == *"--part N"* ]] || miss "R16 usage: $out"
+
 if [[ $fail -ne 0 ]]; then echo "FAIL"; exit 1; fi
 echo "ok: director-profile reads the first-build profile, refuses what is not in it, and names every key it refuses"
