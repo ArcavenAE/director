@@ -8,7 +8,7 @@
 #   E. nats-server accepts the checked-in config after A (a config check only);
 #   F. DIRECTOR_PHASE0_CONF set: nothing is created and no line is printed;
 #   G. a file or link put there after start.sh looks and before it writes is
-#      left alone, and the start stops.
+#      left alone, and the start stops, also for a link to a device.
 # start.sh runs from a scratch copy of this directory, against a stand-in
 # nats-server, so no broker starts.
 #
@@ -96,6 +96,13 @@ for kind in file link; do
   cmp -s "$leaf" "$d/installed" && ok "G a $kind installed late keeps the bytes" || bad "G a $kind installed late keeps the bytes" "output: $(cat "$d/out")"
   [[ $rc -ne 0 ]] && ok "G the start stops on a late $kind" || bad "G the start stops on a late $kind" "exit $rc"
 done
+
+copy late-device
+printf 'umask() { ln -s /dev/null "$leaf"; builtin umask "$@"; }\n' > "$d/env.sh"
+rc=0
+env -i HOME="$d" leaf="$leaf" BASH_ENV="$d/env.sh" PATH="$work/bin:/usr/bin:/bin" \
+  DIRECTOR_PHASE0_PROVISION=/usr/bin/true bash "$d/start.sh" >"$d/out" 2>&1 || rc=$?
+[[ $rc -ne 0 ]] && ok "G the start stops on a late link to a device" || bad "G the start stops on a late link to a device" "exit $rc: $(cat "$d/out")"
 
 echo "passed $pass, failed $fail"
 [[ $fail -eq 0 ]]
