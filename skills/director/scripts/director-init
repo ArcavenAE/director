@@ -15,7 +15,8 @@ director's rulings of 2026-11-12 recorded on that ticket). It does five things:
      There is no prompt; with neither flag it writes the minimal profile and says
      that routing into a team is refused until an entry role is named;
   3. writes the profile atomically, after director-profile check passes on it. An
-     existing profile is replaced only on --yes and a backup copy is kept first;
+     existing profile is replaced only on --yes and a backup copy is kept first. A rewrite
+     keeps the rules_text the old profile had;
   4. prints the profile summary and the shadow scan: a function, an alias or an
      earlier PATH entry named director-session, as "file:line: kind". A function or
      alias that calls $DIRECTOR_HOME/bin/director-session is a wrapper, reported as
@@ -24,7 +25,7 @@ director's rulings of 2026-11-12 recorded on that ticket). It does five things:
      nothing. Exit 1 on drift, 0 when clean.
 
 --schedule (slice 16 of sim/design/director-standing-loop.md) prints and installs nothing. It needs an
-existing profile. A rewrite keeps the rules_text the old profile had. It prints the launchd plist or the cron line that would run `director-tick` (the one
+existing profile. It prints the launchd plist or the cron line that would run `director-tick` (the one
 beside this script), on the python3 that ran this script (named as given, never by its realpath; refused
 when it or its realpath is under a scratch directory), with the PATH captured now (absolute entries only,
 none under or resolving into /tmp, /private/tmp, /var/folders or /private/var/folders, else
