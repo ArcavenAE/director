@@ -29,7 +29,8 @@ beside this script), on the python3 that ran this script (named as given, never 
 when it or its realpath is under a scratch directory), with the PATH captured now (absolute entries only,
 none under or resolving into /tmp, /private/tmp, /var/folders or /private/var/folders, else
 /usr/bin:/bin), every [loop] tick_interval minutes (30 by default). --yes is refused: director installs
-no launchd agent and no crontab entry, and scheduled work is a marvel scheduled role.
+no launchd agent and no crontab entry, and scheduled work is a marvel scheduled role. It removes none
+either: an entry an older version installed stays active until its owner removes it.
 
 Plain director-init never installs a schedule: the launcher is install.sh's. Not in the first build, and
 refused as such: --manifests.
@@ -402,10 +403,18 @@ def default_scheduler():
     return "launchd" if sys.platform == "darwin" else "cron"
 
 
+def older_install_notice(kind):
+    """What to say about an entry an earlier director-init installed: this one removes nothing."""
+    entry = ("the crontab line marked %s" % CRON_MARK if kind == "cron"
+             else "~/Library/LaunchAgents/com.arcaven.director-tick.plist, unloading it too")
+    return "an entry installed by an older version stays active: remove it separately (%s)" % entry
+
+
 def do_schedule(opts):
     if opts["yes"]:
         err("--schedule installs nothing: director-init writes no launchd agent and no crontab entry. "
             "Schedule the tick as a marvel scheduled role; --schedule without --yes prints the entry")
+        err(older_install_notice(opts["scheduler"] or default_scheduler()))
         return 1
     target = profile_path(opts["profile"])
     if not os.path.isfile(target):
@@ -434,6 +443,7 @@ def do_schedule(opts):
     print("scheduler: %s, every %d minutes, running %s on %s" % (kind, minutes, tick, python))
     sys.stdout.write(entry)
     print("not installed: director-init installs no schedule; run the tick from a marvel scheduled role")
+    print(older_install_notice(kind))
     return 0
 
 
