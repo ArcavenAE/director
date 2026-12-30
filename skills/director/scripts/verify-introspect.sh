@@ -909,10 +909,10 @@ grep -q 'introspect' "$repo/install.sh" && ok "install.sh installs introspect in
 ffp="$root/ffproj/-work-aae-orc"; mkdir -p "$ffp"
 mk "$ffp/a.jsonl" --agent review-supervisor-g1-0 --ff off:0
 mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:3 --ff on:7 \
-  --forline 'FOR e98-supervisor-g1-0: CANARY-FOR-7731' --forline 'FOR arc-supervisor-g2-0: own' \
-  --forline 'FOR arc-supervisor-g1-0: a predecessor' --forline 'status\nFOR e98-supervisor-g1-0: not the first line'
-mk "$ffp/c.jsonl" --agent e98-supervisor-g9-0 --ok 1
-mk "$ffp/d.jsonl" --agent arc-builder-g1-0 --ff off:99 --forline 'FOR e98-supervisor-g1-0: a builder reads it'
+  --forline 'FOR north-supervisor-g1-0: CANARY-FOR-7731' --forline 'FOR arc-supervisor-g2-0: own' \
+  --forline 'FOR arc-supervisor-g1-0: a predecessor' --forline 'status\nFOR north-supervisor-g1-0: not the first line'
+mk "$ffp/c.jsonl" --agent north-supervisor-g9-0 --ok 1
+mk "$ffp/d.jsonl" --agent arc-builder-g1-0 --ff off:99 --forline 'FOR north-supervisor-g1-0: a builder reads it'
 ffconf() { writeconf <<<"projects_dir=$root/ffproj"; }
 ffline() { grep '^for-filter ' "$root/o"; }
 ffconf; rm -f "$state/introspector/records.jsonl"
@@ -920,7 +920,7 @@ run --since today --config "$conf" >"$root/o" 2>"$root/err"
 ffline | grep -q 'drops 7 (2 of 3 seats read)' && ok "for-filter: the latest drop counter of each supervisor seat is summed, over the seats read" || bad "for-filter drops" "$(ffline)"
 ffline | grep -q 'other-seat deliveries 1;' && ok "for-filter: only a first-line FOR naming another seat counts, not own, a predecessor or a later line" || bad "for-filter other-seat deliveries" "$(ffline)"
 ffline | grep -q 'filter off: review-supervisor-g1-0;' && ok "for-filter: a supervisor seat with its filter off is named, and no other role" || bad "for-filter off seats" "$(ffline)"
-ffline | grep -q 'GAP no counter: e98-supervisor-g9-0 ' && ok "for-filter: a supervisor seat with no counter read is a GAP by name" || bad "for-filter gap seat" "$(ffline)"
+ffline | grep -q 'GAP no counter: north-supervisor-g9-0 ' && ok "for-filter: a supervisor seat with no counter read is a GAP by name" || bad "for-filter gap seat" "$(ffline)"
 ffline >/dev/null && ! grep -q CANARY-FOR "$root/o" "$root/err" "$state/introspector/records.jsonl" && ok "for-filter: no text of a FOR line reaches the output or the records" || bad "for-filter quotes nothing"
 python3 - "$state/introspector/records.jsonl" <<'PY' && ok "for-filter: the record holds the drop count and the seats read" || bad "for-filter record"
 import json, sys
@@ -930,14 +930,14 @@ PY
 mk "$ffp/e.jsonl" --agent director --ok 3 --secrets
 run --since today --window week --config "$conf" --no-append >"$root/o" 2>/dev/null
 ffline >/dev/null && grep -q '^+[0-9]* more$' "$root/o" && [[ "$(sed 1d "$root/o" | grep -vc '^for-filter ')" -eq 7 ]] && ok "for-filter: the line is outside the 7 lines and is never folded" || bad "for-filter fold" "$(sed 1d "$root/o")"
-rm -rf "$root/ffproj"; mkdir -p "$ffp"; mk "$ffp/c.jsonl" --agent e98-supervisor-g9-0 --ok 1
+rm -rf "$root/ffproj"; mkdir -p "$ffp"; mk "$ffp/c.jsonl" --agent north-supervisor-g9-0 --ok 1
 run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
 ffline | grep -q 'drops GAP' && ! ffline | grep -q 'drops 0' && ok "for-filter: with no counter read at all the drops are a GAP, never 0" || bad "for-filter all-gap" "$(ffline)"
 # ---------------------------------------------------------------- review of director#903
 # A run also opens transcripts older than its window (changed lately), so a replaced seat must not show.
 ffnew() { rm -rf "$root/ffproj"; mkdir -p "$ffp"; }
 ffnew
-for n in 1 2 3 4; do mk "$ffp/gone$n.jsonl" --agent "e98-supervisor-g$n-0" --ok 1 --day 2026-10-17; done
+for n in 1 2 3 4; do mk "$ffp/gone$n.jsonl" --agent "north-supervisor-g$n-0" --ok 1 --day 2026-10-17; done
 mk "$ffp/live.jsonl" --agent arc-supervisor-g9-0 --ok 1
 run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
 ffline | grep -q '(0 of 1 seats read)' && ffline | grep -q 'GAP no counter: arc-supervisor-g9-0 ' && ok "for-filter: a seat with no record inside the window is not counted or named" || bad "for-filter gone seats" "$(ffline)"
@@ -947,10 +947,10 @@ ffcase() { # label, then the --forline or --formail arguments; wants no other-se
   ffline | grep -q 'other-seat deliveries 0;' && ok "for-filter: $label is not another seat's mail" || bad "for-filter $label" "$(ffline)"
 }
 ffcase "a predecessor named with a bare generation" --forline 'FOR arc-supervisor-g1: x'
-ffcase "a line that also names this seat's role address" --forline 'FOR role://arc/supervisor, e98-supervisor-g1-0: x'
-ffcase "a seat id in prose after a comma" --forline 'FOR everyone, the handoff from e98-supervisor-g1-0 is done'
-ffcase "a line on local mail" --formail 'm1|local|FOR e98-supervisor-g1-0: x'
-ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 --formail 'm1|global|FOR e98-supervisor-g1-0: x' --formail 'm1|global|FOR e98-supervisor-g1-0: x'
+ffcase "a line that also names this seat's role address" --forline 'FOR role://arc/supervisor, north-supervisor-g1-0: x'
+ffcase "a seat id in prose after a comma" --forline 'FOR everyone, the handoff from north-supervisor-g1-0 is done'
+ffcase "a line on local mail" --formail 'm1|local|FOR north-supervisor-g1-0: x'
+ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 --formail 'm1|global|FOR north-supervisor-g1-0: x' --formail 'm1|global|FOR north-supervisor-g1-0: x'
 run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
 ffline | grep -q 'other-seat deliveries 1;' && ok "for-filter: one message read twice counts once" || bad "for-filter read twice" "$(ffline)"
 ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 --toobig
@@ -958,29 +958,29 @@ run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
 ffline | grep -q 'other-seat deliveries 0 (GAP 1 result(s) unread);' && ok "for-filter: a wait result too large to read is a GAP beside the count" || bad "for-filter unread result" "$(ffline)"
 # Entries of a shape director-mcp does not write are skipped, never a traceback.
 ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 \
-  --rawwait '{"messages": ["a string", null, {"message": "text"}, {"message": {"content": {"data": 7}}}, {"message": {"message_id": ["x"], "content": {"data": "FOR e98-supervisor-g1-0: x"}}, "tier": "global"}]}' \
-  --forline 'FOR e98-supervisor-g1-0: a good one after the bad ones'
+  --rawwait '{"messages": ["a string", null, {"message": "text"}, {"message": {"content": {"data": 7}}}, {"message": {"message_id": ["x"], "content": {"data": "FOR north-supervisor-g1-0: x"}}, "tier": "global"}]}' \
+  --forline 'FOR north-supervisor-g1-0: a good one after the bad ones'
 run --since today --config "$conf" --no-append >"$root/o" 2>"$root/err"; rc=$?
 [[ $rc -eq 0 ]] && ffline | grep -q 'other-seat deliveries 2;' && ! grep -q Traceback "$root/err" && ok "for-filter: an entry of an unexpected shape is skipped and the rest are read" || bad "for-filter odd shapes" "rc=$rc $(tail -n 1 "$root/err")"
-ffnew; mk "$ffp/b.jsonl" --agent arc-research-supervisor-g2-0 --ff on:0 --forline 'FOR role://arc/research-supervisor, e98-supervisor-g1-0: x'
+ffnew; mk "$ffp/b.jsonl" --agent arc-research-supervisor-g2-0 --ff on:0 --forline 'FOR role://arc/research-supervisor, north-supervisor-g1-0: x'
 run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
 grep -q 'excluded 1/1' "$root/o" && ! ffline | grep -q 'for-filter' && ok "for-filter: a research supervisor seat is excluded by default" || bad "for-filter excluded research seat" "$(head -n 1 "$root/o") $(ffline)"
 writeconf <<<"exclude_agent_names=introspector,retrospector
 projects_dir=$root/ffproj"
 run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
 ffline | grep -q 'other-seat deliveries 0;' && ok "for-filter: a research supervisor's own role address is its own" || bad "for-filter research role address" "$(ffline)"
-ffcase "a line that also names supervisor at this cluster" --forline 'FOR supervisor@kinu, e98-supervisor-g1-0: x'
-ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 --forline 'FOR supervisor@mokuzai, e98-supervisor-g1-0: x'
+ffcase "a line that also names supervisor at this cluster" --forline 'FOR supervisor@kinu, north-supervisor-g1-0: x'
+ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 --forline 'FOR supervisor@mokuzai, north-supervisor-g1-0: x'
 run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
 ffline | grep -q 'other-seat deliveries 1;' && ok "for-filter: supervisor at another cluster is not this seat" || bad "for-filter other cluster" "$(ffline)"
 
 ffconf
 # Exclusion by name: agentName is the seat id (<team>-<role>-gN-M) on a marvel seat, not the bare role.
 ffnew
-mk "$ffp/r.jsonl" --agent e98-research-supervisor-g7-0 --ok 1 --den 1
+mk "$ffp/r.jsonl" --agent north-research-supervisor-g7-0 --ok 1 --den 1
 mk "$ffp/t.jsonl" --agent aae-retrospector-g2 --ok 1 --den 2
 mk "$ffp/i.jsonl" --agent arc-introspector-g1-1 --ok 1 --den 4
-mk "$ffp/s.jsonl" --agent e98-supervisor-g1-0 --ok 1 --den 8
+mk "$ffp/s.jsonl" --agent north-supervisor-g1-0 --ok 1 --den 8
 mk "$ffp/n.jsonl" --agent research-supervisor-helper --ok 1 --den 16
 run --since today --config "$conf" --no-append --json >"$root/j" 2>/dev/null
 python3 - "$root/j" <<'PY' && ok "seat ids of the research, retrospector and introspector roles are excluded; other names are not" || bad "exclusion by seat id" "$(head -c 600 "$root/j")"
@@ -992,7 +992,7 @@ PY
 
 # A subagent file at any depth under <session>/subagents/ takes the session's name.
 ffnew; mkdir -p "$ffp/sess/subagents/wf1"
-mk "$ffp/sess.jsonl" --agent e98-research-supervisor-g7-0 --ok 1
+mk "$ffp/sess.jsonl" --agent north-research-supervisor-g7-0 --ok 1
 mk "$ffp/sess/subagents/wf1/a.jsonl" --den 32
 run --since today --config "$conf" --no-append --json >"$root/j" 2>/dev/null
 python3 - "$root/j" <<'PY' && ok "a nested subagent file of a research session is excluded with it" || bad "nested subagent exclusion" "$(head -c 300 "$root/j")"

@@ -8,9 +8,9 @@ by director (01M9TFED5S) through the team supervisor (01M9TFF94H).
 
 ## 0. Why
 
-The operator's question, verbatim: "so you're "changing" via memories and
-context? we're here to make software OTHER people can use, and this problem
-affects everyone else also, what do we need to do to fix this generally?"
+The operator asked for a general fix. A change held in one fleet's memories and
+context does not help other people who use the software, and they have the same
+problem.
 
 Every director install has the same gap. Work restarts when a person types,
 and at no other time. On 2026-12-14 one plan stalled four times, and the
@@ -42,7 +42,7 @@ this repo, so the case is restated here). Four failures, one plan:
    hours passed in silence until the operator asked. A second instance
    happened the same day: 01M9SBMWZS was resent as 01M9TF3Z3X FOR the
    successor seat.
-3. **External waits held only in prose.** Two employer infrastructure PRs
+3. **External waits held only in prose.** Two PRs outside this repo
    passed review at head and then waited on a human merge. The only record
    of the wait was a seat handoff note, so they never reached the operator's
    list, and director later reported them as unreviewed.
@@ -72,15 +72,17 @@ Under all four: nothing works a follow-up unless a human prompts.
 One command each, run 2026-12-14 between 14:32Z and 14:45Z on kinu, read-only.
 Director code read at `240729f`.
 
+In this table `<n1>` and `<n2>` are the numbers of the two PRs.
+
 | # | claim | command | result |
 |---|---|---|---|
 | P1 | The ask ledger (`ask-ledger.md`, A1) is built | `grep -n alarmAfter cmd/director-mcp/askledger.go` | Built: one row per REQUEST from AGENT_AUDIT, `alarmAfter = 15 * time.Minute`, a past-sell_by alarm, a no-reply_by gap list and blocked-on chains. |
 | P2 | The ask ledger runs | `director-mcp asks --json` | It does not. `reader_down: ["reader has not run: no pass is recorded"]`, with 0 rows. `~/.director/ask-ledger.json` does not exist, and no `ask-reader` process is running. |
 | P3 | The standing-loop tick is built and scheduled | `ls skills/director/scripts/director-tick`; `ls ~/.director/state/loop-status.json` | The script exists. `loop-status.json` does not, so the tick has never written a status on this host. Its only install path was `director init --schedule --yes`, which wrote a launchd agent or a crontab line. Both are now barred fleet-wide (aae-orc `.claude/rules/no-launchd-or-cron.md`, operator 2026-11-23, I-707), and the command now only prints the entry. |
 | P4 | Approved-but-unmerged PRs are watched | `ls -la ~/.director/state/waiting-prs.json` | Last written 2026-11-02 07:34. `dws waiting write` has not written in six weeks. That does not prove it never ran: it writes nothing when any linked PR is unreadable. The tick never ran (P3), so the conclusion holds. |
-| P5 | `dws waiting` would have listed the two PRs | `sed -n 1525,1560p skills/director/scripts/dws`; `gh pr view 4219 4221 --json reviews,reviewDecision` | No. `approved_at` counts only APPROVED reviews at head. Both PRs carry only COMMENTED reviews at head (`REVIEW_REQUIRED`), because that org is COMMENT-only for agent reviewers. A PASS verdict there is invisible to this reader by design. |
+| P5 | `dws waiting` would have listed the two PRs | `sed -n 1525,1560p skills/director/scripts/dws`; `gh pr view <n1> <n2> --json reviews,reviewDecision` | No. `approved_at` counts only APPROVED reviews at head. Both PRs carry only COMMENTED reviews at head (`REVIEW_REQUIRED`), because agent reviewers only comment in that repository. A PASS verdict there is invisible to this reader by design. |
 | P6 | The intake ledger has close records | count of `asks.jsonl` | 1154 intakes and 935 close events; 219 are open. 182 of those are older than 7 days, and the oldest is I-1 (2026-10-28). I-1141 has no close event. |
-| P7 | The workstream ledger held the plan | `grep -E 'I-1141\|I-1153\|4219\|4221' workstreams.jsonl` | Two rows, both opened 2026-12-14 at 14:28Z, after the operator's question. No earlier row existed. |
+| P7 | The workstream ledger held the plan | `grep -E 'I-1141\|I-1153\|<n1>\|<n2>' workstreams.jsonl` | Two rows, both opened 2026-12-14 at 14:28Z, after the operator's question. No earlier row existed. |
 | P8 | A send FOR a handed-off seat is lost | `forfilter.go` header | Not by the filter. It delivers a predecessor's mail to its successor (same id, same replica index, another generation), and a name with no roster row goes to the supervisor of record. In this case the successor never reached the bus (failure 4), so the mail sat unread. The defect is that no one noticed the silence, not the routing. |
 | P9 | The envelope can carry a typed result | `grep -n 'type Content' -A4 cmd/director-mcp/envelope.go` | `Content.Type` admits `result`, but `Data` is a free string. No field carries a decision. |
 | P10 | The stall ring covers this | `docs/stall-ring.md` | It is off (`DIRECTOR_STALL_RING=1` only). It also covers a different stall: unread mail at a seat with no wait open. A request that was read and never answered is outside it. |
@@ -90,7 +92,7 @@ Director code read at `240729f`.
 | P14 | A scheduled tick can read every cluster's sessions | marvel `cmd/marvel/fanout.go:414-416` at `43b20f2f`; `roster-gap` line 149 | No. `fanOutRefusals` refuses a view across clusters whenever `MARVEL_SESSION` is set, and marvel sets it on every session it launches, a scheduled role included. `roster-gap` with no `--sessions` always asks for `--all-clusters`, so inside a role it must be handed a file. A role can read its own cluster with `marvel get sessions -o json`, and `roster-gap` takes that bare list. |
 | P15 | `roster-gap` can tell a seat at the startup prompt | `roster-gap` header and `pane_state`; marvel `internal/devchan/devchan.go` | Not yet. Its pane reader (`$ROSTER_GAP_PANE`) separates only "no director MCP configured" from a missed join, and with no reader every seat is "reason unknown". marvel's answerer matches the screen as the pattern `dev-channels-consent` with the line `Channels: server:director`, so the text to match exists. |
 | P16 | The intakes check as first drafted would list I-1141 | `grep -n 'I-1141' sim/notes/relay-log.md` | No. I-1141 has three relay entries (R-10148 to R-10150, 16:51Z to 16:55Z on 2026-12-11), so a filter of "no card, relay or row" skips it. |
-| P17 | The reviewed-unmerged check as first drafted would list both PRs | `gh pr view 4219 4221 -R <org>/infra --json author,reviews` | No. 4221 is authored by the operator's identity and reviewed by the review lane's bot identity, so it is listed. 4219 is authored by the bot identity, and its only reviews at head are by the same identity, so a "non-author review" filter skips it. |
+| P17 | The reviewed-unmerged check as first drafted would list both PRs | `gh pr view <n1> <n2> -R <org>/<repo> --json author,reviews` | No. The second is authored by the operator's identity and reviewed by the review lane's bot identity, so it is listed. The first is authored by the bot identity, and its only reviews at head are by the same identity, so a "non-author review" filter skips it. |
 | P18 | The tick already writes the waiting list | `director-tick` lines 14 and 287 | Yes. Its `waiting_write` step runs `dws waiting write`, so slice 1 does not call it again. |
 
 Not checked: the supervisor's route ledger line 641 cited in the observation,
@@ -228,7 +230,7 @@ joined is never read.
    - **reviewed-unmerged:** an open PR whose author is in a new profile key,
      `[loop] watch_authors`, in a repo matching `[loop] watch_repos`. The
      author set holds the operator's own logins and the review lane's bot
-     identity, since that identity opens PRs too (4219, P17). The PR needs a review at its current head of any state but
+     identity, since that identity opens PRs too (the first PR in P17). The PR needs a review at its current head of any state but
      CHANGES_REQUESTED, unmerged for more than 24 h. The review counts when its
      author is not the PR's author, or when its author is in a new profile key,
      `[loop] reviewer_identities`, even if that identity also opened the PR
@@ -246,8 +248,8 @@ Against the case:
 | the 30 seats at the startup prompt, the successor among them | unjoined seats, by pane | each seat's own cluster: corporate, mokuzai, kinu | the first pass of that cluster's instance after the seat is 10 minutes old, so within about 40 minutes of each spawn, not 5 hours to 1 day 21 hours later |
 | I-1153 FOR a departed seat | the ask reader: no AGREE or status reply in 15 minutes; and the successor's row above | kinu | the alarm at about 04:20Z, sent by the next pass, about 04:50Z on 2026-12-14, not 14:30Z |
 | I-1141 decisions | intakes: no close 24 h after the last relay entry | kinu | about 17:00Z on 2026-12-12, not 2026-12-14 |
-| PR 4221 | reviewed-unmerged: a non-author review | kinu | 24 h after the last review at head |
-| PR 4219 | reviewed-unmerged: its author, the bot identity, is in `watch_authors`, and its review is by the same identity listed in `reviewer_identities` | kinu | 24 h after the last review at head |
+| The second PR in P17 | reviewed-unmerged: a non-author review | kinu | 24 h after the last review at head |
+| The first PR in P17 | reviewed-unmerged: its author, the bot identity, is in `watch_authors`, and its review is by the same identity listed in `reviewer_identities` | kinu | 24 h after the last review at head |
 | a non-claude seat (codex, for one) stuck before its first poll | not caught | none | outside slice 1: `roster-gap` keeps only sessions whose runtime Name or Command names claude (`is_claude`, lines 87-94). No case in section 1 had this shape; follow-up F-CODEX in section 11 |
 
 What slice 1 does not do: it restarts work, and it types nothing. It answers no
@@ -311,7 +313,7 @@ Nothing takes effect on silence.
 
 ## 9. Root causes, one issue each
 
-Filed as #847 to #850, in this order.
+Filed as #847, #848, #849 and #928, in this order.
 
 1. **Nothing runs the follow-up readers without a human.** P2, P3, P4, P12.
    Failure 4 is a fourth instance: `roster-gap` was built to catch it and
@@ -374,7 +376,7 @@ Provisional tags. Numbers are assigned at harvest.
   check for that. Watching the watchers is left to marvel's own view of its
   scheduled roles.
 - `[loop] reviewer_identities` lets the review lane's bot identity count its
-  own review of a PR it opened. That is the shape of 4219, and it is the
+  own review of a PR it opened. That is the shape of the first PR in P17, and it is the
   ordinary shape for any PR that identity authors. It adds no new noise class
   beyond the COMMENT-that-was-a-fail item above.
 - **Slice 1 covers claude seats only.** The Codex lane's review 6335643146

@@ -1,6 +1,8 @@
 # When a host's seats go dark on the director bus
 
-On 2026-11-28 mokuzai's seats dropped off the director bus and stayed off after the bus came back. Recovery was worked out by hand, one seat at a time. This procedure gives the next outage an order to check things in and a rule for which recovery to use on each seat. It also separates the steps that belong in code from the steps a runbook can carry, so the code fixes can retire runbook steps one at a time.
+In this procedure, leaf-a is a host that links to the global hub.
+
+On 2026-11-28 leaf-a's seats dropped off the director bus and stayed off after the bus came back. Recovery was worked out by hand, one seat at a time. This procedure gives the next outage an order to check things in and a rule for which recovery to use on each seat. It also separates the steps that belong in code from the steps a runbook can carry, so the code fixes can retire runbook steps one at a time.
 
 Line numbers: director's are at 5354503 (main when this was written) and marvel's at 6bcedac2; nats.go's are at v1.55.0. They drift as those files change, so read them at the named revision.
 
@@ -13,14 +15,14 @@ Status: draft for the supervisor (I-870). It names who acts at each step and gra
 3. **Each seat's MCP log (on the host).** Claude Code writes the shim's stderr to `~/Library/Caches/claude-cli-nodejs/<cwd-slug>/mcp-logs-director/<timestamp>.jsonl` as `{"error":"Server stderr: director-mcp: ..."}`. Two lines decide the recovery: a pass-file line such as `DIRECTOR_NATS_PASS_FILE .../marvel-tokens-<tag>/<hash>.pass: no such file or directory` (needs a shift, see 2b), or a closed or refused connection (reconnect, see 2a).
 4. **marvel daemon events (on the host).**
    - `heartbeat.refused` with cause `no-token` means the seat's token file is gone, not that the bus is down. Cause `stale-token` means an orphan from an earlier daemon is still sending heartbeats (marvel `internal/daemon/daemon.go:2297-2321`).
-   - `bus.stopped` and `bus.leaf.down` cover the broker and the leaf to kinu.
+   - `bus.stopped` and `bus.leaf.down` cover the broker and the leaf to the hub.
    - A session whose harness state reads `uncovered` or `other` may be sitting on a prompt (see 2c).
 
 Signals 1 and 2 tell whether the host is dark. Signals 3 and 4 tell which recovery each seat needs.
 
 ## 2. Recovery, per seat, in rising cost
 
-First, the host itself. If the marvel daemon is down, only the operator at the host can bring it back. Start it with `marvel daemon`. A stray argument to `marvel stop` was what stopped it on 11-28 (I-868). When the daemon starts, it adopts or respawns the broker (marvel `internal/bus/supervisor.go:382-445`) and adopts the recorded panes. Check the leaf to kinu next: marvel's admin guide says a daemon stop and start drops the leaf seed, yet on 11-28 the leaf returned. That conflict is unresolved (see section 6), so check the leaf rather than assume either way.
+First, the host itself. If the marvel daemon is down, only the operator at the host can bring it back. Start it with `marvel daemon`. A stray argument to `marvel stop` was what stopped it on 11-28 (I-868). When the daemon starts, it adopts or respawns the broker (marvel `internal/bus/supervisor.go:382-445`) and adopts the recorded panes. Check the leaf to the hub next: marvel's admin guide says a daemon stop and start drops the leaf seed, yet on 11-28 the leaf returned. That conflict is unresolved (see section 6), so check the leaf rather than assume either way.
 
 Then, for each seat:
 
@@ -36,9 +38,9 @@ The shim's bus connection sets no reconnect options (director `cmd/director-mcp/
 
 ## 4. Reaching a dark host's seats from outside the bus
 
-- **What exists now.** kinu's marvel config declares the corporate and mokuzai clusters over SSH. From kinu, `marvel capture`, `marvel inject` and `marvel shift --cluster <name>` reach a host's seats with the bus down, as long as that host's daemon is up and the declared address is current. Address drift has broken this before: injects failed silently until the address was corrected by hand (recorded in director's friction notes). This is the out-of-band channel, and it was available on 11-28.
+- **What exists now.** An administering host's marvel config declares the other clusters over SSH. From that host, `marvel capture`, `marvel inject` and `marvel shift --cluster <name>` reach a host's seats with the bus down, as long as that host's daemon is up and the declared address is current. Address drift has broken this before: injects failed silently until the address was corrected by hand (recorded in director's friction notes). This is the out-of-band channel, and it was available on 11-28.
 - **When the daemon is down,** nothing remote reaches the seats. The operator at the host is the only path.
-- **SendMessage** lists only sessions on the local host or connected by Remote Control. To reach mokuzai, each mokuzai seat would need Remote Control connected under the operator's account. That is a per-seat setup and an account-level grant, for a channel that duplicates the marvel cluster path.
+- **SendMessage** lists only sessions on the local host or connected by Remote Control. To reach another host, each seat there would need Remote Control connected under the operator's account. That is a per-seat setup and an account-level grant, for a channel that duplicates the marvel cluster path.
 - **Switchboard** is an early MVP that works on the LAN only.
 - **Recommendation:** rely on the marvel cluster path and keep its addresses current. Adding Remote Control is not worth it while the marvel path exists. This recommendation is valid until 2026-12-05, and this seat re-checks it then.
 
@@ -58,6 +60,6 @@ Once the shim retries forever, 2a drops out of the runbook. Once the secret file
 
 ## 6. Open question: does a daemon stop and start drop the leaf seed?
 
-marvel's admin guide (docs/admin-guide.md, at marvel 6bcedac2, lines 648-650, and again in the shared-hub section) says a stop and start of the daemon drops the leaf seed, so a hub leaf needs the seed pushed again. On 2026-11-28 the leaf to kinu came back after the daemon was stopped and started. Both are recorded here as observed. This document does not correct the guide, and marvel is not edited from it.
+marvel's admin guide (docs/admin-guide.md, at marvel 6bcedac2, lines 648-650, and again in the shared-hub section) says a stop and start of the daemon drops the leaf seed, so a hub leaf needs the seed pushed again. On 2026-11-28 the leaf to the hub came back after the daemon was stopped and started. Both are recorded here as observed. This document does not correct the guide, and marvel is not edited from it.
 
 What would settle it: after a daemon stop and start on a scratch cluster, `marvel bus status --require-leaf` says whether the leaf is up without a new push. Until someone runs that, check the leaf by hand after any daemon restart, as section 2 says.

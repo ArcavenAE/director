@@ -1,6 +1,6 @@
 ---
 title: "Recommended director changes for supervisor development (candidate register entries)"
-author: Michael Pursifull
+author: the operator
 date: 2026-09-23
 bibliography: references.bib
 ---

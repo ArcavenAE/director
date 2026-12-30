@@ -9,7 +9,7 @@ import (
 
 // Role mail publishes to agent.<ws>.<team>.role.<role>.inbox. Before this
 // change no session filtered that subject, so a role send was accepted and
-// never read (20 messages over about 21 hours in dtu, 2026-09-25).
+// never read (20 messages over about 21 hours in acme, 2026-09-25).
 
 func roleBus(t *testing.T, ctx context.Context, url, id, role string) *Bus {
 	t.Helper()

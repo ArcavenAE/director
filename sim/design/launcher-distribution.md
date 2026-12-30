@@ -28,10 +28,10 @@ working tree involved:
    working tree, and a dirty checkout cannot leak in, because `git archive`
    reads the commit, not the files.
 2. **Wrappers exec the installed copy.** `cast-seat.sh:78` and
-   `cast-dtu-seat.sh:61` change to
+   `cast-<workspace>-seat.sh:61` change to
    `exec "${DIRECTOR_CAST_LAUNCH:-$HOME/.director/bin/cast-launch}"`. The
    other wrappers already reach cast-launch through these two (cast-aae,
-   cast-infra, and the cast-dtu-* family all `exec` one of them).
+   cast-infra, and the cast-<workspace>-* family all `exec` one of them).
    `DIRECTOR_CAST_LAUNCH` is the deliberate way to test a checkout. If the
    launcher is missing, the wrapper fails loudly and names the install
    command. It never falls back to the checkout path silently, because a
@@ -128,7 +128,7 @@ working tree involved:
 
 | Claim | Command | Result |
 |---|---|---|
-| kinu seats exec the checkout | `grep -n cast-launch ~/.marvel/manifests/*.sh` | holds: `cast-seat.sh:78`, `cast-dtu-seat.sh:61`; the others exec those two |
+| kinu seats exec the checkout | `grep -n cast-launch ~/.marvel/manifests/*.sh` | holds: `cast-seat.sh:78`, `cast-<workspace>-seat.sh:61`; the others exec those two |
 | `install.sh --copy` can upgrade | read `install_one` in `install.sh` | **false**: it refuses to replace a non-symlink, so a second `--copy` fails. That is why a copy install needs versioned dirs plus a symlink |
 | cast-launch is location-independent | `grep -n SCRIPT_DIR cast-launch.sh` | **false**: `MARVEL_OVERLAY_ROOT` defaults to `$SCRIPT_DIR/overlays`, so an installed copy would look for overlays inside the install tree. No overlays exist on kinu today (`ls` of both candidate paths), so moving the default costs no migration |
 | verify can test an installed copy | `verify-cast-launch.sh:20` | **false as written**: `LAUNCH="$here/cast-launch.sh"` is fixed; it needs a `CAST_LAUNCH` override |
@@ -151,7 +151,7 @@ working tree involved:
 - **`sim/twin/verify-cast-launch.sh`**
   - `LAUNCH="${CAST_LAUNCH:-$here/cast-launch.sh}"`.
 - **Operator-local wrappers (`~/.marvel/manifests/cast-seat.sh`,
-  `cast-dtu-seat.sh`)**
+  `cast-<workspace>-seat.sh`)**
   - Apply the exec change from item 2. These files are in no repository, so
     the operator applies it or approves a seat doing it.
   - They are a second distribution gap of the same kind: each host's copies
