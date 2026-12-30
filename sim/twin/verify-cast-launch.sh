@@ -1901,7 +1901,7 @@ fl_dir="$root/fl-createfails"; fl="$fl_dir/devch-failed.log"; mkdir -p "$fl"
 if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
   sleep 1
   [[ ! -e "$fake/calls" ]] && grep -q "devch helper not armed" "$root/out/stderr" \
-    && ! grep -q "devch helper armed" "$root/out/stderr" && grep -q "failed log not created" "$root/out/stderr" \
+    && ! grep -q "devch helper armed" "$root/out/stderr" && ! grep -q -e "--dangerously-load-development-channels" "$root/out/claude.args" && grep -q "failed log not created" "$root/out/stderr" \
     && ok "devch: a launcher that cannot create devch-failed.log starts no helper and says the failed log was not created" \
     || bad "devch: helper armed although devch-failed.log could not be created" "calls=$(cat "$fake/calls" 2>/dev/null) err=$(cat "$root/out/stderr")"
 else
@@ -1914,7 +1914,7 @@ fl_dir="$root/fl-logfails"; fl="$fl_dir/devch-failed.log"; mkdir -p "$fl_dir/dev
 if devch_cast DIRECTOR_CUE=1 TMUX_PANE=%7 TMUX="$root/fake.sock,1,0" WARDROBE_SPAWN_LOG="$fl_dir/spawn.log"; then
   sleep 1
   [[ ! -e "$fake/calls" && ! -e "$fl" ]] && grep -q "devch helper not armed" "$root/out/stderr" \
-    && ! grep -q "devch helper armed" "$root/out/stderr" && grep -q "helper log not opened" "$root/out/stderr" \
+    && ! grep -q "devch helper armed" "$root/out/stderr" && ! grep -q -e "--dangerously-load-development-channels" "$root/out/claude.args" && grep -q "helper log not opened" "$root/out/stderr" \
     && ok "devch: a launcher that cannot open the helper's own log starts no helper, creates no devch-failed.log and says the helper log was not opened" \
     || bad "devch: helper armed although its own log could not be opened" "calls=$(cat "$fake/calls" 2>/dev/null) failed_log=$([[ -e "$fl" ]] && echo present || echo absent) err=$(cat "$root/out/stderr")"
 else
