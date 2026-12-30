@@ -227,6 +227,10 @@ exits. It creates no consumer and writes no presence. A launcher runs it
 before starting a harness so a broken bus fails the spawn instead of
 producing a session that looks healthy and cannot be reached (R-93).
 
+With the global tier on, `--preflight` waits up to ten minutes for a hub that
+does not answer, which a wrong domain name looks like too. Set
+`DIRECTOR_PREFLIGHT_HUB_WAIT=0` to get the answer at once.
+
 ## 4. Join a Claude Code session
 
 The shim is launched by the harness, with the session's identity in its

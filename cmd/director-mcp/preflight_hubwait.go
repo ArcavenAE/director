@@ -20,6 +20,10 @@ const (
 	preflightHubWaitCap   = 15 * time.Second
 	// preflightHubRequestMax is one request's time, the client's own default.
 	preflightHubRequestMax = 5 * time.Second
+	// preflightLocalGrace is how long a lost local connection may take to come
+	// back before it ends the wait. The client retries every 2s.
+	preflightLocalGrace = 5 * time.Second
+	preflightLocalPoll  = 100 * time.Millisecond
 )
 
 // preflightHubWaitEnv overrides the bound, as a Go duration. "0" is no wait. An
@@ -56,7 +60,8 @@ func hubNotAnswering(err error, ring *violationRing, since time.Time) bool {
 
 // preflightGlobalWaiting is preflightGlobal, repeated while the hub does not
 // answer, until the bound is spent or ctx ends. The bound covers the requests as
-// well as the pauses between them. A local broker lost during the wait ends it.
+// well as the pauses between them. A local broker that stays lost ends the wait;
+// one that comes back does not.
 func preflightGlobalWaiting(ctx context.Context, nc *nats.Conn, cfg globalConfig, ring *violationRing) error {
 	total := preflightHubWaitBound()
 	start := time.Now()
@@ -70,6 +75,34 @@ func preflightGlobalWaiting(ctx context.Context, nc *nats.Conn, cfg globalConfig
 	lost := nc.StatusChanged(nats.RECONNECTING, nats.CLOSED)
 	localLost := func(err error) error {
 		return fmt.Errorf("the local broker connection was lost while waiting for the hub in domain %q: %w", cfg.Domain, err)
+	}
+	// dropped takes the queued notices and reports whether there were any. A
+	// notice says the connection was lost, not that it still is.
+	dropped := func() (seen bool) {
+		for {
+			select {
+			case <-lost:
+				seen = true
+			default:
+				return seen
+			}
+		}
+	}
+	// localUp looks at the connection now, and gives a lost one the grace to
+	// come back, inside the bound.
+	localUp := func() bool {
+		until := time.Now().Add(preflightLocalGrace)
+		for !nc.IsConnected() {
+			if nc.IsClosed() || !time.Now().Before(until) {
+				return false
+			}
+			select {
+			case <-time.After(preflightLocalPoll):
+			case <-attemptCtx.Done():
+				return false
+			}
+		}
+		return true
 	}
 	gaveUp := func(err error) error {
 		return fmt.Errorf("waited %s for the hub in domain %q and gave up: %w", time.Since(start).Round(time.Second), cfg.Domain, err)
@@ -86,14 +119,20 @@ func preflightGlobalWaiting(ctx context.Context, nc *nats.Conn, cfg globalConfig
 		if total == 0 || ctx.Err() != nil {
 			return err
 		}
-		// Requests on a lost connection are buffered and time out as an
-		// unreachable hub's do, so look before reading the error that way.
-		if !nc.IsConnected() {
-			return localLost(err)
-		}
-		if !hubNotAnswering(err, ring, start) {
+		// An attempt that lost the local connection says nothing about the
+		// hub: it is tried again, whatever its error. Requests on a lost
+		// connection time out as an unreachable hub's do.
+		if dropped() || !nc.IsConnected() {
+			if !localUp() {
+				if ctx.Err() != nil {
+					return err
+				}
+				return localLost(err)
+			}
+		} else if !hubNotAnswering(err, ring, start) {
 			return err
 		}
+		spent = time.Since(start)
 		if spent >= total {
 			return gaveUp(err)
 		}
@@ -103,11 +142,13 @@ func preflightGlobalWaiting(ctx context.Context, nc *nats.Conn, cfg globalConfig
 		select {
 		case <-time.After(pause):
 		case <-lost:
-			return localLost(err)
 		case <-ctx.Done():
 			return err
 		}
-		if !nc.IsConnected() {
+		if !localUp() {
+			if ctx.Err() != nil {
+				return err
+			}
 			return localLost(err)
 		}
 		if time.Since(start) >= total {
