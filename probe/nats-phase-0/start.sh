@@ -29,7 +29,7 @@ mkdir -p "$DIRECTOR_PHASE0_STORE" "$DIRECTOR_PHASE0_HOME/log"
 leaf="$here/leaf-kinu.conf"
 if [[ -z "${DIRECTOR_PHASE0_CONF:-}" ]]; then
   if [[ ! -e "$leaf" && ! -L "$leaf" ]]; then
-    ( umask 077; : > "$leaf" )
+    ( umask 077; set -C; : > "$leaf" )  # -C: refuse one installed since the check
   fi
   if [[ -f "$leaf" && ! -s "$leaf" ]]; then
     echo "start.sh: $leaf is empty, so the broker starts with no hub link" >&2
