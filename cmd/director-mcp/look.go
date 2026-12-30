@@ -16,6 +16,11 @@ package main
 // the global tier was not read, so an empty digest cannot be taken for an empty
 // inbox. The poster (look-notify, with its reminders and the cap), look-clear
 // and look-check are separate steps and are not here.
+//
+// The look logs in as the other commands do (natsAuthOption, ownInboxPrefix),
+// so a broker that requires a login can serve it. It does not use dial, which
+// reconnects forever. A refused or unusable login is named in the digest's
+// reader line, without the user name, the password or a path.
 
 import (
 	"context"
@@ -23,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -181,12 +187,54 @@ func readCleared(dir string) (map[string]lookCleared, string) {
 	return m, ""
 }
 
+const (
+	lookLoginRefused  = "the broker refused the login"
+	lookLoginUnusable = "the login is not usable: check the DIRECTOR_NATS_* settings and the file they name (it must be readable, with no group or other permission bits)"
+	lookNoReply       = "no reply from the broker before the time limit (the login may not be allowed to subscribe to its reply inbox)"
+)
+
+// lookConnect opens the look's one connection. A failure comes back as the
+// reader line to write: the library's error and natsAuthOption's can carry a
+// path or a URL with a password in it, so neither is passed on where it could.
+func lookConnect(rawURL string) (*nats.Conn, string) {
+	opts := []nats.Option{nats.Timeout(5 * time.Second), nats.MaxReconnects(0)}
+	if creds := os.Getenv("DIRECTOR_NATS_CREDS"); creds != "" {
+		f, err := os.Open(creds)
+		if err != nil {
+			return nil, lookLoginUnusable
+		}
+		f.Close()
+	}
+	auth, err := natsAuthOption()
+	if err != nil {
+		return nil, lookLoginUnusable
+	}
+	if auth != nil {
+		opts = append(opts, auth)
+	}
+	if prefix := ownInboxPrefix(); prefix != "" {
+		opts = append(opts, nats.CustomInboxPrefix(prefix))
+	}
+	nc, err := nats.Connect(rawURL, opts...)
+	var badURL *url.Error
+	switch {
+	case err == nil:
+		return nc, ""
+	case refusedCredential(err):
+		return nil, lookLoginRefused
+	case errors.As(err, &badURL):
+		return nil, "cannot connect to the broker: the broker URL does not parse"
+	default:
+		return nil, "cannot connect to the broker: " + err.Error()
+	}
+}
+
 // lookFetch is the read-only part: the seat's current durable, its unread set.
 func lookFetch(ctx context.Context, o lookOpts, now time.Time) lookRead {
 	r := lookRead{}
-	nc, err := nats.Connect(o.URL, nats.Timeout(5*time.Second), nats.MaxReconnects(0))
-	if err != nil {
-		r.reader = "cannot connect to the broker: " + err.Error()
+	nc, failure := lookConnect(o.URL)
+	if failure != "" {
+		r.reader = failure
 		return r
 	}
 	defer nc.Close()
@@ -197,7 +245,11 @@ func lookFetch(ctx context.Context, o lookOpts, now time.Time) lookRead {
 	}
 	stream, err := js.Stream(ctx, lookStream)
 	if err != nil {
-		r.reader = "stream " + lookStream + ": " + err.Error()
+		why := err.Error()
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout) {
+			why = lookNoReply
+		}
+		r.reader = "stream " + lookStream + ": " + why
 		return r
 	}
 	prefix := "mcp_" + o.Seat + "_"

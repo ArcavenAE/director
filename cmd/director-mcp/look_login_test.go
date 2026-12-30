@@ -161,7 +161,29 @@ func TestLookLogsInAndStillOnlyReads(t *testing.T) {
 			if after := brokerState(t, ctx, js); after != before {
 				t.Fatalf("the look moved broker state:\nbefore:\n%s\nafter:\n%s", before, after)
 			}
+			// The control: the same comparison does see one message consumed.
+			consumeOne(t, ctx, js)
+			if after := brokerState(t, ctx, js); after == before {
+				t.Fatalf("the broker-state check cannot see a consumed message:\n%s", after)
+			}
 		})
+	}
+}
+
+// consumeOne takes and acks one message on the seat's durable, which the look
+// must never do.
+func consumeOne(t *testing.T, ctx context.Context, js jetstream.JetStream) {
+	t.Helper()
+	c, err := js.Consumer(ctx, "AGENT_INBOX", "mcp_director_i1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := c.Next(jetstream.FetchMaxWait(5 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DoubleAck(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -201,6 +223,46 @@ func TestLookSaysTheLoginWasRefusedAndNamesNoSecret(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A credentials file that cannot be read is an unusable login, and its path
+// stays out of the output.
+func TestLookKeepsAMissingCredentialsPathOutOfTheDigest(t *testing.T) {
+	noLoginEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url, _ := startLoginBroker(t, ctx)
+	creds := filepath.Join(t.TempDir(), "zz-missing.creds")
+	t.Setenv("DIRECTOR_NATS_CREDS", creds)
+	code, d, errb := lookAt(t, ctx, url)
+	line := readerLine(d)
+	if code != 1 || !strings.Contains(line, "the login is not usable") {
+		t.Fatalf("exit %d, reader line %q; want exit 1 and an unusable login", code, line)
+	}
+	if strings.Contains(d+errb, "zz-missing") {
+		t.Errorf("the output carries the path: digest %q, stderr %q", d, errb)
+	}
+}
+
+// A login that may not hear its replies gets none, and the digest says so. Here
+// the user is in the URL, so the look keeps the client's default inbox, which
+// this broker user may not subscribe to.
+func TestLookSaysWhenNoReplyComes(t *testing.T) {
+	noLoginEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url, _ := startLoginBroker(t, ctx)
+	short, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	url = strings.Replace(url, "nats://", "nats://"+loginUser+":"+loginPass+"@", 1)
+	code, d, errb := lookAt(t, short, url)
+	line := readerLine(d)
+	if code != 1 || !strings.Contains(line, "no reply from the broker") {
+		t.Fatalf("exit %d, reader line %q; want exit 1 and no reply named", code, line)
+	}
+	if strings.Contains(d+errb, loginPass) {
+		t.Errorf("the output carries the password: digest %q, stderr %q", d, errb)
 	}
 }
 
