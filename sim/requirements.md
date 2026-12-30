@@ -824,7 +824,7 @@ A name a human may change at any moment cannot be the thing a queued message res
 *Earned by: the record survey this sitting.*
 *Source: OBSERVED (the shapes); the prohibition is the design position.*
 
-**R-76. A name is validated against a closed character class at mint and again at first use by the component that builds subjects, and is rejected on failure, never rewritten; `sanitize()` is removed in the same change that adds the validation, never before it.** `sanitize()` (director-mcp/bus.go:80) maps dot, star, angle bracket, and space to underscore, and it is applied to the durable consumer name (bus.go:66) and the presence key (bus.go:209, 243) but not to the three subject builders (bus.go:84-92), which interpolate the raw id. Two consequences: a DIRECTOR_AGENT_ID carrying a NATS wildcard becomes a filter subject over every inbox on the team, and `ops.planner`, `ops planner`, and `ops_planner` diverge at the subject while converging on one presence row, so the roster says one occupant and the transport says two. The second validation point is not redundancy: DIRECTOR_AGENT_ID is an environment variable any local process can set, `director-session.sh` is one of N ways it gets set, and the shim accepts whatever it is handed (main.go:31), so validating only at the launcher protects only the launches that went through the launcher. The harness normalizes the same string differently (NFKC, lowercase, spaces to hyphens), and one live name (`prism dtu work`) already disagrees under the two rules.
+**R-76. A name is validated against a closed character class at mint and again at first use by the component that builds subjects, and is rejected on failure, never rewritten; `sanitize()` is removed in the same change that adds the validation, never before it.** `sanitize()` (director-mcp/bus.go:80) maps dot, star, angle bracket, and space to underscore, and it is applied to the durable consumer name (bus.go:66) and the presence key (bus.go:209, 243) but not to the three subject builders (bus.go:84-92), which interpolate the raw id. Two consequences: a DIRECTOR_AGENT_ID carrying a NATS wildcard becomes a filter subject over every inbox on the team, and `ops.planner`, `ops planner`, and `ops_planner` diverge at the subject while converging on one presence row, so the roster says one occupant and the transport says two. The second validation point is not redundancy: DIRECTOR_AGENT_ID is an environment variable any local process can set, `director-session.sh` is one of N ways it gets set, and the shim accepts whatever it is handed (main.go:31), so validating only at the launcher protects only the launches that went through the launcher. The harness normalizes the same string differently (NFKC, lowercase, spaces to hyphens), and one live name (`north acme work`) already disagrees under the two rules.
 *Earned by: the code path read this sitting (not executed, because executing it means reading live peers' traffic); the live name in the session records.*
 *Source: OBSERVED.*
 
@@ -1196,7 +1196,7 @@ in use Sep-20 and lapsed Sep-21).*
 **R-111 (OBSERVED) · a director dispatch carries its full brief in a durable
 store and injects only a short pointer to it, and any load-bearing pointer sits
 at the tail of the injected text.** This session a 1114-byte dispatch to
-a client team's architect delivered only its tail: the injection channel dropped the HEAD
+one team's architect delivered only its tail: the injection channel dropped the HEAD
 and kept the end, so the head, which held the framing and the ticket pointer,
 was lost and the architect asked for a resend. The recovery that worked was a
 574-byte resend with the ticket id at the very end. The truncation itself is a
@@ -1233,7 +1233,7 @@ hold unsafe drafts a wake would submit); the finding-186 injection wall.*
 O-34, the lu01z cluster (aae-orc-d1ldq, aae-orc-g88i1).*
 
 **R-113 (OBSERVED) · an ask or gate sent to an intermediate hop, and not acked
-within a bound, becomes visible to director.** A dtu builder finished two PRs,
+within a bound, becomes visible to director.** An acme builder finished two PRs,
 sent its GATE line to its team supervisor, and stopped until a human ruled. The
 supervisor was idle and never relayed it; director found the gate about 1.5 hours
 later by reading the builder's pane during a sweep. A second seat never read a
@@ -1253,7 +1253,7 @@ leadership research (director#74), narrowed from a severity table with
 automatic escalation on an ack timeout.*
 
 **R-114 (OBSERVED) · the result of a finished headless run is delivered, or at
-least indexed, to director on completion.** The dtu reviewer is a headless codex
+least indexed, to director on completion.** The acme reviewer is a headless codex
 seat: no bus presence, an empty pane after exit, and no marvel logs verb. Its
 verdict existed only in the harness's rollout file under the codex home, and I
 found it by walking that directory and parsing the rollout by hand (about four
@@ -1296,7 +1296,7 @@ doorbell.** Receive is a poll (R-56), and an idle seat never polls. On
 2026-09-25 skippy's reviewer supervisor had read nothing past global seq 54 while
 seqs 55 to 59 (seven review requests, a branch move, a quota rule) sat for about
 two hours; every other mokuzai supervisor stopped at 50 or 51. Locally,
-a client team's builder held nine unread messages for about four hours, including two routed
+one team's builder held nine unread messages for about four hours, including two routed
 builds. Every send had returned accepted-for-delivery. I found it only after the
 operator asked twice who was working the reviews, by reading hub consumer state
 by hand; one marvel inject telling each seat to drain its inbox cleared both.
@@ -1308,10 +1308,10 @@ and age, and applies R-89 (a dispatch needs a doorbell) to bus-only dispatch.
 **R-118 (OBSERVED) · every address form the send side accepts has a receiver;
 a send to an address nothing consumes is refused before publish.** role:// sends
 published to `agent.<ws>.<team>.role.<role>.inbox`, and no session consumed that
-subject. Twenty dtu messages sat unread for about 21 hours, including two GATEs
+subject. Twenty acme messages sat unread for about 21 hours, including two GATEs
 meant for director, while every send reported success. product-supervisor found
-them by reading the stream by hand. Role mail was also found unread on a client team's
-and arcaven's role subjects. The R-09 drop, entering through an address form rather
+them by reading the stream by hand. Role mail was also found unread on two other
+teams' role subjects. The R-09 drop, entering through an address form rather
 than through transport.
 *Earned by: O role-mail-no-consumer; fix in flight as director#86.*
 *Source: OBSERVED. Cross-refs R-09, R-92.*
@@ -1576,18 +1576,18 @@ Operator ruling 2026-09-26. Reviews run cross-account (arcavenai on
 arcaven-authored PRs and the reverse) even when the review cannot enable a merge.
 When an approval will not count on GitHub (the reviewer's identity authored the
 PR, or the repo requires a code owner or team the reviewer is not in, as a pull
-request in one of the employer org's repos did), the verdict line says so ("PAPER APPROVAL: merge recommended, not
+request in another organization's repository did), the verdict line says so ("PAPER APPROVAL: merge recommended, not
 counting") and director hands it to the operator instead of attempting a merge.
-*Earned by: an employer-repo pull request blocked REVIEW_REQUIRED under an
+*Earned by: a pull request in another organization's repository blocked REVIEW_REQUIRED under an
 arcavenai approval;
 director#89/#90 arcavenai-authored.*
-*Amendment: operator ruling 2026-10-05, item 5: "5 confuses gh approval to merge with the concept of recommendation to merge. we accept that they are not always the same. the reality is that we always have a second reviewer, even when the same gh identity is involved, the reviewer role is not used to code. multi-model reviewing is coming. do not mix up our review/recommended for merging (including approving in gh when possible) with the gh requirements to merge in this context, for now"*
+*Amendment: operator ruling 2026-10-05, item 5: GitHub's approval to merge and a recommendation to merge are separate, and they are not always the same. There is always a second reviewer, even when the same GitHub identity is involved, and the reviewer role does not write the code. Multi-model review is planned. For now, the fleet's review and recommendation (including approving in GitHub when possible) are kept apart from GitHub's requirements to merge.*
 *Source: RULED. Cross-refs R-02 (authority is explicit).*
 
 **R-148 (RULED) · director never merges on a draft GATE, and keeps a drafts lane.**
 (Amended, RULED 2026-10-06 and 2026-11-19.) "Non-author" in R-147 means a reviewer role that did
-not write the change, and the same GitHub identity qualifies; the merge guard's non-author approval is from a GitHub identity other than the author's. Operator ruling 2026-09-26, adopting the draft-first PR flow for the employer
-org's shared repos. Builders open drafts; the GATE line carries a stage (draft or
+not write the change, and the same GitHub identity qualifies; the merge guard's non-author approval is from a GitHub identity other than the author's. Operator ruling 2026-09-26, adopting the draft-first PR flow for another
+organization's shared repositories. Builders open drafts; the GATE line carries a stage (draft or
 ready); the author marks ready once an arcaven or arcavenai review, from a
 reviewer or architect seat, has passed or recommended the PR at its current
 head; a passing COMMENT counts, and a non-author GitHub approval is not
@@ -1595,10 +1595,10 @@ needed to mark ready. Director
 treats a draft GATE as not merge-ready, keeps a board lane for in-scope drafts,
 and runs a sweep that lists drafts unreviewed for 24 hours and fleet PRs merged
 with zero reviews. The sweep is diagnostic: it never promotes, merges or closes.
-*Earned by: six PRs on the product merged unreviewed by an admin teammate (a later three
-the same way); the draft-first study (four-round party, 2026-09-26).*
-*Amendment: operator ruling 2026-10-06, Q1, "Q1 yes a reviewer qualifies"; the meaning above is director's mapping of that answer.*
-*Amendment: operator ruling 2026-11-19, on when a draft is marked ready: "You can mark them Ready for Review as soon as our arcaven/arcavenai review has recommended them/approved them/passes them; it does NOT need a non-author to approve, we just have to be happy with them. Other humans and agents will not even read it until after it's out of draft". The merge rules (R-147, the merge guard's non-author approval) are unchanged.*
+*Earned by: pull requests merged without a review; the draft-first study
+(four-round party, 2026-09-26).*
+*Amendment: operator ruling 2026-10-06, Q1: a reviewer qualifies. The meaning above is director's mapping of that answer.*
+*Amendment: operator ruling 2026-11-19, on when a draft is marked ready: as soon as an arcaven or arcavenai review has recommended, approved or passed it. A non-author approval is not needed for that step, because other humans and agents do not read a pull request until it is out of draft. The merge rules (R-147, the merge guard's non-author approval) are unchanged.*
 *Source: RULED. Cross-refs R-147, ADR-007 (automation boundary).*
 
 **R-149 (OBSERVED) · director reads a seat's composer state before acting on
@@ -1610,7 +1610,7 @@ messages nobody wrote. Telling them apart took a hunt for the tmux socket (the
 pane read strips styling) and a styled capture. Director needs a composer-state
 read per seat (empty, harness suggestion, staged draft, queued), and an inject
 result that says whether its submit landed.
-*Earned by: O 2026-09-26 four "stalled" dtu panes.*
+*Earned by: O 2026-09-26 four "stalled" acme panes.*
 *Source: OBSERVED. Extends R-112.*
 
 **R-150 (OBSERVED) · a relayed operator ruling carries authority a seat can
@@ -1648,8 +1648,8 @@ it never downgrades to a skip.
 *Source: OBSERVED. Cross-refs R-148.*
 
 **R-153 (RULED) · operator merge exclusions are enforced before any merge.**
-Operator ruling 2026-09-26, stated as "very clear": no pull request in the
-employer org's infrastructure repo that carries a component-updater label
+Operator ruling 2026-09-26: no pull request in one named repository of
+another organization that carries a component-updater label
 is merged, by director or by any seat, whatever its review or CI state.
 Director holds operator-declared exclusions (by repo and label) as data,
 checks them before every merge, and restates them in any brief that could lead
@@ -1778,7 +1778,7 @@ installer, with the applied version readable back.
 **R-165 (JUDGMENT) · an operator grant covers the change it names.** Director
 re-asked whether a grant naming one launcher file also covered the companion
 wrapper edits of the same change, and stopped at a verification read the
-operator had in effect ordered. The operator's correction was blunt. A grant
+operator had in effect ordered. The operator corrected this. A grant
 covers the change it names, including the edits that change cannot work
 without; director asks again only when the scope would widen beyond that
 change or touch a new resource.
@@ -1881,7 +1881,7 @@ no approval.
 *Source: OBSERVED. Cross-refs R-152.*
 
 **R-173 (OBSERVED) · a step counts as done only on an observed outcome.** A
-merge that deployed a client service was reported as working; the workload
+merge that deployed a service was reported as working; the workload
 crash-looped for 2 hours 40 minutes while every deploy job read SUCCESS,
 because the job only commits the rendered manifests. "No traffic yet" was read
 as "probably fine" by three seats. Separately, a campaign was marked done on a
@@ -1910,8 +1910,8 @@ yet opened".
 **R-175 (OBSERVED) · a decision put to the operator carries its options'
 substance and the owning seat's own recommendation.** Director listed a
 credential decision as "default A; B now or later" without saying what A and B
-were, though the seat's message held them; the operator called it "lazy
-briefing". Another time director framed a pull request as a step to merge
+were, though the seat's message held them; the operator sent it back as
+incomplete. Another time director framed a pull request as a step to merge
 without saying the owning seat had recommended closing it, the operator agreed
 on that framing, and director then relayed the agreement as a ruling against
 the seat. Director also ranked an ask by its age over the operator's current
@@ -1923,10 +1923,9 @@ a view the operator never saw.
 *Source: OBSERVED. Extends R-126; cross-refs R-02, R-04, R-35.*
 
 **R-176 (OBSERVED) · director's own text bound for a public repo passes the same
-token scan as a seat's.** Director routed the client-token scan requirement to
-every seat, then wrote an employer tracker key into a public pull request it
-authored, and on another day proposed origin-org names for a public launcher
-row; a supervisor caught the second. Text director composes for a public
+token scan as a seat's.** Director routed the token scan requirement to
+every seat, then twice composed text for a public destination without running
+that scan; a supervisor caught the second. Text director composes for a public
 destination runs through the same scan before it is sent or published.
 *Earned by: O-30q, O-31i.*
 *Source: OBSERVED. Cross-refs R-131.*
@@ -1974,24 +1973,24 @@ an open stacked child gets STOP, and the STOP text carries the safe procedure
 (merge without --delete-branch). STOP means stop, so each stack base since has
 gone through by hand or on the operator's word past the guard: on 2026-10-04 a
 hand-checked plain merge that the classifier then denied as a merge without
-review, and on 2026-10-05 three stack bases in a client repo, each merged on the
+review, and on 2026-10-05 three stack bases in another repository, each merged on the
 operator's word. Director needs a verdict such as `PROCEED-STACK-BASE @sha`,
 which runs every other check and then permits only the plain merge, so the
 safe path does not need a human to get past a control.
-*Earned by: O 2026-10-04g; relay-log 2026-10-05 (three client stack-base merges).*
+*Earned by: O 2026-10-04g; relay-log 2026-10-05 (three stack-base merges).*
 *Source: OBSERVED. Cross-refs R-152.*
 
 **R-181 (OBSERVED) · an operator ruling reaches the receiving seat as a grant
 its policy can verify.** Text relayed by director carries no authority the
 receiving harness recognizes. Four operator rulings in two days were denied at
-the receiving seat: a client PR's develop fold forwarded to a builder, the #491
+the receiving seat: a pull request's develop fold forwarded to a builder, the #491
 leased delete, the #531 push to an arcavenai branch, and the label writer
 chain. In each case the seat was right to stop, and each one went back to the
 operator's own hand. Director needs a way to turn a ruling into a scoped,
 verifiable grant at the receiver: a signed envelope, a permission rule the
 operator issues, or a documented hand-off to the operator's pane. Director
 must not word a relay so that it passes a classifier (no-control-bypass).
-*Amendment, operator ruling 2026-11-12, verbatim: "remove the no control bypass entirely. dont allow it, and dont prohibit it. just remove it". The retry and reword clauses above are withdrawn; this requirement no longer says anything about retrying after a denial.*
+*Amendment, operator ruling 2026-11-12: the retry and reword clauses above are withdrawn; this requirement no longer says anything about retrying after a denial.*
 R-184 (RULED 2026-10-05) records what director may do when a relayed grant is
 refused at the target seat.
 *Earned by: O 2026-10-04e, O 2026-10-05f.*
@@ -2030,10 +2029,10 @@ majordomo adjudication and authorization of the request. One plain retry is
 allowed only after a named transient cause (rate limit, timeout); after a policy
 denial, any retry is a bypass. R-181's rule
 stands: director must not word a relay so that it passes a classifier.
-*Amendment, operator ruling 2026-11-12, verbatim: "remove the no control bypass entirely. dont allow it, and dont prohibit it. just remove it". The retry and reword clauses above, and the item 8 allowance to re-send a refused grant as an inject, are withdrawn; this requirement no longer says anything about retrying after a denial.*
-*Amendment: operator ruling 2026-10-05, item 8, "8 (a) 1 but amended that director may attempt/request the relayed grant as a marvel inject to carry the grant to the target seat when initially refused, includes a reference to the non-repudiation message from director which can be verified, may be required for marvel to accept the request in the future (future majordomo adjudication/authorization of request)"*
-*The retry sentence is clause 1 of option 8a (a) as put to the operator, quoted verbatim: "One plain retry is allowed only after a named transient cause (rate limit, timeout)". Clause 2 of that option ("after a policy denial, any retry is a bypass") is recorded on the operator's later answer, 2026-10-06, to Q2: "Q2 okay yeah, wahtever just get it moving". Reading that answer as accepting clause 2 is director's mapping, not the operator's words.*
-*Ruling, 2026-10-06, on item 8b (who may issue an act-worthy emergency verdict). The operator first answered "Q3 A and majordomo and director (c)", then clarified: "I mean the director seat, but I provided a list of options so it's the supervisor within it's scope of authority, the majordomo (future feature of the cluster) and director not human only". Recorded: the supervisor within its scope of authority, the majordomo (a future cluster feature), and the director seat; not human only. This corrects the earlier reading of "the director (C)" that mokuzai flagged.*
+*Amendment, operator ruling 2026-11-12: the retry and reword clauses above, and the item 8 allowance to re-send a refused grant as an inject, are withdrawn; this requirement no longer says anything about retrying after a denial.*
+*Amendment: operator ruling 2026-10-05, item 8: option 8 (a) 1, amended so that director may attempt or request the relayed grant as a marvel inject that carries it to the target seat when it is first refused. The inject includes a reference to the nonrepudiation message from director, which can be verified; marvel may require that reference in the future (future majordomo adjudication and authorization of the request).*
+*The retry sentence is clause 1 of option 8a (a) as put to the operator: one plain retry is allowed only after a named transient cause (rate limit, timeout). Clause 2 of that option (after a policy denial, any retry is a bypass) is recorded on the operator's later answer, 2026-10-06, to Q2, which agreed to go ahead. Reading that answer as accepting clause 2 is director's mapping, not the operator's words.*
+*Ruling, 2026-10-06, on item 8b (who may issue an act-worthy emergency verdict): the supervisor within its scope of authority, the majordomo (a future cluster feature), and the director seat; not human only. This corrects the earlier reading of "the director (C)" that mokuzai flagged.*
 *Earned by: the four relayed rulings denied at the receiving seat (R-181).*
 *Source: RULED 2026-10-05. Cross-refs R-181, R-05, R-95.*
 
@@ -2131,9 +2130,9 @@ director writes is stamped by the clock when it is written.
 
 **R-193 (OBSERVED) · an operator step arrives as one runnable script whose
 author has already run its check.** Director forwarded a path to an 89-line
-prose runbook of about 30 commands with checks to compare by eye, and the
-operator asked how they were supposed to run it; earlier the same night the
-operator said they would not type commands by hand. The scripts that replaced
+prose runbook of about 30 commands with checks to compare by eye. It
+could not be run as given, and the operator had already ruled out typing
+commands by hand. The scripts that replaced
 prose then failed in three ways. One was sourced instead of executed and exited
 the operator's shell. One edited a YAML file, showed a diff, never parsed the
 result, and committed an invalid file. One reached the operator without its
@@ -2260,8 +2259,8 @@ stops a merge that would pre-empt an open card.
 content, and every other operator queue is derived from it.** The operator asked
 for a pending question and found the board held only "pause option 1/2/3", with
 no options text and no source; recovering it took about eight tool calls.
-Operator, 2026-10-08: "the board has NOTHING, you give me NOTHING to go on, just
-"a/b/c" this is a failure". Hand-kept queues drifted the same day: the
+Operator ruling, 2026-10-08: option labels with no content are not a decision
+record. Hand-kept queues drifted the same day: the
 ledger listed 18 rows blocked on the operator, 13 already ruled hours earlier,
 while two real asks had never reached the decision page. Three asks a seat
 carried across two generations reached director only as titles. One record per
@@ -2275,11 +2274,11 @@ as a decision.
 **R-203 (RULED) · clerical relay is never an operator ask.** Director had no
 way to post in a team chat channel, so it parked a drafted post on the operator
 as a manual paste for about 16 hours and listed it as blocked on the operator.
-Operator, 2026-10-08: "fuck off i'm not your copy paste monkey". A paste, retype
+Operator ruling, 2026-10-08: manual copying is not an operator task. A paste, retype
 or relay chore is never listed as the operator's. Director finds a seat or tool
 that can do it, and when none can yet, records it as a director capability gap.
 Approvals, decisions and credentialed console steps stay the operator's.
-*Earned by: O-2065 and the ruling quoted above; relay-log R-2552 (2026-10-08
+*Earned by: O-2065 and the ruling above; relay-log R-2552 (2026-10-08
 20:0xZ) agrees.*
 *Source: RULED 2026-10-08. Cross-refs R-191, R-193.*
 
@@ -2433,12 +2432,11 @@ ticket's owner), and a second actor sees the claim instead of repeating the act.
 *Source: OBSERVED. Cross-refs R-54, R-140 (multi-instance study).*
 
 **R-215 (OBSERVED) · the operator's answer closes the question.** The operator
-stated a fact (an account already had a second owner); a tool that could not
+stated a fact (a setting was already in place); a tool that could not
 read the console came back UNKNOWN, and director turned that back into an
-operator ask in two statuses. The operator: "why are you asking me ... in the
-console?" Separately, director repeated a seat's premise flag twice after the
-operator had asked for the ticket; the operator: "stop arguing with me and do as
-I ask". Director records an operator statement of fact or an instruction as the
+operator ask in two statuses. Separately, director repeated a seat's premise
+flag twice after the operator had asked for the ticket, so the operator had to
+give the instruction again. Director records an operator statement of fact or an instruction as the
 resolution, does not let a weaker evidence source put it back on the board, and
 raises a premise flag once before carrying out the ask.
 *Earned by: O-2073, observation of 2026-10-10T15:00Z.*
@@ -2643,9 +2641,9 @@ each answer, with its note verbatim and the card's version, through one path.
 *Source: OBSERVED. Cross-refs R-202, R-203, finding-director-glst.*
 
 **R-219 (OBSERVED) · a card write refuses an empty context and an option shorter
-than a sentence, and a vote tally is never a card.** The operator called
-vsdd-c11-410 "a serious failure ... insufficient context, what is the problem?
-why? what are our options?". A sweep then found 24 open cards with empty context
+than a sentence, and a vote tally is never a card.** The operator sent
+vsdd-c11-410 back because it did not state the problem, the reason for it or the
+options. A sweep then found 24 open cards with empty context
 and bare options, 15 of them a close set director had written by transcribing a
 tally line. The Desk schema has no check, so nothing stopped them. A card
 write checks that the problem and each option are present as sentences, and
@@ -2734,16 +2732,16 @@ approved pull requests current for an hour and printed states without saying
 that none could merge: one failed a required check with auto-merge off, two had
 lost approval to conflict pushes, one should have closed. It also re-ran CI on a
 dead item, and it listed a re-approval as the operator's step when the operator
-was the author. The operator: "you're looping but you're doing something wrong".
+was the author. The operator had to point out that the loop made no progress.
 The same day a bus-wait loop re-armed itself for about 50 turns of "quiet,
 waiting again" while its subject thread had no new comment for 13 hours, and two
-duplicate crons for one prompt queued 22 copies. The operator: "you're stuck
-arnt you?" A loop reports reachability per item, does no work on an item that
+duplicate crons for one prompt queued 22 copies; the operator noticed
+before director did. A loop reports reachability per item, does no work on an item that
 cannot reach its goal, keeps one schedule per prompt, and says once that its
 subject has gone quiet.
 *Earned by: friction 2026-10-22 10:45Z (update loop); friction 2026-10-22 13:32Z
 (self re-arming wait).*
-*Source: OBSERVED, with operator corrections quoted. Cross-refs R-217.*
+*Source: OBSERVED, with operator corrections. Cross-refs R-217.*
 
 **R-226 (OBSERVED) · every standing rule director holds carries its origin, and
 an inference is never cited as a ruling.** Director told the operator "your rule
@@ -2777,8 +2775,7 @@ wherever a seat has one.
 
 **R-228 (OBSERVED) · a row reaches the operator's "blocked on you" list only if it
 carries its own context in plain words, is fresh, and was checked first.** The
-operator, on a seven-row list: "all the blocked on you are trash, unactionable
-reminders of shit I didn't read the first time." Three rows were ledger entries
+operator found none of the rows on a seven-row list actionable. Three rows were ledger entries
 stale for two weeks that no tick aged out, one used a label from a report the
 operator never read, and one was a seat's open question a three-call read would
 have settled. Rows that go stale age out to parked. Anything director can settle
@@ -2787,7 +2784,7 @@ states its question and options in words, not by id or label.
 *Earned by: observation 2026-10-22 15:10Z (operator correction); O-2092
 (2026-10-19, needless items on the list); O-2098 (a recommendation without its
 details).*
-*Source: OBSERVED, with the operator's correction quoted. Cross-refs R-135,
+*Source: OBSERVED, with an operator correction. Cross-refs R-135,
 R-197, R-202, R-203.*
 
 **R-229 (OBSERVED) · a blocker or recommendation director presents is checked
@@ -2798,14 +2795,14 @@ had a license; the operator's purpose was to pilot the process itself, so the
 recommendation served the wrong objective, and director relayed it and the
 operator's quick pick before that was caught. Later, director presented a design
 idea's month-old open question (whether a notice and policy existed) as a
-precondition for the work. They existed, and the operator: "stop pretending to
-be a traffic cop". Before director names something as a blocker or recommends
+precondition for the work. They existed, and the operator ruled that the
+question should not have held the work. Before director names something as a blocker or recommends
 skipping a step, it restates the purpose the requester gave and shows the
 recommendation still serves it, and it treats a question copied from a document
 as a question to confirm with one check, not a gate.
 *Earned by: observation 2026-10-22 23:38Z (clean-room premise misframed); the
 2026-10-24 correction on a work-reconstitution design idea.*
-*Source: OBSERVED, with the operator's correction quoted. Cross-refs R-174,
+*Source: OBSERVED, with an operator correction. Cross-refs R-174,
 R-215.*
 
 **R-230 (OBSERVED) · a ruling that sets a value or asks for a recurring measure
@@ -2813,7 +2810,7 @@ is written where the tool that acts on it reads it, in the same act, and its
 first reading is shown.** The operator ruled the quiet threshold for the
 stalled-ideas scan, it was never written to the file the scan reads, and the scan
 kept reporting "not run" until director told the operator they had never ruled.
-The operator: "yes i did, but it was too many. you lost it." Separately, a ruling
+The operator had ruled, and the value had been lost. Separately, a ruling
 asked for a daily count of how work split across accounts; none was kept, and
 when the operator asked, director rebuilt a proxy by hand from the relay log.
 When a ruling sets a threshold, a count or a cadence, director writes it to the
@@ -2821,7 +2818,7 @@ consuming tool's config or schedule at once, runs the tool once, and shows that
 reading.
 *Earned by: O-2109 (2026-10-24); observation 2026-10-21 19:10Z (the daily count
 never kept).*
-*Source: OBSERVED, with the operator's correction quoted. Sharpens R-127.*
+*Source: OBSERVED, with an operator correction. Sharpens R-127.*
 
 **R-231 (JUDGMENT) · every decision a supervisor delegates names how it is
 enacted: the seat or capability that acts, and how that seat is woken if idle.**
@@ -2989,12 +2986,11 @@ Covers `observations.md` O-2094 to O-2112 and the unnumbered entries dated
     permission prompt, one for about nine days (O-2105); freebusy counts heartbeat
     activity as busy (friction 2026-10-21 12:15Z), a freebusy fix.
   - R-197 and R-132: a seat's report with seven draft cards and two asks reached
-    director and was dropped for 19 hours (O-2107). The operator: "director is
-    failing in its objective pretty hard".
+    director and was dropped for 19 hours (O-2107).
   - R-200 and R-216: corporate seats cast on 10-21 never had a turn while their
     supervisor routed them work for two days (friction 2026-10-22 07:27Z).
   - R-202: about ten operator decisions put in chat replies, never carded; the
-    operator: "why are questions not on the decision desk cards??" (O-2110).
+    operator asked for them on the decision page (O-2110).
   - R-203: no post path to the team chat channel the re-review route names, twice
     (friction 2026-10-22 02:09Z and 15:45Z); recorded as a capability gap, not an
     operator chore. The operator requested the 2026-10-24 reviews directly.
@@ -3029,7 +3025,7 @@ Covers `observations.md` O-2094 to O-2112 and the unnumbered entries dated
     2026-10-22 03:41Z): a cue fix, cross-refs R-183.
   - Ringing a seat took six lookups, and a remote pane cannot be composer-checked
     (friction 2026-10-22 14:58Z and 16:21Z): R-194 tooling.
-  - A security fix sat 17 days in bot pull requests while a default-branch
+  - A dependency fix waited in bot pull requests while a default-branch
     scheduled check stayed red (friction 2026-10-22 10:53Z). A daily check was
     asked for that day, but the capture does not quote the ruling.
 - **Rejected for the register (routed elsewhere):**
@@ -3092,9 +3088,8 @@ item is promoted on two or more recorded instances, or on an operator ruling.
     card named in seat traffic for days was not on the Desk until a seat asked
     (O-2091).
   - R-203: the operator's list carried "post the reworked cards, or edit?" and
-    "kill pid 1588" (the operator's own watch loop); operator, verbatim: "1 post
-    them. why is this even a question?" and "7 you've lost your mind. leave it
-    alone" (O-2092, RULED).
+    a question about stopping the operator's own watch loop. Ruled: post the
+    cards, leave the loop alone, and ask neither (O-2092, RULED).
   - R-197: the workstream ledger has not moved since about 10-07, so each
     status this session was assembled from board.md, the Desk and memory and
     dropped and re-added items across turns (O-2093); director had stopped
@@ -3106,8 +3101,8 @@ item is promoted on two or more recorded instances, or on an operator ruling.
     observation (O-2087). finding-director-a53a (standing duties have no cue)
     names the mechanism.
   - R-115 and R-195: asked "who is not busy?", director answered from presence
-    flags and CPU; operator: "that is a terrible way to determine who is busy,
-    check work queue". No machine-readable queue exists; 4 of 6 supervisors
+    flags and CPU; the operator ruled that the
+    work queue is the source for that. No machine-readable queue exists; 4 of 6 supervisors
     answered a QUERY within 3 minutes (O-2084, 2026-10-16).
   - R-194 and R-195: the research-supervisor sat on the harness "Teach auto
     mode" menu from about 18:5xZ; doorbells landed above it and its cue fired 7
@@ -3115,9 +3110,8 @@ item is promoted on two or more recorded instances, or on an operator ruling.
     NOT DO IT until hand-cleared).
   - R-151 and R-194: a doorbell to a shifted seat's old instance failed
     "resource not found" and a tail pipe hid the error (O-2086, FRICTION).
-  - R-186 and R-188: a status line asked whether a contributor's merges were
-    "yours" where the card asked whether they were sanctioned, and the operator
-    answered the literal line
+  - R-186 and R-188: a status line worded a question differently from the
+    card it came from, and the operator answered the literal line
     (O-2083, 2026-10-15, FAKED IT / wording).
   - R-201 and R-186: director relayed "a formal review ... approve or request
     for changes" over the standing 10-09 COMMENT-only ruling; the product seat
@@ -3136,7 +3130,7 @@ item is promoted on two or more recorded instances, or on an operator ruling.
   - R-180: merge-guard stopped on a stack base with no permitted path
     (O-2081, 2026-10-15). director#311 (merged 2026-10-15) added
     PROCEED-KEEP-BRANCH; its ticket aae-orc-1x6mm is still open.
-- **Kept as an observation (one instance):** a published artifact (a client
+- **Kept as an observation (one instance):** a published artifact (a
   project's orchestrator map) had no owner for updates (O 2026-10-14w, first half).
 - **Rejected for the register (routed elsewhere):**
   - A reviewer ran find over the real `~/.marvel` to build a sandbox control
@@ -3319,7 +3313,7 @@ instances.
     over `nats pub` because the send path had no room for it (shortcut
     2026-10-05).
 - **Kept as observations (5), one instance each:**
-  - The client lane's access recipe was inferred from the host rather than
+  - One lane's access recipe was inferred from the host rather than
     read from the lane (O 2026-10-04c).
   - Director picked a policy value from a design-doc example (O 2026-10-04f).
   - Nine merges with no MERGED receipt to the requester (O 2026-10-04h).
@@ -3501,13 +3495,13 @@ committed file.
     ruleset applied later blocked a pull request built on rewritten commits. General
     repository practice, true with or without director: routed to the
     platform graph as a tooling finding.
-  - The operator's reproducibility concern (accumulated local state versus
+  - Reproducibility (accumulated local state versus
     declared state): its subject is the composition, filed in the platform
     graph as question-declared-vs-accumulated-state. R-164 keeps only
     director's own share.
   - Same-cluster supervisors timing out when publishing to each other: cause
     unverified; kept as friction until diagnosed.
-  - Moving security work down two notches: a prioritization ruling, not a
+  - A change in work order: a prioritization ruling, not a
     director requirement.
 
 ### Harvest diff (2026-09-26, third)
@@ -3526,8 +3520,7 @@ committed file.
   - R-117: an idle remote supervisor held an accepted batch unread for about
     90 minutes.
 - **Rejected for the register (routed elsewhere):**
-  - The operator's assessment that the orchestrator is having many problems
-    orchestrating agents, with this span's instances (finished runs holding
+  - Orchestration problems seen in this span (finished runs holding
     slots, respawns with no first turn, a launcher crash loop, injects
     staging unsent, replica churn, a spawn env leak): marvel concerns, true
     with or without director. Tracked in the marvel graph and issues.
@@ -3574,7 +3567,7 @@ committed file.
   - MARVEL_SOCKET overriding an explicit --cluster inside a seat: a marvel defect,
     filed by arcaven-architect.
   - A local-tiers doctor command starting a local model server: a defect in
-    the employer's local-tiers tool, filed as the employer's local-tiers issue.
+    that tool, filed in its own repository.
 
 ### Harvest diff (2026-09-25, second)
 

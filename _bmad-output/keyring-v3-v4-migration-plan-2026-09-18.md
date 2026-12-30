@@ -1,7 +1,7 @@
 # keyring v3 to v4 migration: design plan for stave, bloomctl, sidestep
 
 Status: PLAN ONLY. No source changes and no migration PRs were made in producing this.
-Date: 2026-09-18. Author: Michael Pursifull.
+Date: 2026-09-18. Author: the operator.
 
 bd tickets: stave `aae-orc-qpa49`, bloomctl `aae-orc-vch2t`, sidestep `aae-orc-zb5ar`
 (all P3 open, mutually associated via relates_to). Adjacent: `aae-orc-ydto` (stave

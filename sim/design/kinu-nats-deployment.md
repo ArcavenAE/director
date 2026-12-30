@@ -1,7 +1,7 @@
-# I-510: how kinu runs, supervises and observes its two NATS servers
+# I-510: how hub-host runs, supervises and observes its two NATS servers
 
 Status: design and plan for review, 2026-11-16. Docs only. Nothing here
-changes a live server. Every live change on kinu waits for the operator's
+changes a live server. Every live change on hub-host waits for the operator's
 approval of a cutover window (section 7, phase 3). Candidate requirements are
 provisional. The operator ruled on four points on 2026-11-16 (I-511, section 8).
 Who owns the hub is an open question (section 8, Q1), and nothing here decides
@@ -12,9 +12,8 @@ operability; Ezra, distributed systems; Batten, runtime substrate; Beatrix,
 credential custody; Ferro, messaging protocol), four rounds. The party record is
 `kinu-nats-5ptdd-2026-11-16` and is kept outside this repository.
 
-- Ask: I-510, the operator: "route to arcaven supervisor to organize 5ptdd to
-  improve kinu's deployment and management of nats, local AND global", and
-  "make sure the tasks get bd tickets!".
+- Ask: I-510, from the operator: improve hub-host's deployment and management of
+  NATS, local and global, with a bd ticket for each task.
 - Issues: director#659 (both servers are supervised by launchd and observed by
   nothing), marvel#1463 (the upgrade post-check reads three states as "no
   hub"). Related: director#50, director#470, marvel#580.
@@ -25,20 +24,20 @@ credential custody; Ferro, messaging protocol), four rounds. The party record is
 
 ## 0. The point
 
-Today a down hub or a dropped leaf on kinu is found when a seat's send fails.
+Today a down hub or a dropped leaf on hub-host is found when a seat's send fails.
 Both servers run as launchd LaunchAgents that relaunch only after a nonzero
-exit. A graceful stop exits 0, so it leaves the server down for good, and kinu's
+exit. A graceful stop exits 0, so it leaves the server down for good, and hub-host's
 marvel has no bus configured, so nothing on the hub host reports anything.
 
-This design makes kinu's local broker marvel-managed, the way mokuzai's and
-corporate's already are (ruled). It adds a hub observer that runs on whatever
+This design makes hub-host's local broker marvel-managed, the way leaf-a's and
+leaf-b's already are (ruled). It adds a hub observer that runs on whatever
 host serves the hub, so a hub-down and a leaf drop become events with their own
-names. It does not decide who manages the hub, which may move off kinu (open,
+names. It does not decide who manages the hub, which may move off hub-host (open,
 Q1). It also lists, plainly, the failures nothing in this plan can report.
 
 ## 1. What runs today (observed 2026-11-16)
 
-| | kinu hub | kinu local broker | mokuzai | corporate |
+| | hub-host hub | hub-host local broker | leaf-a | leaf-b |
 |---|---|---|---|---|
 | supervisor | LaunchAgent `com.arcaven.nats-global` | LaunchAgent `com.arcaven.nats-local` | marvel, `mode: managed` | marvel, managed |
 | restart rule | `RunAtLoad`, `KeepAlive SuccessfulExit=false` | same | marvel supervisor | marvel supervisor |
@@ -47,10 +46,10 @@ Q1). It also lists, plainly, the failures nothing in this plan can report.
 | server_name | `global-hub` | `director-phase0` | its server id | its server id |
 | leaf | (hub) | to `nats-leaf://127.0.0.1:7442`, loopback | to the hub on 7442, up, no TLS | up |
 
-Sources: a kinu seat's read-only checks, relayed by the arcaven supervisor
+Sources: a hub-host seat's read-only checks, relayed by the arcaven supervisor
 (launchd labels, ports, versions, the hub conf's `server_name` and `http`
-lines, the hub's `/leafz`, kinu's leaf remote URL); `marvel bus status` on mokuzai; marvel `internal/bus/render.go`
-(no `server_name` is rendered). `marvel bus status --cluster kinu` reports no
+lines, the hub's `/leafz`, hub-host's leaf remote URL); `marvel bus status` on leaf-a; marvel `internal/bus/render.go`
+(no `server_name` is rendered). `marvel bus status --cluster hub-host` reports no
 bus configured.
 
 Three facts shape the design:
@@ -58,10 +57,10 @@ Three facts shape the design:
 1. **A graceful stop is permanent.** nats-server exits 0 on TERM and on INT
    (measured on 2.14.6, scratch server). `SuccessfulExit=false` relaunches only
    on a nonzero exit (`man launchd.plist`).
-2. **The PATH binary is not the serving binary.** On kinu, `nats-server` on
+2. **The PATH binary is not the serving binary.** On hub-host, `nats-server` on
    PATH is a mise shim, whose answer depends on the caller's working directory
    (v2.14.6 from `/`, v2.15.0 from a checkout that pins 2.15.0, measured on
-   mokuzai). marvel resolves the binary once with `exec.LookPath`
+   leaf-a). marvel resolves the binary once with `exec.LookPath`
    (`internal/bus/supervisor.go:273`) and hands it the leaf seed in its
    environment.
 3. **Two hub leafs have no name.** marvel's `RenderConf` writes no
@@ -71,11 +70,11 @@ Three facts shape the design:
 
 ## 2. Limits no option crosses
 
-- The hub stays on kinu for now (I-232, I-332); where it runs later is Q1.
+- The hub stays on hub-host for now (I-232, I-332); where it runs later is Q1.
 - No NATS or bd credential rotation (I-259). Rotation is later work only.
-- No live stop, restart or config change on either kinu server before the
+- No live stop, restart or config change on either hub-host server before the
   operator approves a cutover.
-- Kinu acts by a kinu seat only. No scp. Keys never move between hosts.
+- The hub host acts by a seat on that host only. No scp. Keys never move between hosts.
 - Detection reports; it does not judge (SOUL section 8, ADR-007). Nothing here
   gates a merge or a spawn on a health number.
 - Custody per ADR-009 as amended 2026-10-19.
@@ -85,22 +84,22 @@ Three facts shape the design:
 
 ## 3. Supervision (provisional KN-1 to KN-4)
 
-**KN-1. marvel manages kinu's local broker, as it does on mokuzai and
-corporate.** Ruled by the operator: "marvel on kinu should take over kinu's
-local nats server, as it is with corporate and mokuzai". This is the flip
-already planned as aae-orc-bxg5f, run from a launchd-aware runbook. Kinu's
+**KN-1. marvel manages hub-host's local broker, as it does on leaf-a and
+leaf-b.** Ruled by the operator: marvel on hub-host takes over hub-host's local
+NATS server, as on leaf-b and leaf-a. This is the flip
+already planned as aae-orc-bxg5f, run from a launchd-aware runbook. Hub-host's
 local broker then uses the same marvel config shape as the other two hosts,
-with no kinu-only keys.
+with no hub-host-only keys.
 
-**The hub's supervisor is not decided here** (Q1). The operator: "I'm not sure
-who manages the global nats, I think it is likely to move off host in the
-future". The party's reasons against putting the hub under the hub host's
+**The hub's supervisor is not decided here** (Q1). The operator has
+not settled who manages the global hub, and expects that it may move off host
+later. The party's reasons against putting the hub under the hub host's
 marvel stay on record for whoever answers Q1:
 - it gives the hub a second conf writer beside `director hub user`;
 - a daemon restart becomes a fleet outage;
 - a credential put restarts nats, which on the hub bounces every leaf.
 
-Until Q1 is answered, the hub keeps its launchd service on kinu, and this plan
+Until Q1 is answered, the hub keeps its launchd service on hub-host, and this plan
 makes no change that assumes it stays there.
 
 **KN-2. The hub's current service file gets `KeepAlive true`** (party 5 to 0;
@@ -111,10 +110,10 @@ exit. A bad conf relaunches every 10 seconds (the default `ThrottleInterval`),
 which is loud by design. This fixes the clean-exit hole on today's host. It
 binds no future host.
 
-**KN-3. While the hub is on kinu, logout and reboot-before-login are a hub
+**KN-3. While the hub is on hub-host, logout and reboot-before-login are a hub
 outage.** On a host where files under the user's home are not readable
 before the first login, a boot-time LaunchDaemon cannot read the hub's conf
-and keys there (inferred, not measured on kinu). It would buy only survival of logout, at the cost of a root install. Moving the
+and keys there (inferred, not measured on hub-host). It would buy only survival of logout, at the cost of a root install. Moving the
 conf and keys out of the home, or turning on auto-login, would be a custody
 change, not a boot fix. The outage is named in section 6. The operator
 accepted it for now, not as a design decision (R3). A move off host (Q1) is
@@ -137,23 +136,23 @@ adopt a stranger on its port (`TestSupervisorRefusesStrangerOnThePort`,
 **KN-5. Pin an absolute binary path** (`bus.binary`), never a shim and never a
 PATH lookup, on every marvel-managed cluster alike. The pin is a custody fact
 as well as a version fact: that binary receives the leaf seed. At the cutover,
-kinu takes the same path form and version that mokuzai serves today (2.14.6),
+hub-host takes the same path form and version that leaf-a serves today (2.14.6),
 so the window changes supervision and not version. A version move is a later
 ticket for all three hosts together. `marvel bus status` reports the configured
 path, its realpath, whether it still exists, and the serving `/varz` version.
 Skew is diagnostic.
 
-Changed to fit the ruling "like they are with the other two hosts". The party
-voted 5 to 0 for a kinu-specific `brew pin` of the serving keg. That is now a
+Changed to fit the ruling that open items match the other two hosts. The party
+voted 5 to 0 for a hub-host-specific `brew pin` of the serving keg. That is now a
 fleet choice: if a pin is wanted, it is the same on all three hosts, and it
-lands as part of n5a4y's rollout rather than as a kinu step.
+lands as part of n5a4y's rollout rather than as a hub-host step.
 
 **KN-6. Render `server_name: <cluster>`** from the already validated `Domain`.
 It applies at each managed broker's next restart:
-- on mokuzai and corporate, one bus restart each, approved by that cluster's
+- on leaf-a and leaf-b, one bus restart each, approved by that cluster's
   supervisor;
-- on kinu, at the cutover, where the local broker's name changes from
-  `director-phase0` to `kinu`.
+- on hub-host, at the cutover, where the local broker's name changes from
+  `director-phase0` to `hub-host`.
 
 Nothing in code reads the old name. Only the conf itself and docs mention it.
 The event subject's cluster segment, the `/leafz` name and the name in a report
@@ -179,8 +178,8 @@ is never heard.
 
 **KN-8. A hub observer on the hub host.** Any marvel cluster may be told
 where a hub's monitor is (a `hub_monitor` address in its bus config). The
-cluster on the same host as the hub reads that monitor. Today that is kinu,
-and nothing in the code or config names kinu: if the hub moves (Q1), the key
+cluster on the same host as the hub reads that monitor. Today that is hub-host,
+and nothing in the code or config names hub-host: if the hub moves (Q1), the key
 moves with it to whichever cluster shares the new host. The monitor is
 loopback-only, so the observer has to be on the hub's host. A hub host with no
 marvel cluster has no observer. That is a known gap, not a reason to open the
@@ -200,7 +199,7 @@ monitor (section 6). It needs no credential and no new principal
   hub-down meaning.
 
 Changed to fit the ruling that the hub stays portable. The party voted for "a
-hub observer on kinu". It is now an observer on whichever cluster shares the
+hub observer on hub-host". It is now an observer on whichever cluster shares the
 hub's host, configured by address.
 
 **KN-9. `bus.hub.down` has its own dedupe key**, `hub-down:<hub server_name>`,
@@ -208,12 +207,12 @@ outside O4's shared key (4 to 0, 1 abstain). With the hub down, director's
 hub-side reader has no hub to read and raises nothing (`cluster-gone-alert.md`
 sections 4 and 7), so this event is the only page and must not fold into
 anything. A proposal for cashp C4, not a ruling: an open `bus.hub.down`
-suppresses kinu's own `bus.leaf.down`, one way only.
+suppresses hub-host's own `bus.leaf.down`, one way only.
 
 **KN-10. Reports ride the local bus through the tap.** They reach a supervisor
 only after the tap (aae-orc-zhx6x) and the cluster-local subscriber
 (aae-orc-mn10f). The tap is gated never to run on an anonymous broker, and it
-waits on aae-orc-lgthv, aae-orc-31or7 and aae-orc-umw8p. Kinu's local broker is
+waits on aae-orc-lgthv, aae-orc-31or7 and aae-orc-umw8p. Hub-host's local broker is
 anonymous until the cutover turns authorization on. Nothing is lifted to the
 hub, since a leaf-down cannot cross the link that is down.
 
@@ -242,19 +241,19 @@ marvel is never given a credential to observe an adopted bus.
 - **The hub host down, logged out or rebooting is a hub outage that the hub
   host cannot report.** Its only witnesses are the leaf clusters' marvels, each
   reporting its own `bus.leaf.down` on its own local bus. No path from them to
-  the operator avoids the hub host today. Kinu is handled like the other two
+  the operator avoids the hub host today. Hub-host is handled like the other two
   hosts here (ruled): no special path is added for it.
 - **A leaf cluster whose own supervisor is not running hears nothing.**
 - **A hub host with no marvel cluster has no hub observer**, because the hub's
   monitor is loopback-only. Relevant if the hub moves off host (Q1).
-- **Until the tap is live on a cluster,** and on kinu until the cutover turns
+- **Until the tap is live on a cluster,** and on hub-host until the cutover turns
   authorization on, every detector here writes only to the ring. Nobody hears it
   unless they run `marvel bus status` or `marvel events`.
 - **The ring does not survive a reexec.** The reexec handoff carries
   credentials only, and the daemon builds a fresh ring at start
   (`internal/daemon/daemon.go:424-427`). A ring-only `bus.leaf.down` is lost at
   the next reexec.
-- **Under KN-1, a kinu daemon restart drops kinu's leaf** until a human
+- **Under KN-1, a hub-host daemon restart drops hub-host's leaf** until a human
   re-pushes the seed (credentials are transient by design). Expect a
   `bus.leaf.down` that is about this plan, not about the fabric.
 - **A link that is up while the global tier fails** (director finding-024) is
@@ -278,24 +277,24 @@ Flat tickets, no umbrella. "R" names the red tests a ticket turns green.
 | aae-orc-x2wz4 | marvel | leaf events carry `since`; up at warning (KN-7) | TestLeafUpAfterReportedDownIsWarning; TestLeafDownRepeatCarriesOriginalSince | none |
 | aae-orc-stqn9 | marvel | hub status lines (KN-8) | TestHubStatusNamesMissingExpectedLeafAsDiagnostic; TestHubStatusPartitionLineWhenAllRemoteMissing; TestHubStatusStaleReadingIsNotObserved | a7h5h |
 | aae-orc-xsyfv | marvel | `bus.hub.*` events on the ring (KN-8, KN-9) | TestHubObserverHubDownNeedsMonitorRefusedAndLocalLeafZero; TestHubObserverTimeoutIsNotObserved; TestHubObserverBadReplyIsNotObserved; TestHubUpAfterReportedDownIsWarning; TestHubDownCarriesOwnDedupeKey | stqn9, v10vo |
-| aae-orc-5jpjc | director | the reviewed service file for the hub's current host, plus the kept rollback copy of kinu's old local plist (KN-2) | TestPlistProgramIsAbsoluteAndNotShim; TestPlistKeepAliveIsUnconditional; TestPlistCarriesNoSeed | none |
+| aae-orc-5jpjc | director | the reviewed service file for the hub's current host, plus the kept rollback copy of hub-host's old local plist (KN-2) | TestPlistProgramIsAbsoluteAndNotShim; TestPlistKeepAliveIsUnconditional; TestPlistCarriesNoSeed | none |
 
 ### Phase 2: runbook, rehearsal, and names on the remote leafs
 
 | ticket | repo | change | R | after |
 |---|---|---|---|---|
 | aae-orc-kfkjp | marvel | rewrite `kinu-bus-cutover-runbook.md` for launchd (KN-4), plus a scratch-port rehearsal script | CheckPortFreeAfterBootout; CheckOldPlistMovedToRollbackDir; CheckHubLeafzNamesKinu; CheckHubLeafzLacksOldName; CheckRollbackRestoresLaunchdBroker; CheckKinuConfigMatchesFleetShape; CheckKinuLeafConfKeptForRollback; CheckServingVersionMatchesConfiguredBinary | a7h5h, n5a4y, ktts0, 5jpjc |
-| aae-orc-02w0t | ops, mokuzai and corporate | apply `server_name` by one bus restart per host, each approved by that cluster's supervisor | the hub `/leafz` names mokuzai and corporate, with no server id | a7h5h, released |
-| aae-orc-ku0g8 | ops, a kinu seat | rehearsal on scratch ports and labels; touches no live server | every runbook check passes, transcript on the ticket | kfkjp, c6o29, ktts0, stqn9, xsyfv, x2wz4, released |
+| aae-orc-02w0t | ops, leaf-a and leaf-b | apply `server_name` by one bus restart per host, each approved by that cluster's supervisor | the hub `/leafz` names leaf-a and leaf-b, with no server id | a7h5h, released |
+| aae-orc-ku0g8 | ops, a hub-host seat | rehearsal on scratch ports and labels; touches no live server | every runbook check passes, transcript on the ticket | kfkjp, c6o29, ktts0, stqn9, xsyfv, x2wz4, released |
 
 ### Phase 3: the cutover, only with the operator's approval
 
 | ticket | repo | change | R | after |
 |---|---|---|---|---|
-| aae-orc-bxg5f | ops, a kinu seat | KN-1 flip from the rewritten runbook: the same bus config shape and binary form as mokuzai and corporate, re-push of the leaf seed before the post-checks, and every post-check reading taken after the window opens. The hub's service file gets `KeepAlive true` in the same approved window (KN-2, ruled R2); from then on a deliberate hub stop is `launchctl bootout`, never a kill | the upgrade post-check reads "hub leaf up" on kinu; the hub `/leafz` names kinu, mokuzai and corporate and not `director-phase0`; the hub status lines show no missing leaf | ku0g8, 02w0t, **the operator's approval** |
+| aae-orc-bxg5f | ops, a hub-host seat | KN-1 flip from the rewritten runbook: the same bus config shape and binary form as leaf-a and leaf-b, re-push of the leaf seed before the post-checks, and every post-check reading taken after the window opens. The hub's service file gets `KeepAlive true` in the same approved window (KN-2, ruled R2); from then on a deliberate hub stop is `launchctl bootout`, never a kill | the upgrade post-check reads "hub leaf up" on hub-host; the hub `/leafz` names hub-host, leaf-a and leaf-b and not `director-phase0`; the hub status lines show no missing leaf | ku0g8, 02w0t, **the operator's approval** |
 
 The window's earlier preconditions on bxg5f stand: the director seat
-credential, every kinu session respawning, and the authorization block going
+credential, every hub-host session respawning, and the authorization block going
 live (marvel `docs/design/kinu-bus-cutover-runbook.md` section 2, and
 `bus-as-service.md` section 6).
 
@@ -307,7 +306,7 @@ live (marvel `docs/design/kinu-bus-cutover-runbook.md` section 2, and
 | aae-orc-mn10f | director | the cluster-local subscriber, widened to `bus.hub.*` | TestLeafDownEventBecomesSupervisorInboxItem; TestHubDownEventBecomesSupervisorInboxItem | zhx6x, v10vo, x2wz4 |
 | aae-orc-gtzgt | director | write the stage-file ruling into `bus-credential-enrollment.md`: kept on disk, allowed for now; the move to a credential store is aae-orc-3fyyy | the doc's "transient" wording is replaced by the ruled wording | none (ruled 2026-11-16) |
 
-mn10f is not a precondition of the cutover. On kinu it cannot go live before
+mn10f is not a precondition of the cutover. On hub-host it cannot go live before
 the cutover turns authorization on.
 
 ### Plan check (run by the architect before this PR)
@@ -339,7 +338,7 @@ the cutover turns authorization on.
 - An envelope version field, triggered by the first non-additive change or a
   second consumer. The envelope never carries a credential, a seed path or a
   password-file path.
-- `credential put` recording its issuer (observed blank on mokuzai), to be
+- `credential put` recording its issuer (observed blank on leaf-a), to be
   filed as a marvel issue.
 - Moving the leaf seed files to a vault, keychain or other credential store
   (aae-orc-3fyyy, from the operator's ruling).
@@ -348,27 +347,27 @@ the cutover turns authorization on.
 
 ## 8. Rulings
 
-### Ruled by the operator, 2026-11-16 (I-511; quotes from director's relay of 19:33Z)
+### Ruled by the operator, 2026-11-16 (I-511; from director's relay of 19:33Z)
 
-| | ruling, verbatim where quoted | effect here |
+| | ruling | effect here |
 |---|---|---|
-| O1 | "marvel on kinu should take over kinu's local nats server, as it is with corporate and mokuzai" | KN-1; the cutover bxg5f |
-| O2 | on the leaf seed files at rest: "keeping the credential file on disk is allowed for now but file a bd ticket that it should probably move to a vault, keychain, or other credential store in the future" | the files stay; gtzgt writes the ruling into the enrollment doc; the move is later work, aae-orc-3fyyy. The party had split on this (Beatrix for recording the files as the durable form, Batten for treating them as non-conforming) |
-| O3 | on open items: "they should be like they are with the other two hosts" | where the design had a choice, kinu matches mokuzai and corporate: the bus config shape and binary form (KN-5); the first team passwords minted at the flip, as they were on the other two hosts' flips; no special off-host alert path for kinu (section 6) |
-| O4 | on the hub: "I'm not sure who manages the global nats, I think it is likely to move off host in the future" | Q1 below stays open; the hub observer is configured by address, not by host (KN-8); nothing here assumes the hub stays on kinu |
+| O1 | marvel on hub-host takes over hub-host's local NATS server, as on leaf-b and leaf-a | KN-1; the cutover bxg5f |
+| O2 | on the leaf seed files at rest: keeping the credential file on disk is allowed for now, with a bd ticket to move it to a vault, keychain or other credential store later | the files stay; gtzgt writes the ruling into the enrollment doc; the move is later work, aae-orc-3fyyy. The party had split on this (Beatrix for recording the files as the durable form, Batten for treating them as non-conforming) |
+| O3 | on open items: they match the other two hosts | where the design had a choice, hub-host matches leaf-a and leaf-b: the bus config shape and binary form (KN-5); the first team passwords minted at the flip, as they were on the other two hosts' flips; no special off-host alert path for hub-host (section 6) |
+| O4 | on the hub: who manages it is not settled, and it may move off host later | Q1 below stays open; the hub observer is configured by address, not by host (KN-8); nothing here assumes the hub stays on hub-host |
 
 ### Ruled by the operator after review, 2026-11-16 (relayed by director, 20:15Z)
 
-- **R2.** The operator, verbatim: "R2 let lanchd restart the hub even after a
-  clean exit". Approved: the hub's current service file gets `KeepAlive true`,
+- **R2.** The operator approved letting launchd restart the hub even after a
+  clean exit: the hub's current service file gets `KeepAlive true`,
   set in the approved cutover window and not before (KN-2). A deliberate hub
   stop is then a `launchctl bootout`, never a kill.
 
 ### Accepted for now by the operator, 2026-11-16 (relayed by director)
 
 - **R3.** On accepting logout and reboot-before-login as a named hub outage
-  while the hub is on kinu, the operator: "I think we can accept this for now,
-  not as a design decision". This is an interim acceptance, which the design
+  while the hub is on hub-host, the operator accepted it for now,
+  and not as a design decision. This is an interim acceptance, which the design
   does not settle. KN-3 and section 6 name the outage, and Q1 may make it moot.
 
 ### Open question
@@ -376,24 +375,24 @@ the cutover turns authorization on.
 - **Q1. Who owns and supervises the global hub, and where does it run?** Not
   decided here. The design keeps the hub portable: the observer follows the
   hub's host by config, the service file in 5jpjc describes the hub's current
-  host only, and no ticket depends on the hub staying on kinu. When Q1 is
+  host only, and no ticket depends on the hub staying on hub-host. When Q1 is
   answered, the party's reasons on the hub (KN-1) are the starting evidence.
 
 ### Votes changed to fit a ruling
 
-- KN-5: the party voted 5 to 0 for a kinu-only `brew pin` of the serving keg.
+- KN-5: the party voted 5 to 0 for a hub-host-only `brew pin` of the serving keg.
   Under O3 the pin is a fleet choice made the same on all three hosts. The
   rehearsal check `CheckServingKegPinned` became `CheckKinuConfigMatchesFleetShape`.
-- KN-8: the party voted for a hub observer "on kinu". Under O4 it is an
+- KN-8: the party voted for a hub observer "on hub-host". Under O4 it is an
   observer on whichever cluster shares the hub's host, configured by address.
 - KN-1, the hub half: the party voted 4 to 0 to keep the hub under launchd as
   the settled design. Under O4 that is the hub's current state, not a decision.
   Who supervises the hub is Q1.
 - The plists in director (party 4 to 0): kept, narrowed to the hub's current
-  host's service file and the kept rollback copy of kinu's old local plist.
-  After the cutover, kinu's local broker has no plist, like the other two hosts.
+  host's service file and the kept rollback copy of hub-host's old local plist.
+  After the cutover, hub-host's local broker has no plist, like the other two hosts.
 - R6 (the first passwords minted at the flip) and R7 (an off-host path for
-  kinu's outages) were recommendations. They are now answered by O3 and are no
+  hub-host's outages) were recommendations. They are now answered by O3 and are no
   longer asked.
 
 The cutover window itself (bxg5f) is a separate approval from these rulings.

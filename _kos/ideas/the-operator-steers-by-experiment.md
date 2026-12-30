@@ -4,11 +4,11 @@
 - **Subject:** director (what it shows the operator, and when it asks). The cases an agent reasons from are an OBJECT from kos; the seats that do the work are OBJECTS from wardrobe and marvel. Filed in the director graph per the subject test.
 - **Related:** kos idea `cases-not-rules`; wardrobe idea `judgment-seat`; marvel idea `a-smaller-shape`; kos idea `the-cycle-is-an-account-not-a-generator`.
 
-The operator, verbatim: "this collaboration between AI and human is deeply flawed. But i believe two things: that there is merit to what we've done, even if critical parts are deeply flawed, and that something else, possibly several innovations are required".
+The operator's view: the work so far has merit, parts of how people and agents work together need rethinking, and that will take something new, possibly several things.
 
-On the load-bearing areas, verbatim: "shouldnt be rules-based, should not be procedural. maybe innovative 'judgement agents' could be applied in some areas".
+On the load-bearing areas: they should not be rules-based or procedural. Judgment agents could be tried in some of them.
 
-On how the operator works, verbatim: "do i have wholly formed large picture ideas about what i want? yes, absolutely. but there are limitless details that need discovery." And: "i am an experimentalist, a prototyper. some parts of the puzzle i know. others require study, competition, experimentation, testing."
+On how the work is steered: the large picture is known, and many details still need discovery. Some parts are known already. Others need study, competition, experimentation and testing.
 
 ## The shared diagnosis
 
@@ -47,8 +47,8 @@ for the judgment before the evidence exists.
 The first framing of this idea was "The operator states what good looks like
 before work starts and looks at the thing itself (the page, the video, the
 diff), not at a question about it. Approvals and unblocking stop being the main
-use of the operator's attention." The operator's correction: that
-framing is "part of the lie". The reason is in the quotes above: the large
+use of the operator's attention." The operator rejected
+that framing. The reason is given above: the large
 picture is known, the details are discovered, so no one can state them first.
 This pair, the first framing and the correction, is a case in the sense of kos
 idea `cases-not-rules`.

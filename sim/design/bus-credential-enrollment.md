@@ -45,12 +45,12 @@ party.
 
 ## 3. The flow
 
-**E0. Mint (hub operator, kinu).** `nats auth nkey gen user` for the NKey user
-`leaf-<cluster>` (the cluster label), staging the seed at the standard operator-side
-path `~/.director/nats/leaf-<cluster>.nk`, mode 0600.
+**E0. Mint (hub operator, hub-host).** `nats auth nkey gen user` for the NKey user
+`leaf-<cluster>` (the cluster label), staging the seed in the key file at the standard
+operator-side path, mode 0600.
 The operator ruled on where leaf seeds rest (I-511, V6, relayed by director, correction
-entry R-6586): "keeping the credential file on disk is allowed for now but file a bd ticket
-that it should probably move to a vault, keychain, or other credential store in the future".
+entry R-6586): keeping the credential file on disk is allowed for now, with a bd ticket
+to move it to a vault, keychain or other credential store later.
 That covers the leaf seed files at rest, including the stage file for each cluster's leaf
 seed on the hub operator's side (E0). Director scoped the move to after the NATS redesign
 (I-259). The later move is tracked in aae-orc-3fyyy. The filename
@@ -67,13 +67,13 @@ accepts the host fingerprint on first connect (TOFU, existing behavior).
 Symmetric consent: the owner can `marvel keys revoke <fp>` at any time.
 Nothing secret moves in this step.
 
-**E2. Push (operator, kinu).**
-`marvel --cluster <cluster> credential put bus/leaf --kind nats-nkey-seed --stdin < ~/.director/nats/leaf-<cluster>.nk`.
+**E2. Push (operator, hub-host).**
+`marvel --cluster <cluster> credential put bus/leaf --kind nats-nkey-seed --stdin < <the key file>`.
 The seed travels inside the SSH session, lands in the remote daemon's Store
 as a `Credential` with `Persist: false`, and is acknowledged with its
 metadata only. The daemon emits `credential.put` on the events ring with the
 caller's key fingerprint and the credential name, never the value. Once the push is
-acknowledged, the staged `~/.director/nats/leaf-<cluster>.nk` is removable: the
+acknowledged, the staged key file is removable: the
 daemon holds no seed path, and the Store value read into `DIRECTOR_LEAF_NKEY` at
 broker start is the whole story.
 
@@ -138,15 +138,15 @@ identity toward daemons they administer, not a credential marvel holds.
 
 ## 6. The multi-user boundary (SOUL section 3)
 
-Skippy's harness credentials never move. What moves is a bus credential over
+The cluster owner's harness credentials never move. What moves is a bus credential over
 marvel's own authenticated transport, and the only enrollment secret is a
 key pair each party generates and keeps. The boundary holds on three counts:
-his OAuth stays on his host and in his harness; the bus credential grants
-only the R-95 leaf row (write to the director and its own subtree); and his
-consent is revocable (`marvel keys revoke` on his daemon ends the operator's
+their OAuth stays on their host and in their harness; the bus credential grants
+only the R-95 leaf row (write to the director and its own subtree); and their
+consent is revocable (`marvel keys revoke` on their daemon ends the operator's
 reach). One honest cost: marvel keys are all-or-nothing today, so the
-operator's enrolled key holds full daemon admin on his machine (logs,
-inject, delete). He accepts that or seam S5 lands first.
+operator's enrolled key holds full daemon admin on their machine (logs,
+inject, delete). They accept that or seam S5 lands first.
 
 ## 7. Seams for marvel-builder (build items, after approval)
 
@@ -171,7 +171,7 @@ inject, delete). He accepts that or seam S5 lands first.
 
 ## 8. What this does not change
 
-The hub's public-key registration stays a config edit plus reload on kinu.
+The hub's public-key registration stays a config edit plus reload on hub-host.
 The R-95 grant table is unchanged; this brief moves the seed, not the
 grant. The phase-0 envelope, the two-tier topology, and the interim LAN
 posture (brief 8 section 9) are unchanged. Sessions never hold the cluster
@@ -181,8 +181,8 @@ credential; the daemon and the broker process do.
 
 1. Approve the shape (sections 3 to 7) so tickets can be filed.
 2. Runtime-only confirmed: a daemon restart means one push command again.
-3. Whether S5 (key scopes) must land before skippy enrolls, or whether
-   full-admin trust on his daemon is acceptable for the interim.
+3. Whether S5 (key scopes) must land before the cluster owner enrolls, or whether
+   full-admin trust on their daemon is acceptable for the interim.
 4. Whether the interim `--reveal` start line is acceptable until broker
    supervision exists, or whether E3 waits for aae-orc-xy1dh.
 
@@ -195,7 +195,7 @@ credential; the daemon and the broker process do.
 - aae-orc-gdum6 (P1, S2, after S1 and S5): credential put, get, delete, list
   methods and verbs, events with the caller fingerprint.
 - aae-orc-sl9q2 (P1, S3, after S2): reveal on the local socket only; the
-  interim start line skippy uses before broker supervision.
+  interim start line the cluster owner uses before broker supervision.
 - aae-orc-8br8d (P2, S4, after S1): reexec handoff of transient resources or
   the documented push-again rule.
 - aae-orc-vqq2c (P2, S6, after S1 and the broker-supervision items

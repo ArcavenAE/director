@@ -43,15 +43,15 @@ root.
 - Two removable volumes, each dedicated to this, each on its own device.
   Label them. They are the offline copies; between ceremonies they live
   somewhere a laptop theft does not reach both.
-- The hub host's CSR: `hub-csr.sh` on kinu writes
-  `~/.director/nats-global/tls/hub.csr` and keeps the server key there. Only
+- The hub host's CSR: `hub-csr.sh` on hub-host writes
+  `~/.director/nats-global/tls/hub.csr` and keeps the server key on that host. Only
   the CSR travels.
 - Ten minutes. Nothing here is slow; the time is the passphrase and the
   labels.
 
 ## First ceremony (`init`)
 
-On the ceremony machine (kinu is fine; the root never touches its
+On the ceremony machine (hub-host is fine; the root never touches its
 filesystem), with both volumes mounted:
 
 ```sh
@@ -111,7 +111,7 @@ secrets to the served directory:
 
 ```
 2026-09-16T06:51:09Z root created cn="director fleet root 2026" serial=573E... notafter="Sep 16 06:51:09 2031 GMT" sha256=693c... by=<user>@<host> ceremony=20260916T065109Z
-2026-09-16T06:51:10Z sign subject="CN=global-hub" san=DNS:global-hub,DNS:kinu,DNS:localhost,IPAddress:192.168.100.110,IPAddress:127.0.0.1 serial=79F8... notafter="Dec 19 06:51:10 2028 GMT" sha256=12e4... csr_sha256=e7d7... by=<user>@<host> ceremony=20260916T065109Z
+2026-09-16T06:51:10Z sign subject="CN=global-hub" san=DNS:global-hub,DNS:hub-host,DNS:localhost,IPAddress:192.0.2.10,IPAddress:127.0.0.1 serial=79F8... notafter="Dec 19 06:51:10 2028 GMT" sha256=12e4... csr_sha256=e7d7... by=<user>@<host> ceremony=20260916T065109Z
 ```
 
 A certificate the fleet trusts that has no line here was not made by this
@@ -152,6 +152,6 @@ under `$R` is throwaway; delete it.
 
 finding-001 section 6 is the cutover; finding-002 amends its preconditions:
 the CA and hub certificate come from this ceremony, `ca.pem` shipped to
-mokuzai is this root's, and the pre-cutover check compares its digest on both
+leaf-a is this root's, and the pre-cutover check compares its digest on both
 hosts. `tls-mint.sh` now mints only 30-day trial material and refuses the
 live directory.

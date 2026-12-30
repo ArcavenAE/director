@@ -90,7 +90,7 @@ content: |
     distinct id per session. Until decided, every ordinary aae-orc session
     is a latent collision with the seat.
   - role://ops/director sends are a silent total loss (finding-169, cause
-    3; fix aae-orc-v0o8z; recurred 2026-09-25 with 20 dtu messages unread
+    3; fix aae-orc-v0o8z; recurred 2026-09-25 with 20 acme messages unread
     about 21 hours, fixed by director#86, merged; eb9fd43 on main after the re-sign, was f590165). Eleven wardrobe roles report_to director. A new
     seat holder has no way to know those never arrive.
   - The role layer (skill) and the seat layer (shim) share no state. The

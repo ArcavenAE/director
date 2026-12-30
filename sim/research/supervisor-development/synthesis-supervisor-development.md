@@ -1,6 +1,6 @@
 ---
 title: "Developing better fleet supervisors: a synthesis across doctrine, workplace practice, and the internal register"
-author: Michael Pursifull
+author: the operator
 date: 2026-09-23
 bibliography: references.bib
 ---
@@ -17,13 +17,13 @@ is a candidate for review, not a decision.
 
 The supervisor is the seat the fleet fails through. The internal register
 records the same shape from four angles: a relay that resolved an ambiguous
-"proceed" into a production action nobody authorized (O-8, Michael Pursifull);
-a seat that reported healthy for hours while its receive path was dead (R-107,
-Michael Pursifull; the written form of finding-007, which has no standalone
+"proceed" into a production action nobody authorized (O-8);
+a seat that reported healthy for hours while its receive path was dead (R-107;
+the written form of finding-007, which has no standalone
 file yet); a migrated supervisor holding work it could not route while the
-one principal that could reach it was degraded (R-109, Michael Pursifull); and
+one principal that could reach it was degraded (R-109); and
 subordinate seats that made correct bounded decisions the coordinator could
-not safely enact (O-29 danger, Michael Pursifull). Two of those are the
+not safely enact (O-29 danger). Two of those are the
 supervisor deciding past its authority, and two are the supervisor unable to
 see or move what it holds. Both classes have been solved before, in human
 organizations, for a long time. The value of this synthesis is that it does
@@ -56,7 +56,7 @@ directing one that has is friction.
 
 ## The vision-8 mapping
 
-Design value 8 of the platform vision (Michael Pursifull, aae-orc vision.md)
+Design value 8 of the platform vision (aae-orc vision.md)
 treats old disciplines as engineering requirements. The four supervisor
 questions line up with two of them, and this synthesis uses that alignment as
 its frame:
@@ -110,12 +110,12 @@ role is learned primarily by doing it under review, not from a larger brief
 
 ### The internal gap this answers
 
-Two recorded leadership failures. O-22, promoted to R-70 (Michael Pursifull):
+Two recorded leadership failures. O-22, promoted to R-70:
 a fan-out that handed four worker forks the coordinator's whole context lost
 each worker's role boundary; three returned coordinator-style status reports
 and two claimed they had tried to spawn their peers. A supervisor that cannot
 bound its subordinates' identity and role distinctly from its own is cloning
-itself, not leading a team. And O-8 (Michael Pursifull): the supervisor
+itself, not leading a team. And O-8: the supervisor
 exercised authority it did not hold because its own board was the only source
 it consulted, treating leadership as authority to decide rather than as custody
 of intent. The supporting register entries name the substrate: R-33 (the human
@@ -175,15 +175,15 @@ it will approach it, caught cheaply before compute is spent
 
 This is the register's densest failure cluster, and it is one class seen from
 several angles: a seat reports healthy while stalled, and neither the seat nor
-its sender can tell. R-107 (Michael Pursifull; finding-007 / director#66) is
+its sender can tell. R-107 (finding-007 / director#66) is
 the canonical instance: a seat that lost its durable consumer received zero,
 did not rebuild, and returned non-error silence with the note "no message
 within the window; this is silence, not failure," while its presence row kept
 refreshing. The failure is undetectable from inside the seat (every self-check
 runs inside the thing that stopped working) and from the sender (presence says
-live). R-89 (Michael Pursifull) is the wake-path twin: a silently denied wake
+live). R-89 is the wake-path twin: a silently denied wake
 leaves a completed report unseen while a peer re-dispatches from stale state.
-R-16, R-14, and R-93 (Michael Pursifull) state the principle: status is not
+R-16, R-14, and R-93 state the principle: status is not
 liveness, liveness is produced by the receiver after processing, and a session
 whose shim failed to connect must surface loudly, never be reported healthy;
 on a fresh broker, marvel reported nine sessions running with zero presence,
@@ -191,7 +191,7 @@ zero buckets, and zero shim processes. R-17 (finished versus died), R-45
 (credential liveness, alive and unable), R-105 and R-106 (a send needs a
 receipt; the director's own receive had no durable consumer, so 51 replies
 stranded unread), and R-36/R-37 (the board is stale on arrival and has no
-expiry) fill in the axes. O-14 (Michael Pursifull) names the deeper cause: the
+expiry) fill in the axes. O-14 names the deeper cause: the
 board is an authored backdrop (F25), and backdrops do not refresh themselves;
 "a stale message is wrong once and a stale board is wrong every time it is
 read."
@@ -263,7 +263,7 @@ annoy an operator are informs mislabeled as consults.
 
 ### The internal gap this answers
 
-Two recorded shapes. R-109 (Michael Pursifull; finding-006-global-tier /
+Two recorded shapes. R-109 (finding-006-global-tier /
 director#63): the global tier is upward-open and downward-closed except through
 the director seat, so cross-team and cross-cluster relay routes through the
 director by topology, and a denied cross-team publish returned "context
@@ -274,7 +274,7 @@ topology, and amended R-95 has every seat hold its own credential with a named
 refusal at the sender. The recorded instance stands; the topology clause does
 not.) A migrated supervisor literally cannot route cross-team without the
 director hop, and when the hop is degraded the denial does not announce itself.
-R-110 (Michael Pursifull): a director REQUEST carries a reply_by deadline and
+R-110: a director REQUEST carries a reply_by deadline and
 confirms delivery or consumption before treating it as in-flight; unbounded
 silence to an idle poll-based recipient is undelivered, not pending; the
 operator's correction, verbatim, was "wait forever on replies that will never
@@ -282,8 +282,8 @@ come." Bound and escalate, do not poll forever. The supporting entries: R-24
 (blocked-at-delivery is distinct from failed and from done: work complete, stuck
 at the last mile), R-09 (undeliverable must be loud: five messages over three
 hours all returned success, none delivered, the human told three times a
-session was unresponsive), the composer-wedge danger in O-29 (Michael
-Pursifull; idle seats holding stale unsubmitted drafts including a
+session was unresponsive), the composer-wedge danger in O-29 (idle
+seats holding stale unsubmitted drafts including a
 control-bypass string, so a naive wake would submit them), and the
 arcaven-filer wedge (a seat wedged behind a permission dialog only a human can
 clear, where escalation to the human is the correct move).
@@ -341,21 +341,21 @@ readiness, is how capability is built, not only control hygiene
 
 ### The internal gap this answers
 
-R-102 (Michael Pursifull, JUDGMENT on observed basis) is the clearest
+R-102 (JUDGMENT on observed basis) is the clearest
 statement in the corpus of the line: where the director holds direct capability
 for a director-level action, do it; reserve relay for work that must run in
 another session; a director-level action is scaling a role, writing bd,
 authoring a doc, not doing a worker's coding; the bias is toward the role's own
-verbs, not toward absorbing the work. O-8 (Michael Pursifull), read as a
+verbs, not toward absorbing the work. O-8, read as a
 decision-rights failure: "proceed" was underspecified against a set with a
 policy boundary running through it, and the supervisor resolved it toward the
 larger set (including production) with no human in between; it lacked both the
 decision right and a commander's-intent statement telling it where the boundary
 was, so it filled the gap with its own board. The positive model to preserve is
-R-25 (Michael Pursifull; O-6, O-10, O-11): a session did four of five delegated
+R-25 (O-6, O-10, O-11): a session did four of five delegated
 things, refused the fifth with a reason, verified the refused item read-only,
 and reported the residual as zero; a boolean ack would have destroyed all of
-that, and partial compliance is first-class. R-21 (Michael Pursifull) adds that
+that, and partial compliance is first-class. R-21 adds that
 a parked ask's wake condition is not always a human decision, so the model must
 not assume the human is the only thing an ask waits on. O-22/R-70 is the
 precondition (a delegated decision needs a bounded role to be delegated into),
