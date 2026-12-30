@@ -1,20 +1,22 @@
 package main
 
-// The class-aware cue (aae-orc-bykbv, T3 of the director-cue plan). With
-// DIRECTOR_CUE_CLASS=1 the cue reads each new waiting message's class from the
-// receiver classifier (classify.go): act mail cues at once, under the usual
-// Floor, and the cue names the waking message; routine mail is held, and one
+// The class-aware cue (aae-orc-bykbv, T3 of the director-cue plan). When on
+// (loadCueConfig: by default for the global director seat) the cue reads each
+// new waiting message's class from the receiver classifier (classify.go): act
+// mail cues at once, under the usual Floor, and the cue names the waking message; routine mail is held, and one
 // cue covers it when a fixed window D (the cue's Window) from the first held
 // message ends. A seat that reads its mail before then gets no cue for it.
+// Held mail whose reply_by passes turns act and is cued without waiting for D.
 //
 // Where this code is unsure it fails open to act: an unreadable waiting set,
 // a message the peek did not return, an undecodable message. A held message
-// is never dropped, only delayed by at most D. With the switch off none of
-// this runs.
+// is never dropped, only delayed: D runs from the first poll that sees it, and
+// the Floor can add to that. With the switch off none of this runs.
 
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 )
 
@@ -173,7 +175,43 @@ func (c *cue) applyClasses(cr *classRead, add uint64, now time.Time) uint64 {
 	if add > seen {
 		counted += add - seen // arrivals the peek did not show are act
 	}
-	return counted
+	return counted + c.raiseHeld(cr.items, now)
+}
+
+// raiseHeld takes out of the hold each message whose reply_by has passed since
+// it was held, and returns how many the cue should count now. The window of the
+// mail still held does not restart. An open wait delivers what is waiting, so
+// nothing is raised under one. The caller holds mu.
+func (c *cue) raiseHeld(items []summaryItem, now time.Time) uint64 {
+	cs := c.cs
+	if c.openWaits > 0 {
+		return 0
+	}
+	var raised uint64
+	for _, it := range items {
+		k := classKey{it.Tier, it.Seq}
+		m, held := cs.held[k]
+		// Only a reply_by is meant to change a class after the first read. A
+		// message decoded again after both bounded records dropped it can also
+		// turn act, which errs toward a cue.
+		if !held || it.Env == nil || it.Env.ReplyBy == "" {
+			continue
+		}
+		data, _ := json.Marshal(it.Env)
+		if c.cls.classify(it.Tier, it.Seq, data, now) != classAct {
+			continue
+		}
+		delete(cs.held, k)
+		cs.order = slices.DeleteFunc(cs.order, func(o classKey) bool { return o == k })
+		raised++
+		if cs.wake == nil {
+			cs.wake = m
+		}
+	}
+	if len(cs.held) == 0 {
+		cs.holdStart = time.Time{}
+	}
+	return raised
 }
 
 // fireHeld ends the hold when its window is up: the held messages still

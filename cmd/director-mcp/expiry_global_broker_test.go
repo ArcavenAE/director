@@ -44,6 +44,7 @@ func globalWaitOut(t *testing.T, ctx context.Context, bus *Bus, raw string) map[
 }
 
 func TestEmptyGlobalPollReportsMailThatMayHaveExpired(t *testing.T) {
+	longSampleRead(t)
 	shortFloorList(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -107,6 +108,7 @@ func TestEmptyGlobalPollReportsMailThatMayHaveExpired(t *testing.T) {
 
 // A supervisor-role seat reads its own cluster's stream, and the note names it.
 func TestEmptyGlobalPollNamesTheSupervisorsClusterStream(t *testing.T) {
+	parallelExpiry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	url := startScratchServer(t)

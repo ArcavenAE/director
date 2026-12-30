@@ -83,6 +83,19 @@ else
       "rc=$rc $(grep -c '^PASS devch:' "$work/tooslow.log") PASS lines"
 fi
 
+# A host at margin scale 3 (each process start waits 0.75 s, a reference round trip of about 2.8 s):
+# every case passes, the near-deadline case included. The helper cuts one capture off at 10 s, and
+# at this scale the dialog is due 9 s after the first capture, so a single long sleep inside one
+# capture is cut off and the helper gives up before the dialog is served.
+run slow3 VERIFY_FORK_DELAY=0.75
+s3="$(scale_of slow3)"
+if [[ "$rc" == 0 ]] && grep -q ' 0 failed$' "$work/slow3.log" && [[ -n "$s3" && "$s3" -ge 3 ]] 2>/dev/null; then
+  ok "a scale 3 host (each process start waits 0.75 s): every devch case passes, the near-deadline case included"
+else
+  bad "a scale 3 host (each process start waits 0.75 s): every devch case passes, the near-deadline case included" \
+      "rc=$rc scale=[$s3] $(grep '^FAIL' "$work/slow3.log" | head -3 | cut -c1-200)"
+fi
+
 # Load that arrives after the reference round trip was timed (director#809, corporate 2026-12-03:
 # reference 0.114 s, scale 1, then the hung-press case took 12 s against an allowance of 12 s).
 # The helper starts 2 s late, which the reference does not include, so the scale stays 1. The

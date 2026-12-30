@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // The cue wakes a seat for mail it will read. With the FOR filter on, a global
@@ -15,7 +18,7 @@ import (
 // acks, redelivery and counts do not move, and the leaf class's grants already
 // allow the sequence (cuefilter_peek_grant_test.go).
 //
-// The decision is the filter's own, globalTier.foreign, the one dropForeign
+// The decision is the filter's own, forFilter.decideOff, the one dropForeign
 // acts on, so the cue cannot count a message the filter would deliver as
 // dropped. Every doubt counts the message: a peek that fails, a message that
 // does not decode, a roster read that fails, an ambiguous FOR line, and a peek
@@ -55,7 +58,19 @@ type cueFilterCache struct {
 	key   cueFilterKey
 	at    time.Time
 	drops uint64
+	// reason is the branch that stored the entry: "peek_full" (a full-limit peek, a
+	// doubt), "maybe_consumed" (a clean peek whose maybeConsumed lowering cancelled a
+	// drop), or "" (clean). counted says the cue poll has already counted that reason
+	// for this entry. Both only feed the cueDoubts counters; nothing reads them to
+	// decide a count, a cue or an expiry.
+	reason  string
+	counted bool
 }
+
+const (
+	reasonPeekFull      = "peek_full"
+	reasonMaybeConsumed = "maybe_consumed"
+)
 
 func (c *cueFilterCache) get(k cueFilterKey, now time.Time) (uint64, bool) {
 	c.mu.Lock()
@@ -66,10 +81,66 @@ func (c *cueFilterCache) get(k cueFilterKey, now time.Time) (uint64, bool) {
 	return 0, false
 }
 
-func (c *cueFilterCache) put(k cueFilterKey, now time.Time, drops uint64) {
+// hit is get for the cue's counted read. It returns the entry's stored reason, and
+// first is true for the one counted hit that finds the reason not yet counted: a
+// later counted hit on the same entry gets first false.
+func (c *cueFilterCache) hit(k cueFilterKey, now time.Time) (drops uint64, ok bool, reason string, first bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.ok, c.key, c.at, c.drops = true, k, now, drops
+	if c.ok && c.key == k && now.Sub(c.at) < cueFilterReuse {
+		first = !c.counted
+		c.counted = true
+		return c.drops, true, c.reason, first
+	}
+	return 0, false, "", false
+}
+
+// putReason is put for an answer with a reason; counted is true when the cue poll
+// that stored it counted the reason itself.
+func (c *cueFilterCache) putReason(k cueFilterKey, now time.Time, drops uint64, reason string, counted bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ok, c.key, c.at, c.drops, c.reason, c.counted = true, k, now, drops, reason, counted
+}
+
+func (c *cueFilterCache) put(k cueFilterKey, now time.Time, drops uint64) {
+	c.putReason(k, now, drops, "", false)
+}
+
+// cueDoubts counts the doubts the cue's poll met, by reason, since this shim
+// started. Reads by the presence beat and by the drain are not counted, but the
+// reason a beat's entry was stored for is counted once, by the first poll that hits
+// it. It is a diagnostic: nothing reads it to decide a count, a cue or a cache. A
+// counted hit on a stored entry moves at most one key; one peek can move
+// maybe_consumed and a roster key together.
+type cueDoubts struct {
+	peekError atomic.Uint64 // the peek failed, so the durable's whole number was counted
+	peekFull  atomic.Uint64 // the peek returned cueFilterPeekMax or more, so the whole number was counted
+	// cachedDoubt counts the cue's reads that were answered from the stored count
+	// of an earlier doubt, with no peek: the answer is the doubt's, and none of the
+	// three reasons above fires for it.
+	cachedDoubt atomic.Uint64
+	// roster_*: the peek ran and a message was delivered because the roster could not
+	// place it. One count per peek: roster_deadline when the shared read deadline had
+	// passed when any such doubt was taken (a slow read fails every later one),
+	// roster_unread otherwise (the roster could not be read, or did not place the name).
+	rosterDeadline atomic.Uint64
+	rosterUnread   atomic.Uint64
+	// maybeConsumed counts peeks where the durable's own number of listed-but-no-longer-counted
+	// messages cancelled drops the peek had found (the lowering of uncertain drops).
+	maybeConsumed atomic.Uint64
+}
+
+// snapshot is the counters as inbox_summary shows them.
+func (d *cueDoubts) snapshot() map[string]uint64 {
+	return map[string]uint64{
+		"peek_error":      d.peekError.Load(),
+		"peek_full":       d.peekFull.Load(),
+		"roster_deadline": d.rosterDeadline.Load(),
+		"roster_unread":   d.rosterUnread.Load(),
+		"maybe_consumed":  d.maybeConsumed.Load(),
+		"cached_doubt":    d.cachedDoubt.Load(),
+	}
 }
 
 // leaveOutDropped is the global tier's count with the messages the filter will
@@ -78,7 +149,18 @@ func leaveOutDropped(ctx context.Context, c tierCounts) uint64 {
 	if c.g == nil {
 		return c.global
 	}
-	return leaveOutDroppedIn(ctx, c, &c.g.cueDrop, nil)
+	return leaveOutDroppedIn(ctx, c, &c.g.cueDrop, nil, false)
+}
+
+// leaveOutDroppedCounting is leaveOutDropped for the cue's poll alone (reached from
+// busCueSource.count through its own tier read, pendingTiersFor): it also counts the doubts it meets in cueDoubts. The
+// presence beat reads the same slot through pendingTiers (samplePending, and
+// deliverableNow) and does not count, so a figure in cueDoubts is the poll's.
+func leaveOutDroppedCounting(ctx context.Context, c tierCounts) uint64 {
+	if c.g == nil {
+		return c.global
+	}
+	return leaveOutDroppedIn(ctx, c, &c.g.cueDrop, nil, true)
 }
 
 // leaveOutDroppedIn is leaveOutDropped over a stored-count slot of the caller's
@@ -89,24 +171,53 @@ func leaveOutDropped(ctx context.Context, c tierCounts) uint64 {
 // it is never counted as a drop here: the caller takes it off once, as the hold.
 // A count taken with a hold is neither read from nor stored in the slot, since
 // the held set is not in the key.
-func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, held map[uint64]struct{}) uint64 {
+func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, held map[uint64]struct{}, counted bool) uint64 {
 	g := c.g
 	if g == nil || g.forFilter == nil || c.global == 0 || c.ginfo == nil {
 		return c.global
 	}
 	useSlot := len(held) == 0
+	// The doubt counters are the cue poll's: counted is set by that caller alone. The
+	// drain (its own slot) and the presence beat (the cue's slot, through
+	// pendingTiers) do not count, so a doubt they meet never reads as the poll's. On
+	// an entry the beat stored, the poll's first hit counts the stored reason and a
+	// later hit on a full-limit entry counts cached_doubt. The drain's entries are in
+	// its own slot, which the poll never reads.
+	isCue := counted && slot == &g.cueDrop
 	key := cueFilterKey{waiting: c.global, ackFloor: c.ginfo.AckFloor.Stream, delivered: c.ginfo.Delivered.Stream}
 	now := cueFilterNow()
 	var drops uint64
 	ok := false
 	if useSlot {
-		drops, ok = slot.get(key, now)
+		if isCue {
+			var reason string
+			var first bool
+			drops, ok, reason, first = slot.hit(key, now)
+			if ok {
+				// At most one key per counted hit. The first counted hit counts the reason the entry was
+				// stored for (a beat's peek, or an earlier read's); a later counted hit
+				// counts cached_doubt for a full-limit entry, and nothing for a clean one.
+				switch {
+				case first && reason == reasonPeekFull:
+					g.cueDoubts.peekFull.Add(1)
+				case first && reason == reasonMaybeConsumed:
+					g.cueDoubts.maybeConsumed.Add(1)
+				case !first && reason == reasonPeekFull:
+					g.cueDoubts.cachedDoubt.Add(1)
+				}
+			}
+		} else {
+			drops, ok = slot.get(key, now)
+		}
 	}
 	if !ok {
 		pctx, cancel := context.WithTimeout(ctx, streamReadTimeout)
 		defer cancel()
 		items, _, maybeConsumed, err := peekWaiting(pctx, g.js, g.cons(), "global", cueFilterPeekMax)
 		if err != nil {
+			if isCue {
+				g.cueDoubts.peekError.Add(1)
+			}
 			return c.global // a doubt: count it all, and read again next poll
 		}
 		if len(items) >= cueFilterPeekMax {
@@ -114,8 +225,11 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 			// inbox a seat holds), so it may have stopped before the end of what
 			// waits. That is a doubt, and a doubt cues: count the durable's own
 			// number and cache it as no drops.
+			if isCue {
+				g.cueDoubts.peekFull.Add(1)
+			}
 			if useSlot {
-				slot.put(key, now, 0)
+				slot.putReason(key, now, 0, reasonPeekFull, isCue)
 			}
 			return c.global
 		}
@@ -127,7 +241,9 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 		// the count is never too low and a dropped message that is plainly still
 		// waiting is no longer cancelled by an unrelated acked one.
 		var certain, uncertain uint64
-		doubted := false // a message was delivered only because the roster could not place it
+		doubted := false       // a doubt of either kind below: the count is not stored
+		rosterDoubted := false // a message was delivered only because the roster could not place it
+		doubtedAtDeadline := false
 		// One roster read for the whole list: a burst of N messages is one scan of
 		// the presence rows, not N inside the one read deadline (I-685 item 8).
 		roster := rosterOnce(g.forFilter.roster)
@@ -138,9 +254,20 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 			if _, isHeld := held[it.Seq]; isHeld {
 				continue // in the caller's reply: taken off once, by the caller's hold
 			}
-			drop, _, doubt := g.foreignDoubtWith(pctx, it.Env, roster)
+			drop, text, doubt, off := g.forFilter.decideOff(pctx, it.Env, roster)
+			if drop && off {
+				// The cue leaves this message out, so no seat may drain it and send the
+				// notice. Send it here (once per message); a notice that cannot be
+				// sent leaves the mail counted, as the drain keeps it.
+				if err := g.noticeOnce(pctx, it.Env, text, noticeCueBudget); err != nil {
+					drop, doubted = false, true // not a roster doubt: no roster_* count
+				}
+			}
 			if doubt {
-				doubted = true
+				doubted, rosterDoubted = true, true
+				if pctx.Err() != nil {
+					doubtedAtDeadline = true // the shared read deadline had passed when the doubt was taken
+				}
 			}
 			if drop {
 				if it.Seq > c.ginfo.Delivered.Stream {
@@ -150,18 +277,33 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 				}
 			}
 		}
+		lowered := uncertain > 0 && maybeConsumed > 0 // the lowering below cancels listed drops
+		if isCue && lowered {
+			g.cueDoubts.maybeConsumed.Add(1)
+		}
 		if uncertain > uint64(maybeConsumed) {
 			uncertain -= uint64(maybeConsumed)
 		} else {
 			uncertain = 0
 		}
 		drops = certain + uncertain
+		if rosterDoubted && isCue {
+			if doubtedAtDeadline {
+				g.cueDoubts.rosterDeadline.Add(1)
+			} else {
+				g.cueDoubts.rosterUnread.Add(1)
+			}
+		}
 		if !doubted && useSlot {
 			// A count that met a doubt is used for this poll only: the roster may
 			// place the message by the next one, and the drain then drops it, so
 			// keeping the count would hold the cue up for mail it will not hand
 			// over (director#731).
-			slot.put(key, now, drops)
+			reason := ""
+			if lowered {
+				reason = reasonMaybeConsumed
+			}
+			slot.putReason(key, now, drops, reason, isCue)
 		}
 	}
 	if drops >= c.global {
@@ -175,19 +317,83 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 // mail that a seat reads (inbox_summary, the class-aware cue) goes through it,
 // so none shows or wakes for mail the next drain drops. With the filter off, or
 // for a message that does not decode, nothing is left out. The decision is
-// g.foreign, the one dropForeign and the cue's count act on.
+// forFilter.decideOff, the one dropForeign and the cue's count act on.
 func (g *globalTier) leaveOutForeign(ctx context.Context, items []summaryItem) ([]summaryItem, int) {
 	if g == nil || g.forFilter == nil {
 		return items, 0
 	}
 	kept := make([]summaryItem, 0, len(items))
+	// One deadline for every notice the list sends. A bus that is slow to acknowledge
+	// a publish costs the list noticeCueBudget once, not once per off-roster message:
+	// when it runs out, the later messages stay in the list (the memo has not seen them
+	// either), which is safe, and the cue's tick keeps its own deadline.
+	nctx, cancel := context.WithTimeout(ctx, noticeCueBudget)
+	defer cancel()
 	for _, it := range items {
 		if it.Env != nil {
-			if drop, _ := g.foreign(ctx, it.Env); drop {
-				continue
+			if drop, text, _, off := g.forFilter.decideOff(ctx, it.Env, g.forFilter.roster); drop {
+				// A list that hides off-roster mail sends the notice too, so no path
+				// that leaves the mail out leaves the director untold.
+				if !off || g.noticeOnce(nctx, it.Env, text, noticeCueBudget) == nil {
+					continue
+				}
 			}
 		}
 		kept = append(kept, it)
 	}
 	return kept, len(items) - len(kept)
+}
+
+// onlyDroppedWaits reports that every waiting global message at or below last is
+// one the FOR filter drops, by listing them. sure is false when it could not
+// decide: an unreadable or short list, or a notice that cannot be sent, which
+// keeps the message for the seat. Unacked mail and a message that does not
+// decode are the seat's. When only, kept is what was listed.
+func (g *globalTier) onlyDroppedWaits(ctx context.Context, ci *jetstream.ConsumerInfo, last uint64) (kept keptDrops, only, sure bool) {
+	if g.forFilter == nil || ci.NumAckPending != 0 {
+		return kept, false, true
+	}
+	kept = keptDrops{envs: map[uint64]*Envelope{}, recheck: g.stillDropped}
+	pctx, cancel := context.WithTimeout(ctx, streamReadTimeout)
+	defer cancel()
+	items, _, _, err := peekWaiting(pctx, g.js, g.cons(), "global", cueFilterPeekMax)
+	if err != nil || len(items) >= cueFilterPeekMax || uint64(len(items)) < ci.NumPending {
+		return kept, false, false
+	}
+	roster := rosterOnce(g.forFilter.roster)
+	for _, it := range items {
+		if it.Seq > last {
+			continue // arrived after the head was read: not covered anyway
+		}
+		if it.Env == nil {
+			return kept, false, true
+		}
+		drop, text, doubt, off := g.forFilter.decideOff(pctx, it.Env, roster)
+		if !drop {
+			return kept, false, !doubt
+		}
+		if off && g.noticeOnce(pctx, it.Env, text, noticeCueBudget) != nil {
+			return kept, false, false
+		}
+		kept.envs[it.Seq] = it.Env
+	}
+	return kept, true, true
+}
+
+// stillDropped reports that the filter still drops every one of envs, on a fresh
+// read of the roster. A doubt delivers, so it answers false.
+func (g *globalTier) stillDropped(ctx context.Context, envs []*Envelope) bool {
+	if g.forFilter == nil {
+		return false
+	}
+	pctx, cancel := context.WithTimeout(ctx, streamReadTimeout)
+	defer cancel()
+	roster := rosterOnce(g.forFilter.roster)
+	for _, e := range envs {
+		drop, text, _, off := g.forFilter.decideOff(pctx, e, roster)
+		if !drop || (off && g.noticeOnce(pctx, e, text, noticeCueBudget) != nil) {
+			return false
+		}
+	}
+	return true
 }

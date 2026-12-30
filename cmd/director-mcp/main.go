@@ -341,7 +341,7 @@ func main() {
 		go c.run(ctx)
 		logf("channel cue on (default; DIRECTOR_CUE=0 turns it off), push-only waits once live: measured versions %v, poll %s, floor %s, window %s", cueCfg.Versions, cueCfg.Poll, cueCfg.Floor, cueCfg.Window)
 		if cueCfg.ClassAware {
-			logf("class-aware cue on (DIRECTOR_CUE_CLASS=1): act mail cues at once, routine mail is held up to %s", cueCfg.Window)
+			logf("class-aware cue on (DIRECTOR_CUE_CLASS=0 turns it off): act mail cues at once, routine mail is held up to %s", cueCfg.Window)
 		}
 	}
 	// Tools see the bus only now, with presence and the cue running.

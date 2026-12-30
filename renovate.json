@@ -2,5 +2,13 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "local>ArcavenAE/renovate-config"
+  ],
+  "packageRules": [
+    {
+      "description": "One PR for a Go release: the go directive of cmd/director-mcp/go.mod and the pin in scripts/build-director-mcp move together, so an explicit Go release cannot merge the go.mod bump ahead of the pin. A dependency update that raises the go line is caught by scripts/check-go-pin in CI instead",
+      "matchDatasources": ["golang-version"],
+      "groupName": "go toolchain",
+      "groupSlug": "go-toolchain"
+    }
   ]
 }

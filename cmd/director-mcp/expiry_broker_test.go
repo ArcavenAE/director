@@ -15,6 +15,7 @@ import (
 // was and moves the stream's first sequence past it (a purge would move the
 // position too, so the test does not use one).
 func TestEmptyPollReportsMailThatMayHaveExpired(t *testing.T) {
+	parallelExpiry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	url := startScratchServer(t)

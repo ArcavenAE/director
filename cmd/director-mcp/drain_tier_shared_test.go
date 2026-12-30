@@ -60,8 +60,8 @@ func TestNoteSentWithTheCueOffFeedsTheDrain(t *testing.T) {
 	b.noteSent(&Envelope{MessageID: "01MYASK", Performative: "REQUEST"})
 	b.noteSent(&Envelope{MessageID: "01MYINFORM", Performative: "INFORM"})
 	items := []drained{
-		tierItem(1, "AGREE", "ok", func(e *Envelope) { e.InReplyTo = "01MYASK" }),
-		tierItem(2, "AGREE", "ok", func(e *Envelope) { e.InReplyTo = "01MYINFORM" }),
+		tierItem(1, "INFORM", "ok", func(e *Envelope) { e.InReplyTo = "01MYASK" }),
+		tierItem(2, "INFORM", "ok", func(e *Envelope) { e.InReplyTo = "01MYINFORM" }),
 	}
 	if line := b.tierDrain(items, 0); line != "" {
 		t.Errorf("fact line = %q, want none: one reply answers an ask", line)

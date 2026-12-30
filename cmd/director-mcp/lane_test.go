@@ -117,6 +117,45 @@ func TestSupersededAndFoldedClosesLeaveTheLane(t *testing.T) {
 	}
 }
 
+// done and noted were written before the close kinds were fixed. dws reads both
+// as answered, so the lane and the backlog line must read them as closed too.
+func TestLegacyDoneAndNotedClosesLeaveTheLane(t *testing.T) {
+	for _, kind := range []string{"done", "noted"} {
+		t.Run(kind, func(t *testing.T) {
+			asks := laneAsks(t,
+				`{"ask_id":"I-1","received_at":"2026-11-09T04:59:00Z","text":"x","source":"operator"}`,
+				`{"event":"close","ask_id":"I-1","closed_at":"2026-11-09T06:00:00Z","as":"`+kind+`"}`)
+			rec, err := readAskRecords(asks)
+			if err != nil {
+				t.Fatal(err)
+			}
+			items := []summaryItem{laneMsg("local", 13, "reply", "INFORM", "01MSENT1")}
+			l := buildLane(items, parseRelaySent(laneRelayLog), rec, laneNow)
+			if len(l.Items) != 0 {
+				t.Fatalf("lane = %+v, want empty after a legacy %s close of I-1", l.Items, kind)
+			}
+		})
+	}
+}
+
+func TestBacklogCountsLegacyClosesAsClosedAndOtherKindsAsOpen(t *testing.T) {
+	asks := laneAsks(t,
+		`{"ask_id":"I-1","received_at":"2026-11-09T01:00:00Z","text":"x","source":"operator"}`,
+		`{"ask_id":"I-2","received_at":"2026-11-09T02:00:00Z","text":"y","source":"operator"}`,
+		`{"ask_id":"I-3","received_at":"2026-11-09T03:00:00Z","text":"z","source":"operator"}`,
+		`{"event":"close","ask_id":"I-1","closed_at":"2026-11-09T06:00:00Z","as":"done"}`,
+		`{"event":"close","ask_id":"I-2","closed_at":"2026-11-09T06:00:00Z","as":"noted"}`,
+		`{"event":"close","ask_id":"I-3","closed_at":"2026-11-09T06:00:00Z","as":"whatever"}`)
+	rec, err := readAskRecords(asks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := buildLane(nil, parseRelaySent(laneRelayLog), rec, laneNow)
+	if l.Backlog.Count != 1 || l.Backlog.OldestAgeSeconds != 5*3600 {
+		t.Fatalf("backlog = %+v, want only I-3 open, 5h old: done and noted close an ask, any other unknown kind does not", l.Backlog)
+	}
+}
+
 func TestPreCutoffOpenAskShowsOnlyInTheBacklogLine(t *testing.T) {
 	asks := laneAsks(t,
 		`{"ask_id":"I-0","received_at":"2026-11-09T03:00:00Z","text":"old","source":"operator"}`,

@@ -1,9 +1,9 @@
 # Director architecture
 
 How the pieces fit, in diagrams. The prose that governs each shape lives in
-`../sim/requirements.md` (the R-numbers cited below) and the envelope design
-in `aae-orc/docs/design/director-envelope-and-adapter-events.md`. This file is
-the picture; those files are the contract.
+`../sim/requirements.md` (the R-numbers cited below). The envelope design is
+not published in this repository. This file is the picture; the requirements
+are the contract.
 
 Status: the transport is proven (NATS Phase 0 probe, `../probe/nats-phase-0/`),
 the global tier runs as a hub with leaf clusters (`../probe/nats-global-tier/`),
@@ -356,5 +356,4 @@ director degrades per capability rather than assuming a session can be reached.
 - The transport probe that proved the bus: `../probe/nats-phase-0/PROGRESS.md`
 - The global tier, hub side: `../probe/nats-global-tier/`
 - The fleet as a manifest: `../sim/twin/`
-- The envelope and adapter-event co-design:
-  `aae-orc/docs/design/director-envelope-and-adapter-events.md`
+- The envelope and adapter-event co-design: not published in this repository

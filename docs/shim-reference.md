@@ -35,6 +35,18 @@ Broker credentials, all optional. Unset means an anonymous connection.
 | `DIRECTOR_NATS_CREDS` | path to a `.creds` file (NKey or JWT); the forward path, not wired at the Phase 0 broker |
 | `MARVEL_BUS_STATE` | the directory that holds `director.pass`, the seat password the shim reads when no credential is set; default `~/.marvel/state/nats` |
 
+With `DIRECTOR_NATS_USER` set and no creds file, the shim's replies arrive on an inbox of
+its own, `_INBOX.<user>.` with any dot in the user name written as `~`, which a
+grant on `_INBOX.>` covers. Otherwise it uses the client library's `_INBOX.`.
+A user written inside `NATS_URL` is not read for the inbox: alone it keeps the
+default, and beside `DIRECTOR_NATS_USER` it wins when connecting while the inbox
+carries the variable's name, so set the user in one place. `look` connects from
+the URL alone and keeps the default.
+`cmd/director-mcp/bus-calls.tsv` lists the JetStream and KV calls the shim makes
+and the stream or bucket each one names. A test fails when a function's calls or
+their count differ from the list. Of the stream or bucket column it checks only
+a name the call spells as a constant; the rest is kept by hand.
+
 The global tier (R-86). Off unless the first is set; with it set the other
 two are required. The role is one of exactly two words.
 
@@ -78,13 +90,14 @@ changes.
 | Variable | Meaning |
 |---|---|
 | `DIRECTOR_HANDLED` | `1` turns the handled mode on; anything else leaves ack-on-read as it is |
-| `DIRECTOR_STATE` | the seat's state directory, default `~/.director/state`; holds `handled.jsonl`, its lock, and `thresholds.json` |
+| `DIRECTOR_STATE` | the state directory, default `~/.director/state`. When set, everything below is in it. When unset, the director keeps its records at the default, and every other seat writes `last-drain`, `drain.log`, `handled.jsonl` and its lock under `~/.director/state/<id>/`, where the id is `DIRECTOR_AGENT_ID`, else `MARVEL_SESSION`; shared files such as `asks.jsonl` and `thresholds.json` are read from the default. Such a seat never creates the default directory: on a host without it, no `last-drain` or `drain.log` is kept (one log line says so) and `DIRECTOR_HANDLED=1` is refused at start. The director is the process with `DIRECTOR_GLOBAL_ROLE=director`, `DIRECTOR_ROLE=director` or the agent id `director`; or, holding none of those, the launcher's own mark: `DIRECTOR_ROLE_MARK` equal to the shim's parent pid, with either a `DIRECTOR_LAUNCH_ID` ending in that pid (`director start`) or `DIRECTOR_HOOK_SESSION=1` and no role (`director-session`). Known limit: two directors with none of those three read as a seat, one started behind a `CLAUDE_BIN` wrapper that does not `exec` (its parent pid is not the mark), and one started by `director-session` on the caller's own config that sets another `DIRECTOR_ROLE`. For either, set `DIRECTOR_STATE`; for the second, `DIRECTOR_GLOBAL_ROLE=director` also works (behind the wrapper the shim would refuse that claim) |
 
 The channel cue (#166). On when `DIRECTOR_CUE` is unset and off for any value other than `1`, per process. The launcher sets it to `1` when it binds the channel and `0` when it does not, so the two agree.
 
 | Variable | Meaning |
 |---|---|
 | `DIRECTOR_CUE` | `1` makes the shim send its Claude Code a `notifications/claude/channel` notice when mail arrives (arrivals close together fold into one), so an idle seat is woken; an unset variable does too, and any other value turns it off. It needs `--dangerously-load-development-channels server:director` on the `claude` command line, and that flag brings a one-time startup prompt that needs a person (`docs/getting-started.md`, section 4). A seat without the cue reads mail only when it polls |
+| `DIRECTOR_CUE_CLASS` | the class-aware cue: mail that needs an act is cued at once, and routine mail is held up to the cue window (300 s), so a seat that reads it first gets no cue for it. On when unset for the seat whose `DIRECTOR_GLOBAL_ROLE` is `director`, off when unset for every other seat; `1` turns it on and any other value, `0` included, turns it off. An `AGREE` counts as routine unless its body has a `GATE`, `Pre-GATE` or `WORD` line, it sets `wake: now`, or its `reply_by` has passed or cannot be read; such a routine `AGREE` does not use up the ask, so the answer after it is still cued at once. Held mail whose `reply_by` passes is cued on the next poll, not at the window's end. The drain's `proposed_tier` reads the same rule on every seat, cue or no cue |
 
 The presence watch. Off unless `DIRECTOR_PRESENCE_WATCH` is `1` and the seat holds the
 global director role; with it on the shim offers `cancel_held` and holds some global
@@ -250,12 +263,29 @@ and the job is not scheduled by this command.
    "this shim reached the bus and its presence bucket within the last tick",
    so a seat with a dead bus stops beating while its statusline does not. The
    request is `{"method":"bus.beat","params":{"session_key":...,"session_token":...,"source":"director-shim"}}`
-   (pinned by `cmd/director-mcp/testdata/bus-beat-request.json`). With a key
+   (pinned by `cmd/director-mcp/testdata/bus-beat-request.json`). The `session_key`
+   is sent as `workspace/name` (director#836), and as the bare name when
+   `MARVEL_WORKSPACE` is not set. With a key
    absent the feed is off and one log line names the absent keys, never a
    value. A marvel that answers `unknown method` turns it off for the life of
    the process, with one log line. Any other failure is logged on the
    transition only and retried on the next tick; a daemon still adopting
    (`starting`) is retried silently. The token never reaches a log.
+   When the broker refuses the shim's credential, the connection ends and the
+   shim probes with a bare dial, re-reading the password file each try, for up to
+   5 minutes, then exits with status 1 (director#835, director#837). Just before
+   it exits it sends one final `bus.beat` with `"refused":true` and a `cause`
+   from two fixed codes, never an error's text: `credential-repaired` when a
+   probe dial was accepted, so the repaired file would connect, and
+   `credential-refused` when the 5 minute bound ended with the credential still
+   refused (pinned by `cmd/director-mcp/testdata/bus-beat-refused-request.json`,
+   which carries the second). A plain beat carries neither field. A final beat
+   that cannot be sent is logged in one line, and the shim still exits 1.
+   Only the long-lived shim does this. A one-shot or reader subcommand
+   (`ask-reader`, `asks`, `unread`, `roster`, `dossier`, `global-advance`) and
+   `--preflight` whose connection closes on a refused credential print the
+   error on stderr and exit 1 at once, with no probe and no final beat, so a
+   command-line call can never cause a seat to be shifted.
 5. Log `connected to <url> as agent://<team>/<id> instance <ulid> in
    workspace <ws>`, then serve.
 
@@ -356,22 +386,73 @@ none. A listed tier means a read of it returned mail or came back empty without
 an error, not that the hub answered: across a leaf link an unanswered pull also
 looks empty.
 
-An empty poll also carries `expired_unread` when the local inbox stream has
-aged past this seat's last read position: mail for the seat inside that gap may
-have expired unread, so the quiet is not proof of no mail. It is a window of
-stream sequences and not a count, because the gap also holds other seats'
-mail, and it is reported once per gap. An idle seat in a busy fleet sees it
-whether or not any of its own mail was lost. A sender whose ask went
-unanswered resends.
+An empty poll also carries `expired_unread` when the local inbox stream has aged
+past this seat's position: mail for the seat inside that gap may have expired
+unread, so the quiet is not proof of no mail. A seat can read the local inbox
+through several durables (its own subject's, its role's and, for a while, a
+predecessor's). The position is the later of two points: the lowest
+last-delivered sequence among them as of the shim's last look, and the end of
+the stream when all of them were last seen with nothing waiting. The shim looks
+on empty polls, as a poll returns (bounded at 500 ms a tier), and on its inbox
+samples (the cue watcher's, or the heartbeat's). A look compares the position
+with the stream before it moves it, so mail delivered later cannot hide an
+earlier loss: a gap a look finds is kept, and the next poll reports it, with
+mail or without, whatever has been read since. A caught-up seat is not warned
+when only other seats' mail ages out. The window is a range of stream sequences
+and not a count, because the gap also holds other seats' mail, and it is
+reported once per gap. The position is taken back when a predecessor's durable
+is taken on, and starts again when the stream has been deleted and made again. A
+sender whose ask went unanswered resends.
+
+Limits. The position and a recorded loss are kept in memory. After a restart the
+shim compares the stream with its predecessor's last acked sequence (the lower
+one of a role seat's), so a loss is still not reported when a later message had
+been delivered and acked past it, or when no predecessor position survives (none
+was ever acked, its durable is gone after 8 days, or `DIRECTOR_START` replaced
+it). The same comparison warns once after a restart although nothing was lost
+when the seat's last own mail is older than the stream's max age and only
+others' mail came since. After a crash, or while the old session still runs, a
+seat restarted before the old presence row lapses carries no floor, so mail that
+expired before the restart is not reported. A seat with a role can be warned
+although it lost nothing, since an idle durable has delivered nothing; that
+repeats only while the seat is never seen with nothing waiting on any durable,
+as with mail left unmarked for days in handled mode. If the inheritance of a
+predecessor's mail runs out while late mail for it still waits, the next sample
+can cover it. A stream deleted and restored with no other stream seen in between
+keeps its creation time, so nothing resets, and a restore to a shorter range can
+hide losses until it passes the old position. Where another stream was seen in
+between, the restored one can give one false warning. Mail handed back after a
+cancelled wait counts as read, so if it expires before the next poll nothing says
+so. A recorded loss is forgotten once a reply carries it, so it is lost when that
+reply is never read, as on a cancel that crosses the reply.
 
 With global mode on, an empty poll also carries `global_expired_unread` when
 the hub stream this seat reads (`GLOBAL_TO_<cluster>`, or `GLOBAL_TO_DIRECTOR`
-for the director) has aged past the seat's last read position there. It reads
+for the director) has aged past the seat's position there. It reads
 the same way: a window of stream sequences, not a count, reported once per
 gap, with the stream's max age in the text. It uses only the seat's own
 consumer info and the stream's info, so it needs no consumer listing, and a
-read that fails adds nothing. The sender's side of a global send is not
-covered.
+read that fails adds nothing. With the FOR filter on, an inbox sample where
+all the waiting global mail is mail the filter drops also counts as caught up.
+Deciding that lists the waiting mail, at most once every 30 s, or 5 s after a
+listing that could not decide. The filter is asked again, with a fresh roster,
+about every dropped message that coverage stands for, once nothing waits and
+whenever the coverage is what hides a gap. Coverage becomes permanent only once
+nothing waits and all are still dropped; otherwise, or if the roster cannot be
+read, the loss is reported. A message naming a seat that has since left the
+roster sends the director the notice then, and is reported when it cannot be
+sent. The record holds at most 1000 messages, nothing past it counts as covered,
+and it is kept in memory, so a restarted process covers none of it. The cost is
+that a seat can be warned about mail that was never its own, when the roster
+changes or cannot be read after the mail expired and before that look. With the
+cue running that is about one 2 s poll; a seat that samples nothing looks only at
+its next poll, which can be hours later. A roster row that goes and returns
+between two looks is not seen, so mail that expired while it was gone is not
+reported. Coverage is also taken back when anything counts as waiting; after it
+is taken back the next sample may list at once, for example each time the seat's
+own mail arrives and is read while dropped mail waits. Mail kept for the seat
+because its failure notice could not be sent counts as waiting. The sender's side
+of a global send is not covered.
 
 With global mode on, the poll first takes a message already waiting, from
 the tier whose turn it is and then the other, flipping the turn every call,
@@ -482,14 +563,34 @@ tier. The count moves when a pull drops mail, never when `inbox_summary` runs, w
 reads without pulling and so still lists FOR-other mail that no pull has reached.
 The field never carries the variable's value.
 
+A session with a global tier also gets `cue_counts.doubts`: how often the cue's own
+poll met a doubt while subtracting the FOR filter's drops from the global count.
+It is a diagnostic, and nothing reads it to decide a count, a cue or a cache. The
+counts live in memory since the shim started, and the field is absent with no
+global tier. The presence beat's and the drain's reads are not counted, except
+that the reason a beat's count was stored for is counted once, by the first poll
+that reads it. A read of a stored count moves at most one key; one peek can move
+`maybe_consumed` and a roster key together. It always carries six keys:
+
+| Key | Counts |
+|---|---|
+| `peek_error` | a peek that failed, so the durable's whole number was counted |
+| `peek_full` | a peek that returned its whole limit, so the whole number was counted |
+| `roster_deadline` | a peek that delivered a message the roster could not place, after the shared read deadline had passed |
+| `roster_unread` | the same before the deadline: the roster could not be read, or did not place the name |
+| `maybe_consumed` | a peek where listed messages the durable no longer counts cancelled drops |
+| `cached_doubt` | a later read of a stored full-limit count, answered with no peek |
+
+A failed off-roster notice keeps its message counted and moves no key.
+
 ```json
 {
   "summary": {
     "total": 31,
-    "by_sender": { "seat-a@aae-orc": 12, "director@aae-orc": 1 },
+    "by_sender": { "seat-a@example-orc": 12, "director@example-orc": 1 },
     "by_performative": { "INFORM": 28, "REQUEST": 2, "QUERY": 1 },
     "flagged": [
-      { "tier": "local", "sequence": 433, "message_id": "01M3...", "sender": "seat-b@aae-orc",
+      { "tier": "local", "sequence": 433, "message_id": "01M3...", "sender": "seat-b@example-orc",
         "performative": "INFORM", "reasons": ["awaits a reply"],
         "excerpt": "New seat up, holding for director instructions." }
     ],
@@ -522,7 +623,7 @@ No arguments. Result:
   "count": 2,
   "present": [
     { "agent_id": "operator", "instance": "01M2JJ8R...", "pid": 42657,
-      "state": "busy", "team": "ops", "workspace": "aae-orc", "ts": "2026-09-15T19:50:00Z" }
+      "state": "busy", "team": "ops", "workspace": "example-orc", "ts": "2026-09-15T19:50:00Z" }
   ]
 }
 ```
@@ -963,8 +1064,8 @@ recreated and the original error, if any, is the warning.
 
 ## Envelope v1
 
-The wire format is the director envelope from
-`aae-orc/docs/design/director-envelope-and-adapter-events.md` section 2,
+The wire format is the director envelope from the envelope design, section 2,
+which is not published in this repository,
 validated in the shim with `sender.principal` null (the identity plane
 attaches it later). The JSON Schema marvel generates its Go types from is
 the same contract (`schema.arcaven.com`).
@@ -976,7 +1077,7 @@ the same contract (`schema.arcaven.com`).
   "correlation_id": "task:aae-orc-spbc",
   "conversation_id": "cid-01JZWIRE0001TESTMSGREQUEST01",
   "in_reply_to": null,
-  "sender": { "agent_id": "reviewer-a", "role": "reviewer", "workspace": "aae-orc",
+  "sender": { "agent_id": "reviewer-a", "role": "reviewer", "workspace": "example-orc",
               "session": "uuid-abc", "principal": null },
   "recipient": { "address": "agent://ops/operator", "team": "ops" },
   "performative": "REQUEST",

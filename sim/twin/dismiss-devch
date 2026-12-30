@@ -12,10 +12,27 @@ and waits for a key. The operator ruled on 2026-11-09 that the launcher may pres
 option 1 itself (aae-orc-d3rel, route R4). This is a separate file so the launchers
 keep naming no keystroke tool (verify-director-session.sh checks that).
 
-  dismiss-devch --pane <tmux-target> [--tmux-arg ARG ...]
+  dismiss-devch --pane <tmux-target> [--tmux-arg ARG ...] [--failed-file PATH] [--seat NAME]
 
-It captures the pane every DIRECTOR_DEVCH_POLL seconds (default 0.5) for at most
-DIRECTOR_DEVCH_DEADLINE seconds (default 90) and classes each capture:
+It captures the pane (joined lines, tmux capture-pane -J, so a long launcher line that
+wraps is one line) every DIRECTOR_DEVCH_POLL seconds (default 0.5) and classes each capture.
+Its clock starts when claude has drawn something. The last line the launcher prints before
+it execs claude is always its banner, "cast-launch: <session> -> role/...". Claude has drawn
+when there is non-blank text below the last banner on the screen, or when the banner was seen
+and is no longer on it and the screen has some text on it (a redraw or scroll that left a blank
+screen does not count). Until then claude has not
+started, there is nothing to answer, and the helper keeps polling and presses nothing, for at
+most DIRECTOR_DEVCH_STARTUP seconds (default 600), plus the one composer check at the ceiling, which may
+run up to CALL_TIMEOUT (10 s) past it. Whatever else the launcher printed above
+the banner, or a banner cut off at the top of the pane, does not count. From the first capture
+that shows claude has drawn, it gives up after DIRECTOR_DEVCH_DEADLINE seconds (default 90). On a
+host where claude took longer than 90 s to draw its first screen, the old single deadline ran
+out on the preflight line, before the prompt existed (director#841). It checks for an empty
+composer after claude has drawn, and once more at the startup ceiling.
+
+A capture that fails is not a blank screen: it is counted, and after UNREADABLE_LIMIT in a row
+the helper gives up and says the pane could not be read, instead of polling a dead pane to
+the ceiling.
 
   DIALOG    the lines below, whole, in order, with option 1 carrying the cursor mark,
             and nothing after option 2 but blank lines and key hints: press once.
@@ -32,7 +49,9 @@ dialog to go and composer-check to read an empty composer. It never sends a seco
 If the key did nothing it says so (exit 3), so a wrong key is reported, not retried.
 
 Every capture and composer-check call is bounded by CALL_TIMEOUT (10 s) and by the
-time the current wait has left, so a hung tmux cannot outlive the deadline. A capture
+time the current wait has left (the startup ceiling until claude has drawn, the deadline
+after), so a hung tmux cannot outlive either. The one exception is the composer check at the
+startup ceiling: it gets a fresh CALL_TIMEOUT, so it may end up to 10 s past the ceiling. A capture
 or composer-check that times out reads as "not this screen". The one send-keys runs
 under CALL_TIMEOUT alone, so a dialog seen near the deadline still gets its key; one
 that times out is exit 4, reported with the limit it ran under, and the key is never
@@ -41,20 +60,33 @@ sent a second time.
 Exit codes: 0 done, 1 gave up, 2 text did not match, 3 pressed but not confirmed,
 4 the key could not be sent.
 
-The key is NOT yet measured against a real prompt: the digit below is what
-composer-check's menu takes, and the first real cue-seat cast will show whether this
-dialog takes it. PRESS_KEY is the one place to change if it does not.
+Every give-up the helper reports (exit 1 to 4) is also written as one line to the file named by
+--failed-file (the launcher passes devch-failed.log beside the spawn log). That file is a log of
+helper give-ups whose panes need a look, not a complete list of seats left on the prompt: a helper
+that was killed, a helper that was never armed, a write that failed, and a line nobody cleared are
+not in it. Two exits reuse the codes above and are not written: a bad DIRECTOR_DEVCH_* value ends
+in a traceback with exit 1, and a bad argument ends in argparse's usage error with exit 2. Exit 1
+also covers a trust or login screen. The line is "<UTC time> seat=<name> exit=<n> <the same message>", on one line.
+Nothing is written for exit 0.
+
+The key is Enter. Director measured it on a corporate seat on 2026-12-17: with the cursor on
+option 1, a typed 1 left the dialog unchanged three seconds later, and Enter passed it. Enter
+confirms whatever is highlighted, so the helper sends it only when option 1 carries the cursor
+and option 2 does not; with the cursor on option 2, on neither or on both, the text is a
+mismatch (exit 2, no key). PRESS_KEY is the one place the key is named.
 """
 import argparse
 import os
+import re
 import signal
 import subprocess
 import sys
 import time
 
-# The one key pressed on option 1. A digit, never Enter: a digit does nothing on a
-# screen that is not the dialog, while Enter would submit whatever is in a composer.
-PRESS_KEY = "1"
+# The one key pressed to take option 1. Enter, because a typed 1 does not pass the real dialog. Enter
+# would submit a composer's text if the dialog were gone by the time it lands, so it is sent only on a
+# screen that classify() has just read as the whole dialog with the cursor on option 1.
+PRESS_KEY = "Enter"
 
 # The longest any one tmux or composer-check call may run, in seconds. A call is
 # also cut short by the time its wait has left, except the one key press, which runs
@@ -66,11 +98,28 @@ CHANNELS = "Channels: server:director"
 OPTION1 = "1. I am using this for local development"
 OPTION2 = "2. Exit"
 CURSOR_MARKS = "❯>›►▶"  # the highlighted option starts with one of these
-HINT_WORDS = ("Enter to confirm", "Esc")
-
-
-def say(msg):
-    print(msg, flush=True)
+# The hint line under the dialog, whole, as claude drew it. The wording depends on the claude version:
+# 2.1.310 draws "Enter to confirm", a middle dot and "Esc to cancel" (marvel's captured sample), and a
+# corporate seat on 2026-12-17 drew the same words in lower case. The separator is U+00B7. It is the
+# only line that may follow option 2; any other line there is a mismatch.
+HINT_LINES = (
+    "enter to confirm \u00b7 esc to cancel",
+    "Enter to confirm \u00b7 Esc to cancel",
+)
+# The explanatory lines the dialog shows between its title and its channels line. Nothing else may
+# sit there but blank lines.
+EXPLAIN = (
+    "--dangerously-load-development-channels is for local channel development",
+    "only. Do not use this option to run channels you have downloaded off the",
+    "internet.",
+    "Please use --channels to run a list of approved channels.",
+)
+EXPLAIN_TEXT = " ".join(" ".join(EXPLAIN).split())
+# The last line the launcher prints before it execs claude (cast-launch.sh): its banner. What
+# the launcher printed above it varies (notices, slice.sh's stderr, tool errors it survives).
+BANNER = re.compile(r"^cast-launch: \S+ -> role/")
+# Captures that fail this many times in a row end the wait: the pane is gone or tmux is dead.
+UNREADABLE_LIMIT = 5
 
 
 def norm(line):
@@ -78,7 +127,12 @@ def norm(line):
 
 
 def classify(text):
-    """Return ("dialog" | "mismatch" | "other", detail)."""
+    """Return ("dialog" | "mismatch" | "other", detail).
+
+    The dialog is one block: the title, then only blank lines and the EXPLAIN lines, then the
+    channels line, then only blank lines, then option 1 with option 2 on the very next line.
+    A line of anything else between those anchors is a mismatch, so a screen that merely holds
+    the four anchor lines apart gets no key. What may follow option 2 is checked below."""
     lines = text.splitlines()
     titles = [i for i, ln in enumerate(lines) if norm(ln) == TITLE]
     if not titles:
@@ -94,11 +148,23 @@ def classify(text):
         i = j
     if not (at["channels"] < at["option1"] < at["option2"]):
         return "mismatch", "the lines are out of order"
-    tail = [ln for ln in lines[at["option2"] + 1:] if ln.strip()]
-    if any(not any(w in ln for w in HINT_WORDS) for ln in tail):
-        return "other", "text after option 2"
+    # The explanation is compared as text, not line by line, so a pane of another width, which wraps
+    # it at other points, still reads as the dialog; a subset, a repeat or a foreign line does not.
+    block = " ".join(" ".join(norm(lines[k]) for k in range(titles[0] + 1, at["channels"]) if lines[k].strip()).split())
+    if block != EXPLAIN_TEXT:
+        return "mismatch", "the text between the title and the channels line is not the dialog's explanation: " + repr(block)
+    for k in range(at["channels"] + 1, at["option1"]):
+        if lines[k].strip():
+            return "mismatch", "an unexpected line between the channels line and option 1: " + repr(lines[k].strip())
+    if at["option2"] != at["option1"] + 1:
+        return "mismatch", "a line between option 1 and option 2: " + repr(lines[at["option1"] + 1].strip())
+    for ln in lines[at["option2"] + 1:]:
+        if ln.strip() and ln.strip() not in HINT_LINES:
+            return "mismatch", "an unexpected line after option 2: " + repr(ln.strip())
     if lines[at["option1"]].strip()[:1] not in CURSOR_MARKS:
         return "mismatch", "option 1 is not highlighted"
+    if lines[at["option2"]].strip()[:1] in CURSOR_MARKS:
+        return "mismatch", "option 2 is highlighted too: Enter would choose between them"
     return "dialog", ""
 
 
@@ -144,7 +210,7 @@ class Pane:
     def capture(self):
         # None when the capture timed out or failed: the screen is then unknown,
         # which is not the same as a screen with no dialog on it.
-        rc, out, _ = run_bounded(["tmux", *self.tmux_args, "capture-pane", "-p", "-t", self.pane],
+        rc, out, _ = run_bounded(["tmux", *self.tmux_args, "capture-pane", "-p", "-J", "-t", self.pane],
                                  self.limit())
         return out if rc == 0 else None
 
@@ -164,11 +230,47 @@ class Pane:
         return rc == 0
 
 
-def first_line(text):
-    for ln in text.splitlines():
+def banner_split(text):
+    """Return (seen, below): whether a banner line is on the screen, and the lines under the last one.
+
+    With no banner, below is every line of the screen.
+    """
+    lines = text.splitlines()
+    at = [i for i, ln in enumerate(lines) if BANNER.match(ln.strip())]
+    if not at:
+        return False, lines
+    return True, lines[at[-1] + 1:]
+
+
+def first_below(text):
+    """The first non-blank line under the last banner, or on the screen when there is no banner."""
+    for ln in banner_split(text)[1]:
         if ln.strip():
             return ln.strip()
     return "(blank)"
+
+
+def note_failure(path, seat, rc, msg):
+    """Append one line for a non-zero exit. A write that fails changes nothing else."""
+    if not path or rc == 0:
+        return
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    one_line = " ".join(msg.split())
+    try:
+        with open(path, "a") as f:
+            f.write("%s seat=%s exit=%d %s\n" % (stamp, seat or "unknown", rc, one_line))
+    except OSError:
+        pass
+
+
+def last_line(text):
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return lines[-1] if lines else "(blank)"
+
+
+def failures(failed, captures):
+    """A suffix for a give-up line when some captures failed, so a hung tmux is not read as a blank pane."""
+    return "; %d of %d captures failed" % (failed, captures) if failed else ""
 
 
 def find_checker():
@@ -189,36 +291,81 @@ def main():
     ap = argparse.ArgumentParser(prog="dismiss-devch")
     ap.add_argument("--pane", required=True)
     ap.add_argument("--tmux-arg", action="append", default=[])
+    ap.add_argument("--failed-file", default="")
+    ap.add_argument("--seat", default="")
     a = ap.parse_args()
+    seat = a.seat or os.environ.get("MARVEL_SESSION", "")
+
+    def say(msg, rc=0):  # report on stdout, and into the failed file for a non-zero exit
+        print(msg, flush=True)
+        note_failure(a.failed_file, seat, rc, msg)
+    return run(a, say)
+
+
+def run(a, say):
     deadline = float(os.environ.get("DIRECTOR_DEVCH_DEADLINE", "90"))
+    startup = float(os.environ.get("DIRECTOR_DEVCH_STARTUP", "600"))
     poll = float(os.environ.get("DIRECTOR_DEVCH_POLL", "0.5"))
     after = float(os.environ.get("DIRECTOR_DEVCH_AFTER", "15"))
     checker = find_checker()
     pane = Pane(a.pane, a.tmux_arg, CALL_TIMEOUT)
 
-    start = time.monotonic()
-    pane.until = start + deadline
+    begin = time.monotonic()
+    start = None  # when claude first drew something; the deadline runs from here
+    pane.until = begin + startup
     last = ""
+    banner_seen = False
+    unreadable = 0
+    captures = 0
+    failed = 0
     while True:
-        text = pane.capture() or ""
-        last = text or last
-        kind, detail = classify(text)
-        if kind == "mismatch":
-            say("devch: dialog text did not match, pressing nothing: " + detail)
-            return 2
-        if kind == "dialog":
-            break
-        if pane.composer_empty(checker):
-            say("devch: composer reached, no dialog seen")
-            return 0
-        if time.monotonic() - start >= deadline:
-            say("devch: gave up after %g s, last screen was %s" % (deadline, first_line(last)))
+        text = pane.capture()
+        captures += 1
+        if text is None:
+            # A failed capture is not a blank screen. Count it, and stop when the pane stays unreadable.
+            unreadable += 1
+            failed += 1
+            if unreadable >= UNREADABLE_LIMIT:
+                say("devch: gave up, the pane could not be read (%d captures in a row failed)" % unreadable, 1)
+                return 1
+        else:
+            unreadable = 0
+            last = text
+            seen, below = banner_split(text)
+            banner_seen = banner_seen or seen
+            drawn = (seen and any(ln.strip() for ln in below)) or \
+                (banner_seen and not seen and any(ln.strip() for ln in text.splitlines()))
+            if start is None and drawn:
+                start = time.monotonic()
+                pane.until = start + deadline
+            kind, detail = classify(text)
+            if kind == "mismatch":
+                say("devch: dialog text did not match, pressing nothing: " + detail, 2)
+                return 2
+            if kind == "dialog":
+                break
+            if start is not None and pane.composer_empty(checker):
+                say("devch: composer reached, no dialog seen")
+                return 0
+        if start is None and time.monotonic() - begin >= startup:
+            # The banner may have gone unseen (a slow helper start, failed captures in that window), so
+            # a seat that reached its composer is not logged as a give-up: one check before it writes.
+            pane.until = time.monotonic() + CALL_TIMEOUT
+            if pane.composer_empty(checker):
+                say("devch: composer reached, no dialog seen")
+                return 0
+            say("devch: gave up after %g s, claude had drawn nothing past the launcher output (last line: %s)%s"
+                % (startup, last_line(last), failures(failed, captures)), 1)
+            return 1
+        if start is not None and time.monotonic() - start >= deadline:
+            say("devch: gave up after %g s, last screen was %s%s"
+                % (deadline, first_below(last), failures(failed, captures)), 1)
             return 1
         time.sleep(poll)
 
     ok, err = pane.press(PRESS_KEY)
     if not ok:
-        say("devch: sending the key failed: " + err)
+        say("devch: sending the key failed: " + " ".join(err.split()), 4)
         return 4
     say("devch: pressed " + PRESS_KEY + " on option 1")
 
@@ -238,11 +385,11 @@ def main():
             break
         time.sleep(poll)
     if not read_any:
-        say("devch: the screen could not be read after the press")
+        say("devch: the screen could not be read after the press", 3)
     elif still_shown:
-        say("devch: dialog still shown after the press")
+        say("devch: dialog still shown after the press", 3)
     else:
-        say("devch: dialog gone but the composer was not reached")
+        say("devch: dialog gone but the composer was not reached", 3)
     return 3
 
 

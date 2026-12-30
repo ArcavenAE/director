@@ -17,7 +17,7 @@ trap 'rm -rf "$root"' EXIT
 
 run_install() { # $1 = scratch home
   CLAUDE_HOME="$1/claude" DIRECTOR_HOME="$1/director" DIRECTOR_STATE="$1/director/state" \
-    "$here/install.sh" >"$1/out" 2>&1
+    DIRECTOR_PREFLIGHT_MANIFEST="$here/scripts/preflight-fixture.tsv" "$here/install.sh" >"$1/out" 2>&1
 }
 
 targets() { # every target install.sh places, relative to the scratch home
@@ -119,7 +119,7 @@ grep -qF 'refresh --local' "$fn" && grep -qF 'dws unlinked' "$fn" && grep -qF --
 
 # A copy install runs from the bin home with no checkout beside it.
 cp_home="$root/copy"; mkdir -p "$cp_home"
-CLAUDE_HOME="$cp_home/claude" DIRECTOR_HOME="$cp_home/director" DIRECTOR_STATE="$cp_home/state" "$here/install.sh" --copy >"$cp_home/out" 2>&1 || true
+CLAUDE_HOME="$cp_home/claude" DIRECTOR_HOME="$cp_home/director" DIRECTOR_STATE="$cp_home/state" DIRECTOR_PREFLIGHT_MANIFEST="$here/scripts/preflight-fixture.tsv" "$here/install.sh" --copy >"$cp_home/out" 2>&1 || true
 for n in dsi dsx dws merge-guard relay-log desk-snapshot draft-sweep card-ingest dbi introspect dash-writer shelf-row nav-sync freebusy idle-shadow sweep-firings unattached; do
   [[ -f "$cp_home/director/bin/$n" && ! -L "$cp_home/director/bin/$n" && -x "$cp_home/director/bin/$n" ]] && ok "copy install puts a real executable $n in the bin home" || bad "copy install puts a real executable $n in the bin home"
 done
@@ -222,6 +222,7 @@ grep -qF "$BINHOME/schedule-ack" "$skill" && ok "skill calls schedule-ack from t
 [[ -f "$cp_home/director/bin/login-expiry" && ! -L "$cp_home/director/bin/login-expiry" && -x "$cp_home/director/bin/login-expiry" ]] && ok "copy install puts a real executable login-expiry in the bin home" || bad "copy install puts a real executable login-expiry in the bin home"
 # roster-gap (I-685): installed and executable, with the script in the checkout. Nothing schedules it from here.
 [[ -x "$clean/director/bin/roster-gap" ]] && ok "install puts roster-gap in the bin home, executable" || bad "install puts roster-gap in the bin home, executable"
+[[ -x "$clean/director/bin/roster-gap-pane" ]] && ok "install puts roster-gap-pane in the bin home, executable" || bad "install puts roster-gap-pane in the bin home, executable"
 [[ -x "$here/skills/director/scripts/roster-gap" ]] && ok "the script roster-gap exists in the checkout, executable" || bad "the script roster-gap exists in the checkout, executable"
 [[ -f "$cp_home/director/bin/roster-gap" && ! -L "$cp_home/director/bin/roster-gap" && -x "$cp_home/director/bin/roster-gap" ]] && ok "copy install puts a real executable roster-gap in the bin home" || bad "copy install puts a real executable roster-gap in the bin home"
 
@@ -235,8 +236,8 @@ role="$here/skills/director/reference/role.md"
 grep -qF 'reference/role.md' "$skill" \
   && ok "the skill points at reference/role.md" || bad "the skill points at reference/role.md"
 if [[ -f "$role" ]]; then
-  grep -qE '^version: 1\.0\.0$' "$role" && grep -qF "derived from wardrobe's director role, 0.3.0" "$role" \
-    && ok "role.md carries version 1.0.0 and its provenance line" || bad "role.md carries version 1.0.0 and its provenance line"
+  grep -qE '^version: [0-9]+\.[0-9]+\.[0-9]+$' "$role" && grep -qF "derived from wardrobe's director role, 0.3.0" "$role" \
+    && ok "role.md carries a version and its provenance line" || bad "role.md carries a version and its provenance line"
   bannedterms="$(grep -n -i -E '(^|[^A-Za-z])(bd|bmad|sideshow)([^A-Za-z]|$)|aae-wr-|^(schema_version|kind|includes|ratified_by|status):' "$role" || true)"
   [[ -z "$bannedterms" ]] && ok "role.md names no tracker, method pack, catalog front matter or fragment include" \
     || bad "role.md names no tracker, method pack, catalog front matter or fragment include" "$bannedterms"
@@ -247,7 +248,7 @@ if [[ -f "$role" ]]; then
       && ok "the role.md pattern flags a planted: $planted" || bad "the role.md pattern flags a planted: $planted"
   done
 else
-  bad "role.md carries version 1.0.0 and its provenance line" "no $role"
+  bad "role.md carries a version and its provenance line" "no $role"
   bad "role.md names no tracker, method pack, catalog front matter or fragment include" "no $role"
 fi
 

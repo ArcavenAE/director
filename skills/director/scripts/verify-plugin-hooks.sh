@@ -22,6 +22,7 @@
 #
 # Usage: skills/director/scripts/verify-plugin-hooks.sh   Exit nonzero on any miss.
 set -euo pipefail
+export DIRECTOR_HOOK_SESSION=1  # the hook speaks only in the director session (standing-hook guard)
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 T="$here/plugin/director"
@@ -68,7 +69,7 @@ got="$( [[ -d "$T" ]] && (cd "$T" && find . \( -type f -o -type l \) | LC_ALL=C 
 # --- each command finds its script through the plugin root ------------------------------------------------------
 run_cmd() { # run_cmd <name> <command> : the command as Claude Code runs it, plugin root set, scratch state
   local rc=0
-  env -i HOME="$root/home" TMPDIR="$root/tmp" PATH=/usr/bin:/bin LANG=C CLAUDE_PLUGIN_ROOT="$T" DIRECTOR_STATE="$root/state" \
+  env -i HOME="$root/home" TMPDIR="$root/tmp" PATH=/usr/bin:/bin LANG=C DIRECTOR_HOOK_SESSION=1 CLAUDE_PLUGIN_ROOT="$T" DIRECTOR_STATE="$root/state" \
     DWS_TEST_CLOCK=1 DWS_NOW=2026-11-18T12:00:00Z sh -c "$2" >"$root/$1.out" 2>"$root/$1.err" </dev/null || rc=$?
   printf '%s' "$rc" >"$root/$1.rc"
 }

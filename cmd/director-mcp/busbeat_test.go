@@ -483,3 +483,34 @@ func TestAHungMarvelCannotHoldTheHeartbeatPastTheBeatLimit(t *testing.T) {
 		t.Fatal("the heartbeat goroutine is still held by a marvel that never answers")
 	}
 }
+
+// marvel keys a session as workspace/name (api.Session.Key), and ctx-forward
+// sends that joined form. A bare MARVEL_SESSION finds no session, so marvel
+// refuses the beat with "resource not found" (ArcavenAE/marvel#1525).
+func TestABeatKeysTheSessionAsWorkspaceSlashName(t *testing.T) {
+	f := newFakeMarvel(t)
+	_, logf := newBeatLog()
+	env := beatEnv(f)
+	env["MARVEL_WORKSPACE"] = "ws"
+	bb := newBusBeat(envOf(env), logf)
+	bb.send(context.Background())
+	if f.count() != 1 {
+		t.Fatalf("requests = %d, want 1", f.count())
+	}
+	if got := f.reqs[0].Params.SessionKey; got != "ws/sess-1" {
+		t.Fatalf("session_key = %q, want %q (workspace/name, as the store keys it)", got, "ws/sess-1")
+	}
+}
+
+func TestABeatWithNoWorkspaceKeepsTheBareSessionName(t *testing.T) {
+	f := newFakeMarvel(t)
+	_, logf := newBeatLog()
+	bb := newBusBeat(envOf(beatEnv(f)), logf)
+	bb.send(context.Background())
+	if f.count() != 1 {
+		t.Fatalf("requests = %d, want 1", f.count())
+	}
+	if got := f.reqs[0].Params.SessionKey; got != "sess-1" {
+		t.Fatalf("session_key = %q, want the bare %q when no workspace is set", got, "sess-1")
+	}
+}

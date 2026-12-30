@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -386,5 +387,67 @@ func TestASilentConsumerDoesNotStallTheCatchupReads(t *testing.T) {
 	}
 	if ok {
 		t.Errorf("waitingNow with a silent consumer reports %d as read, want not ok", n)
+	}
+}
+
+// A heartbeat tick must not write a presence state older than a set_presence
+// that landed during the tick (director#866). The tick reads the state first and
+// does its slow work (broker lookups, the pending samples) before it writes, so
+// a set_presence busy in that gap was overwritten with the state the tick had
+// read. The seam holds a tick after that work and before its write; no sleep
+// decides the order.
+func TestAHeartbeatTickDoesNotOverwriteASetPresenceThatLandedDuringIt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := startScratchServer(t)
+	provision(t, ctx, url)
+	seat := caConnect(t, ctx, url, "sup", "")
+
+	var armed atomic.Bool
+	reached := make(chan struct{}, 8)
+	release := make(chan struct{})
+	seat.hbBeforeWrite = func() {
+		if !armed.Load() {
+			return
+		}
+		reached <- struct{}{}
+		<-release
+	}
+	runHeartbeat(t, ctx, seat, 40*time.Millisecond)
+
+	// The seat is idle: the heartbeat's next tick reads idle.
+	if _, err := toolWait(ctx, seat, json.RawMessage(`{"timeout_seconds":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if !waitFor(5*time.Second, func() bool { return presenceStateOf(t, ctx, seat) == "idle" }) {
+		t.Fatalf("setup: presence reads %q, want idle", presenceStateOf(t, ctx, seat))
+	}
+
+	armed.Store(true)
+	select {
+	case <-reached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("setup: no heartbeat tick reached the seam")
+	}
+	// A tick is now held after it read idle. set_presence busy lands in the gap.
+	if _, err := toolPresence(ctx, seat, json.RawMessage(`{"state":"busy"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := presenceStateOf(t, ctx, seat); got != "busy" {
+		t.Fatalf("setup: right after set_presence busy presence reads %q, want busy", got)
+	}
+	release <- struct{}{} // the held tick writes
+	// The next tick stops at the seam before its own write, so the held tick's
+	// write is the last one on the row when this read happens.
+	select {
+	case <-reached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("setup: the tick after the held one did not reach the seam")
+	}
+	got := presenceStateOf(t, ctx, seat)
+	armed.Store(false)
+	close(release)
+	if got != "busy" {
+		t.Errorf("a heartbeat tick that began before set_presence busy left presence at %q, want busy", got)
 	}
 }

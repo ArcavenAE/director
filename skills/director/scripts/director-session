@@ -45,7 +45,9 @@
 #                       Not combined with --own-config.
 #   --harness NAME      with --marvel-role: claude (the default) or codex. codex
 #                       has no channel flag, so codex with --receiver or --channel
-#                       is refused.
+#                       is refused. opencode, crush and goose, which dsi inventories,
+#                       are refused with "not started by this script: no launcher";
+#                       any other name is refused as one dsi does not inventory.
 #   -h, --help          this text.
 #
 # The channel server name, in the default mode: read from your Claude config
@@ -80,6 +82,11 @@ set -euo pipefail
 # config bakes that identity gets no mark and so no director shim.
 export DIRECTOR_ROLE_MARK=$$
 
+# The hook marker (standing-hook's guard): set only for the director's own launch, which is the default mode or
+# --own-config director, and unset for every seat launch, so a seat never inherits it from a director shell.
+# DIRECTOR_ROLE_MARK cannot be the guard: every launch above sets it.
+unset DIRECTOR_HOOK_SESSION
+
 usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//'; }
 
 own_id=""; receiver=0; channel=0; req_root=0; marvel_role=0; harness=""
@@ -110,9 +117,12 @@ if [[ $marvel_role -eq 1 && -n "$own_id" ]]; then
   echo "director-session: --marvel-role takes its id from the seat's env, so it is not combined with --own-config" >&2; exit 1
 fi
 harness="${harness:-claude}"
+# verify-director-session.sh reads the refused names below and dsi's ADAPTERS table, and misses on a name in one and not the other.
 case "$harness" in
   claude|codex) ;;
-  *) echo "director-session: --harness is claude or codex, not '$harness'" >&2; exit 1;;
+  opencode|crush|goose)
+    echo "director-session: --harness $harness is not started by this script: it has no launcher here (dsi inventories $harness, but this script starts only claude and codex)" >&2; exit 1;;
+  *) echo "director-session: --harness '$harness': dsi does not inventory it, and this script starts only claude and codex" >&2; exit 1;;
 esac
 command -v "$harness" >/dev/null 2>&1 || { echo "director-session: $harness is not on PATH" >&2; exit 1; }
 
@@ -223,6 +233,14 @@ chan_args=()
 announce_channel() {
   echo "director-session: channel flag ON, server:$1. Claude Code will show one prompt at startup to confirm development channels; this launcher does not answer it, you do." >&2
 }
+
+if [[ $marvel_role -eq 0 && ( -z "$own_id" || "$own_id" == director ) ]]; then
+  export DIRECTOR_HOOK_SESSION=1
+else
+  # DIRECTOR_PRESENCE_WATCH=1 also opens standing-hook's guard, and the director's own shell sets it. The director's
+  # launch keeps it as it came (this script neither sets nor clears it there); every other launch drops an inherited one.
+  unset DIRECTOR_PRESENCE_WATCH
+fi
 
 if [[ $marvel_role -eq 1 ]]; then
   # Marvel-role mode (director#461): a marvel role's own command, no role library.

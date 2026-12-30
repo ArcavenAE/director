@@ -11,6 +11,7 @@
 #
 # Usage: skills/director/scripts/verify-local-times.sh   Exit nonzero on any miss.
 set -euo pipefail
+export DIRECTOR_HOOK_SESSION=1  # the hook speaks only in the director session (standing-hook guard)
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 H="${STANDING_HOOK_BIN:-$here/standing-hook}"

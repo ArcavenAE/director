@@ -30,7 +30,7 @@ rep "$root/o0"
 [[ $rc == 0 && ! -s "$root/o0" ]] && ok "an empty board prints nothing" || bad "an empty board prints nothing" "$(cat "$root/o0")"
 
 # --- unaccounted: a completion with no board row --------------------------------------------------
-ask() { printf '%s\n' "$1" | "$DWS" intake --text-file - --source test; }
+ask() { printf '%s\n' "$1" | "$DWS" intake --text-file - --no-row --source test; }
 a1="$(ask 'ask one')"; a2="$(ask 'ask two')"; a3="$(ask 'ask three')"; a4="$(ask 'ask four')"; a5="$(ask 'ask five')"
 "$DWS" ask-close "$a1" --as answered --ref R-9 >/dev/null
 "$DWS" ask-close "$a2" --as carded --ref card-x >/dev/null

@@ -471,6 +471,10 @@ type globalTier struct {
 	// forFilter drops mail whose FOR line names a seat other than this one; nil when
 	// DIRECTOR_FOR_FILTER is not 1 (forfilter.go).
 	forFilter *forFilter
+	// noticed holds the ids of the messages whose off-roster notice this shim has
+	// sent (forfilter.go noticeOnce); noticeSent counts the notices it published.
+	noticed    noticeMemo
+	noticeSent atomic.Int64
 
 	// cueDrop is the cue count's last peek for a durable position
 	// (cue_filter.go).
@@ -478,6 +482,9 @@ type globalTier struct {
 	// drainDrop is the drain's own stored count (drain.go), apart from the cue's: the
 	// two key on different figures (director#733).
 	drainDrop cueFilterCache
+	// cueDoubts counts, for the cue's poll only (not the presence beat), each time leaveOutDroppedIn met a
+	// doubt and counted mail it could not rule out (cue_filter.go).
+	cueDoubts cueDoubts
 
 	// forDrops counts messages dropForeign has dropped, so a pull that came
 	// back empty only because it dropped can go on to the mail behind them.
@@ -664,6 +671,12 @@ func (g *globalTier) createGlobalDurable(ctx context.Context, cfg jetstream.Cons
 	g.noteAcked(floor)
 	if info := cons.CachedInfo(); info != nil {
 		g.noteAcked(info.AckFloor.Stream)
+		// As in seedExpiry: the predecessor's floor, where there is one.
+		pos := info.Delivered.Stream
+		if floor > 0 {
+			pos = min(pos, floor)
+		}
+		g.expiry.seed(pos)
 	}
 	g.mu.Lock()
 	g.checked = time.Now()

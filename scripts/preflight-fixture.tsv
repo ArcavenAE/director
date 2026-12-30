@@ -1,0 +1,4 @@
+# One required row that every host satisfies, so a verifier that runs install.sh under a scrubbed PATH
+# tests the install and not the host (the preflight gate itself is scripts/verify-install-preflight.sh).
+# tool, class, minimum version, version command, needed by, macOS hint, Linux hint
+bash	required	-	bash --version	test fixture	bash is part of macOS	bash is part of Linux

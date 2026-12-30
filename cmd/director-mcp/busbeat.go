@@ -36,6 +36,7 @@ const (
 
 	marvelSocketEnv    = "MARVEL_SOCKET"
 	marvelSessionEnv   = "MARVEL_SESSION"
+	marvelWorkspaceEnv = "MARVEL_WORKSPACE"
 	heartbeatTokenEnv  = "MARVEL_HEARTBEAT_TOKEN"
 	heartbeatTokenFile = "MARVEL_HEARTBEAT_TOKEN_FILE"
 )
@@ -46,7 +47,21 @@ type beatParams struct {
 	SessionKey   string `json:"session_key"`
 	SessionToken string `json:"session_token"`
 	Source       string `json:"source"`
+	// Refused and Cause are set only on the one final beat of a shim that is
+	// leaving on a refused credential (refusedexit.go); a plain beat carries
+	// neither, so its bytes are unchanged. Cause is one of the fixed codes below,
+	// never an error's text, so no credential or server message can ride on it.
+	Refused bool   `json:"refused,omitempty"`
+	Cause   string `json:"cause,omitempty"`
 }
+
+// The two cause codes of the final beat (director ruling, 2026-12-11). The probe's
+// dial was accepted, so the repaired file connects and marvel may shift the
+// seat; or the 5 minute bound ended with the credential still refused.
+const (
+	busBeatCauseRepaired = "credential-repaired"
+	busBeatCauseRefused  = "credential-refused"
+)
 
 type beatRequest struct {
 	Method string     `json:"method"`
@@ -124,6 +139,16 @@ func (bb *busBeat) log(format string, a ...any) {
 	}
 }
 
+// sessionKey is the key marvel's store uses: workspace/name, as ctx-forward
+// sends it. With no MARVEL_WORKSPACE it stays the bare session name.
+func (bb *busBeat) sessionKey() string {
+	name := bb.getenv(marvelSessionEnv)
+	if ws := bb.getenv(marvelWorkspaceEnv); ws != "" {
+		return ws + "/" + name
+	}
+	return name
+}
+
 // send makes one beat: one request on a fresh connection, 2 s at most. It
 // returns nothing; every outcome is a log line or silence.
 func (bb *busBeat) send(ctx context.Context) {
@@ -143,7 +168,7 @@ func (bb *busBeat) send(ctx context.Context) {
 	}
 	reply, err := bb.exchange(ctx, beatRequest{
 		Method: busBeatMethod,
-		Params: beatParams{SessionKey: bb.getenv(marvelSessionEnv), SessionToken: token, Source: busBeatSource},
+		Params: beatParams{SessionKey: bb.sessionKey(), SessionToken: token, Source: busBeatSource},
 	})
 	switch {
 	case err != nil:
@@ -208,4 +233,42 @@ func (bb *busBeat) ok() {
 	if was {
 		bb.log("bus beat to marvel recovered")
 	}
+}
+
+// sendRefused makes the one final beat of a shim that is leaving on a refused
+// credential, marked refused with one of the two fixed cause codes. It tries
+// once, under the beat's 2 s limit, and says a failure in one log line with the
+// token removed: the shim leaves either way, and marvel then sees only a stale
+// beat, which does not shift the seat.
+func (bb *busBeat) sendRefused(ctx context.Context, cause string) {
+	if bb == nil {
+		return
+	}
+	token := marvelToken(bb.getenv)
+	if token == "" {
+		bb.log("final bus beat not sent: the heartbeat token is empty or unreadable")
+		return
+	}
+	reply, err := bb.exchange(ctx, beatRequest{
+		Method: busBeatMethod,
+		Params: beatParams{SessionKey: bb.sessionKey(), SessionToken: token, Source: busBeatSource, Refused: true, Cause: cause},
+	})
+	switch {
+	case err != nil:
+		bb.log("final bus beat not sent: %s", strings.ReplaceAll(err.Error(), token, "<token>"))
+	case reply.Error != "":
+		bb.log("final bus beat refused by marvel: %s", strings.ReplaceAll(reply.Error, token, "<token>"))
+	}
+}
+
+// refusedBeat is what the probe calls just before it leaves, with the cause of
+// the exit: one final beat, from the process environment. A test wraps it.
+var refusedBeat = func(cause string) {
+	bb := newBusBeat(os.Getenv, func(f string, a ...any) { refusedLog(f, a...) })
+	if bb == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*busBeatTimeout)
+	defer cancel()
+	bb.sendRefused(ctx, cause)
 }

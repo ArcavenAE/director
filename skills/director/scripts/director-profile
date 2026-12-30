@@ -14,9 +14,11 @@ printed, not interpreted. Unknown keys are refused, with the key named.
 
 A [loop] table (the standing loop, slice 4) is checked and printed as loop.<key>:
 value, written as in the file. Every key is optional: state_dir, ticket_pattern and
-workspace are strings, idea_roots a list of strings, tick_interval whole minutes,
+workspace, intakes_since and roster_since are strings, idea_roots, watch_authors, watch_repos and reviewer_identities lists of
+strings, tick_interval whole minutes,
 digest_max_age whole hours, scheduler one of "none", "launchd" or "cron" (director-init --schedule
-writes it). Only director-init reads scheduler; no other script reads [loop] yet.
+writes it). director-init reads scheduler; director-tick reads tick_interval, digest_max_age and the
+three watch lists, intakes_since and roster_since.
 
 Paths in handoff, rules_text, doc_domain and write_domain expand ~ and
 $DIRECTOR_STATE only; a relative path is relative to the profile file's directory.
@@ -61,11 +63,13 @@ MODEL_KEYS = ("kind", "pack", "path", "scope")
 TEAM_KEYS = ("match", "entry_role", "rules")
 PATH_LISTS = ("rules_text", "doc_domain", "write_domain")
 # [loop], the standing loop's table (sim/design/director-standing-loop.md section 3):
-# every key optional, each with its type. No script reads it yet, so it is checked
-# and printed as written, never expanded.
-LOOP_STRINGS = ("state_dir", "ticket_pattern", "workspace")
+# every key optional, each with its type. It is checked and printed as written,
+# never expanded.
+LOOP_STRINGS = ("state_dir", "ticket_pattern", "workspace", "intakes_since", "roster_since")
 LOOP_INTS = ("tick_interval", "digest_max_age")  # minutes, hours
-LOOP_LISTS = ("idea_roots",)
+LOOP_LISTS = ("idea_roots", "watch_authors", "watch_repos", "reviewer_identities")
+# director-tick reads these back from `check` output, one per line and stripped
+LOOP_ONE_LINE = ("watch_authors", "watch_repos", "reviewer_identities")
 LOOP_SCHEDULERS = ("none", "launchd", "cron")  # slice 16
 LOOP_KEYS = LOOP_STRINGS + LOOP_INTS + LOOP_LISTS + ("scheduler",)
 
@@ -179,6 +183,11 @@ def validate_loop(loop):
         elif key in LOOP_LISTS:
             if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
                 errs.append("loop.%s must be a list of strings" % key)
+            elif key in LOOP_ONE_LINE and any(x != x.strip() or len(x.splitlines()) != 1 for x in val):
+                errs.append("loop.%s entries must be one line with no edge spaces" % key)
+            elif key == "watch_repos":
+                errs.extend("loop.watch_repos entry needs a / or a wildcard: %s" % x
+                            for x in val if not any(c in x for c in "/*?["))
         elif key == "scheduler" and val not in LOOP_SCHEDULERS:
             errs.append('loop.scheduler must be one of "none", "launchd" or "cron" (got %r)' % (val,))
     return errs

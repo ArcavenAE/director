@@ -78,7 +78,7 @@ ver_text() {
     marvel) echo "marvel 0.1.0 (alpha)" ;;
     tmux) echo "tmux 3.5a" ;;
     lsof) echo "lsof version information: revision 4.99.4" ;;
-    go) echo "go version go1.26.5 darwin/arm64" ;;
+    go) echo "go version go1.27.0 darwin/arm64" ;;
   esac
 }
 
@@ -182,17 +182,20 @@ p="$root/p5b"; new_path "$p"; stub "$p" nats-server "nats-server: v2.10.0"; run 
 grep -qE "^OLD +nats-server .*2\.10\.0.*2\.11" "$root/out" && ok "5  nats-server 2.10.0 is named OLD" || bad "5  old nats-server" "$(cat "$root/out")"
 [[ "$(rc)" == 1 ]] && ok "5  and nats-server too old exits 1" || bad "5  old nats-server exit" "rc $(rc)"
 p="$root/p5c"; new_path "$p"; stub "$p" go "go version go1.22.1 linux/amd64"; run "$p"
-grep -qE "^OLD +go .*1\.22\.1.*1\.26" "$root/out" && ok "5  an optional go that is too old is named OLD" || bad "5  old go" "$(cat "$root/out")"
+grep -qE "^OLD +go .*1\.22\.1.*1\.27" "$root/out" && ok "5  an optional go that is too old is named OLD" || bad "5  old go" "$(cat "$root/out")"
 [[ "$(rc)" == 0 ]] && ok "5  and does not fail the run" || bad "5  old go exit" "rc $(rc)"
+# the go minimum is what a source build of the shim needs: cmd/director-mcp/go.mod requires go 1.27.0, so 1.26.5 is too old
+p="$root/p5e"; new_path "$p"; stub "$p" go "go version go1.26.5 linux/amd64"; run "$p"
+grep -qE "^OLD +go .*1\.26\.5.*1\.27" "$root/out" && ok "5  go 1.26.5 is named OLD, the shim's go.mod needs 1.27" || bad "5  go 1.26.5 old" "$(cat "$root/out")"
 p="$root/p5d"; new_path "$p"; stub "$p" python3 "Python 3.10.14"; run "$p"
 grep -qE "^OLD +python3 .*3\.10\.14" "$root/out" && ok "5  python3 3.10.14 is older than 3.11 by minor version, not by string order" || bad "5  3.10 vs 3.11" "$(cat "$root/out")"
 
 # 6: the exact minimum passes, for each tool that has one
-p="$root/p6"; new_path "$p"; stub "$p" python3 "Python 3.11.0"; stub "$p" nats-server "nats-server: v2.11.0"; stub "$p" go "go version go1.26.0 linux/amd64"; run "$p"
+p="$root/p6"; new_path "$p"; stub "$p" python3 "Python 3.11.0"; stub "$p" nats-server "nats-server: v2.11.0"; stub "$p" go "go version go1.27.0 linux/amd64"; run "$p"
 [[ "$(rc)" == 0 ]] && ok "6  the exact minimums exit 0" || bad "6  exact minimum exit" "rc $(rc): $(cat "$root/out")"
 grep -qE '^OK +python3 +3\.11\.0' "$root/out" && ok "6  python3 3.11.0 is OK" || bad "6  python3 minimum" "$(cat "$root/out")"
 grep -qE '^OK +nats-server +2\.11\.0' "$root/out" && ok "6  nats-server 2.11.0 is OK" || bad "6  nats-server minimum" "$(cat "$root/out")"
-grep -qE '^OK +go +1\.26\.0' "$root/out" && ok "6  go 1.26.0 is OK" || bad "6  go minimum" "$(cat "$root/out")"
+grep -qE '^OK +go +1\.27\.0' "$root/out" && ok "6  go 1.27.0 is OK" || bad "6  go minimum" "$(cat "$root/out")"
 grep -q '^OK ' "$root/out" && ! grep -qE '^OLD' "$root/out" && ok "6  and none is named OLD" || bad "6  none old" "$(cat "$root/out")"
 
 # 7: a tool that is present but whose --version cannot be read
@@ -259,7 +262,7 @@ l="$(line MISSING tmux)"
 grep -q "install: brew install tmux" <<<"$l" && ok "9  an empty needed-by field does not shift the hint columns" || bad "9  empty field" "$l"
 PF="$real_pf"
 # the minimums the other cases rely on are the manifest's own
-for pair in python3:3.11 nats-server:2.11 go:1.26; do
+for pair in python3:3.11 nats-server:2.11 go:1.27; do
   t="${pair%%:*}"; m="${pair##*:}"
   if [[ ! -r "$MANIFEST" ]]; then bad "9  $t minimum $m" "no manifest at $MANIFEST"
   elif awk -F'\t' -v t="$t" -v m="$m" '$1 == t && $3 == m { f = 1 } END { exit !f }' "$MANIFEST"; then ok "9  the manifest sets $t minimum $m"

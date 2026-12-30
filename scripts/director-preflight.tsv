@@ -11,4 +11,4 @@ claude	optional	-	claude --version	director-session, dsi (a harness that speaks 
 marvel	optional	-	marvel version	freebusy, introspect, sweep-firings (director runs without it)	brew install arcavenae/tap/marvel	download from the marvel release page, or build from source
 tmux	optional	-	tmux -V	composer-check	brew install tmux	apt install tmux, or dnf install tmux
 lsof	optional	-	lsof -v	unattached	already present on macOS	apt install lsof, or dnf install lsof
-go	optional	1.26	go version	building the shim from source (a release download does not need it)	brew install go, or mise use go@1.26	apt install golang is usually older; use a go.dev tarball or mise use go@1.26
+go	optional	1.27	go version	building the shim from source (a release download does not need it)	brew install go, or mise use go@1.27	apt install golang is usually older; use a go.dev tarball or mise use go@1.27

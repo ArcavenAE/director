@@ -49,7 +49,7 @@ for t in tmux nats nats-server gh; do printf '#!/bin/sh\necho "%s $*" >>"%s"\nex
 newhome() {
   H="$root/$1"; DH="$H/director"; ST="$H/state"; CC="$H/cc"; PROJ="$H/proj"
   rm -rf "$H"; mkdir -p "$H" "$CC" "$PROJ" "$ST"
-  env -i HOME="$H" TMPDIR="$root/tmp" PATH="$pydir:/usr/bin:/bin" LANG=C CLAUDE_HOME="$H/claude" DIRECTOR_HOME="$DH" DIRECTOR_STATE="$ST" \
+  env -i HOME="$H" TMPDIR="$root/tmp" PATH="$pydir:/usr/bin:/bin" LANG=C CLAUDE_HOME="$H/claude" DIRECTOR_PREFLIGHT_MANIFEST="$here/scripts/preflight-fixture.tsv" DIRECTOR_HOME="$DH" DIRECTOR_STATE="$ST" \
     "$here/install.sh" >"$H/install.out" 2>&1 || bad "the scratch install ran ($1)" "$(tail -n 3 "$H/install.out")"
   env -i HOME="$H" TMPDIR="$root/tmp" PATH="$pydir:/usr/bin:/bin" LANG=C DIRECTOR_HOME="$DH" DIRECTOR_STATE="$ST" \
     "$DH/bin/director-init" --yes >"$H/init.out" 2>&1 || bad "director-init wrote the scratch profile ($1)" "$(tail -n 3 "$H/init.out")"
@@ -133,6 +133,20 @@ run seats "$DH/bin/director" doctor
 printf '{"schema": 1, "ran_at": "%s", "steps": {}, "due": {}, "seats": [{"id":"a1","cue":"live"}]}\n' "$(ago_min 5)" >"$ST/loop-status.json"
 run seats-none "$DH/bin/director" doctor
 grep -qx 'seats not live: none' "$root/seats-none.out" && ok "all seats live: none" || bad "seats none" "$(grep seats "$root/seats-none.out" || true)"
+# cue not bound (aae-orc-0tr7z)
+printf '{"schema": 1, "ran_at": "%s", "steps": {"presence": {"status": "ok"}}, "due": {}, "seats": [{"id":"n1","cue":"unverified","cue_bound":"no"},{"id":"u1","cue":"unverified","cue_bound":"unknown"},{"id":"y1","cue":"unverified","cue_bound":"starting"}]}\n' "$(ago_min 5)" >"$ST/loop-status.json"
+run bound "$DH/bin/director" doctor
+{ [[ "$(rcof bound)" == 0 ]] && grep -qx 'cue not bound: n1' "$root/bound.out" && grep -qx 'cue not judged: u1' "$root/bound.out"; } \
+  && ok "an unbound seat and an unjudged one are named apart; the exit stays 0" || bad "cue-not-bound" "rc=$(rcof bound) out=[$(grep cue "$root/bound.out" || true)]"
+printf '{"schema": 1, "ran_at": "%s", "steps": {"presence": {"status": "ok"}}, "due": {}, "seats": [{"id":"a1","cue":"live","cue_bound":"yes"}]}\n' "$(ago_min 5)" >"$ST/loop-status.json"
+run bound-none "$DH/bin/director" doctor
+grep -qx 'cue not bound: none' "$root/bound-none.out" && ok "every seat judged and bound: none" || bad "cue bound none" "$(grep cue "$root/bound-none.out" || true)"
+printf '{"schema": 1, "ran_at": "%s", "steps": {"presence": {"status": "ok"}}, "due": {}, "seats": [{"id":"a1","cue":"unverified"}]}\n' "$(ago_min 5)" >"$ST/loop-status.json"
+run bound-old "$DH/bin/director" doctor
+grep -qx 'cue not bound: unknown (the status has no cue_bound; the tick is older)' "$root/bound-old.out" && ok "a status from an older tick reads unknown, never none" || bad "cue bound old tick" "$(grep cue "$root/bound-old.out" || true)"
+printf '{"schema": 1, "ran_at": "%s", "steps": {"presence": {"status": "gap"}}, "due": {}, "seats": []}\n' "$(ago_min 5)" >"$ST/loop-status.json"
+run bound-gap "$DH/bin/director" doctor
+grep -qx 'cue not bound: unknown (presence not read)' "$root/bound-gap.out" && ok "an unread roster reads unknown, never none" || bad "cue bound presence gap" "$(grep cue "$root/bound-gap.out" || true)"
 rm -f "$ST/loop-status.json"
 run seats-unknown "$DH/bin/director" doctor
 grep -qx 'seats not live: unknown (no loop-status.json)' "$root/seats-unknown.out" && ok "no loop-status.json: unknown" || bad "seats unknown" "$(grep seats "$root/seats-unknown.out" || true)"

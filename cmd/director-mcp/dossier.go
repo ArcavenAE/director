@@ -261,6 +261,12 @@ func runDossierCmd(ctx context.Context, url string, cli cliArgs, out, errw io.Wr
 		_, _ = fmt.Fprintf(errw, "director-mcp dossier: no state directory, so nothing is written and the retention sweep is skipped: %v\n", err)
 		st = ""
 	}
+	if st != "" && keepsOwnFolder() {
+		if _, err := os.Stat(st); errors.Is(err, os.ErrNotExist) {
+			_, _ = fmt.Fprintf(errw, "director-mcp dossier: %v: %s, so nothing is written\n", errNoStateRoot, st)
+			st = ""
+		}
+	}
 	o := dossierOpts{Role: cli.role, Predecessor: cli.pred, PredSource: "flag", PredState: cli.predState,
 		HandoffPath: cli.handoffPath, HandoffMark: cli.handoffMark, Pointers: cli.pointers, JSON: cli.json, State: st, DWS: os.Getenv("DIRECTOR_DWS"), Now: time.Now()}
 	o.Successor = os.Getenv("DIRECTOR_AGENT_ID")
@@ -765,6 +771,51 @@ func readWindow(ctx context.Context, d *dossier, s jetstream.Stream, info *jetst
 	}
 }
 
+// predecessorLedgerDir is where the predecessor's handled ledger is, or ""
+// when none of its own is found. Its folder under --predecessor-state comes
+// first (seatStateDir). The directory itself holds a director's records, so it
+// is read only for a director predecessor, or when it is not the default state
+// directory: then the caller, or a set DIRECTOR_STATE, named it.
+func predecessorLedgerDir(o dossierOpts) (string, error) {
+	if validToken("predecessor", o.Predecessor) == nil {
+		own := filepath.Join(o.PredState, o.Predecessor)
+		if fi, err := os.Lstat(own); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%s is a link and is not followed", own)
+		}
+		_, err := os.Lstat(filepath.Join(own, "handled.jsonl"))
+		switch {
+		case err == nil:
+			return own, nil
+		case !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR):
+			return "", err
+		}
+	}
+	if o.Predecessor == roleDirector || strings.HasSuffix(o.Role, "/"+roleDirector) {
+		return o.PredState, nil
+	}
+	if isDefaultStateDir(o.PredState) {
+		return "", nil
+	}
+	return o.PredState, nil
+}
+
+// isDefaultStateDir reports whether dir is the default state directory, under
+// any spelling or link. Where the two cannot be compared as files, only the
+// default's own path is the default. With no home there is no default.
+func isDefaultStateDir(dir string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	path := filepath.Join(home, ".director", "state")
+	def, err := os.Stat(path)
+	given, gerr := os.Stat(dir)
+	if err == nil && gerr == nil {
+		return os.SameFile(def, given)
+	}
+	return filepath.Clean(dir) == path
+}
+
 func collectHandled(d *dossier, o dossierOpts) {
 	if d.Predecessor == "" {
 		d.set(7, stUnknown, "")
@@ -774,15 +825,31 @@ func collectHandled(d *dossier, o dossierOpts) {
 		d.unread(7, "no predecessor state directory given (--predecessor-state)")
 		return
 	}
-	b, err := os.ReadFile(filepath.Join(o.PredState, "handled.jsonl"))
+	dir, err := predecessorLedgerDir(o)
+	if err != nil {
+		d.unread(7, "handled.jsonl: "+err.Error())
+		return
+	}
+	if dir == "" {
+		d.set(7, stNotKept, "no handled ledger of the predecessor's own was found; records from before seats kept their own folder may be in "+o.PredState)
+		return
+	}
+	ledger := filepath.Join(dir, "handled.jsonl")
+	if fi, err := os.Lstat(ledger); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		d.unread(7, ledger+" is a link and is not followed")
+		return
+	}
+	b, err := os.ReadFile(ledger)
 	if errors.Is(err, os.ErrNotExist) {
-		d.set(7, stNotKept, "the seat kept no handled ledger")
+		d.set(7, stNotKept, "the seat kept no handled ledger at "+ledger)
 		return
 	}
 	if err != nil {
 		d.unread(7, "handled.jsonl: "+err.Error())
 		return
 	}
+	// The line names the file, so a wrong choice of ledger shows.
+	d.sec(7).Why = "read " + ledger
 	f := foldLines(b)
 	var items []dItem
 	for id, e := range f.ByID {

@@ -82,6 +82,11 @@ type Bus struct {
 	stateMu sync.Mutex
 	state   string
 
+	// hbBeforeWrite is a test seam: when set, the heartbeat calls it once per
+	// tick after its slow work and before it writes presence, so a test can hold
+	// a tick at that point. It is nil outside tests.
+	hbBeforeWrite func()
+
 	// globalFirst is which tier a call takes waiting mail from first. It
 	// flips on every call, so a backlog on one tier cannot starve the other.
 	turnMu      sync.Mutex
@@ -188,9 +193,21 @@ const localConsumerInactive = 8 * 24 * time.Hour
 // coordinated relaunch that flips the broker to require auth with every
 // session presenting a credential at once; the broker is not hot-reloaded with
 // auth under a live fleet.
+//
+// dial is the connection of the one-shot and reader subcommands and of the
+// preflight. When its credential is refused and the connection closes, it says
+// so on stderr and exits nonzero at once: it does not probe and it sends no
+// final beat, because a command-line call must never cause a seat to be shifted
+// (director ruling 01M9HX7C96). The long-lived shim connects with dialRing,
+// which keeps the probe.
 func dial(url string, self Sender) (*nats.Conn, jetstream.JetStream, error) {
-	return dialRing(url, self, nil)
+	return dialConn(url, self, nil, false)
 }
+
+// cliRefusedExit is the exit a subcommand takes when its credential is refused
+// and its connection closes. A variable so a test can see it; production never
+// changes it.
+var cliRefusedExit = os.Exit
 
 // The reconnect timing and the closed-connection report are variables so a test
 // can shorten the wait and capture the report; production never changes them
@@ -199,17 +216,33 @@ var (
 	dialReconnectWait      = nats.DefaultReconnectWait
 	dialReconnectJitter    = nats.DefaultReconnectJitter
 	dialReconnectJitterTLS = nats.DefaultReconnectJitterTLS
-	// closedReport says that a bus connection ended without being asked to.
-	closedReport = func(name string, err error) {
-		fmt.Fprintf(os.Stderr, "director-mcp: bus connection %s closed: %v\n", name, err)
-	}
 )
+
+// closedReportHook replaces closedReport in a test; production leaves it nil.
+// It is atomic because connection goroutines read it while a test swaps it.
+var closedReportHook atomic.Pointer[func(string, error)]
+
+// closedReport says that a bus connection ended without being asked to.
+func closedReport(name string, err error) {
+	if f := closedReportHook.Load(); f != nil {
+		(*f)(name, err)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "director-mcp: bus connection %s closed: %v\n", name, err)
+}
 
 // dialRing is dial with an error handler that records the broker's publish
 // permission violations in ring (nil keeps none). The violation is delivered
 // only on the async error callback; a denied JetStream publish itself returns a
 // bare timeout, so bus.go and global.go read the ring to say why.
 func dialRing(url string, self Sender, ring *violationRing) (*nats.Conn, jetstream.JetStream, error) {
+	return dialConn(url, self, ring, true)
+}
+
+// dialConn is the one connect. shim says the process is the long-lived shim:
+// only then does a refused credential start the probe (leaveOnRefusedCredential);
+// otherwise it ends the process with status 1 after the closed report.
+func dialConn(url string, self Sender, ring *violationRing, shim bool) (*nats.Conn, jetstream.JetStream, error) {
 	opts := []nats.Option{
 		nats.Name("director-mcp/" + self.AgentID),
 		nats.ReconnectWait(dialReconnectWait),
@@ -232,6 +265,14 @@ func dialRing(url string, self Sender, ring *violationRing) (*nats.Conn, jetstre
 		nats.ClosedHandler(func(c *nats.Conn) {
 			if err := c.LastError(); err != nil {
 				closedReport(c.Opts.Name, err)
+				if !refusedCredential(err) {
+					return
+				}
+				if shim {
+					leaveOnRefusedCredential(c)
+					return
+				}
+				cliRefusedExit(1)
 			}
 		}),
 	}
@@ -244,6 +285,9 @@ func dialRing(url string, self Sender, ring *violationRing) (*nats.Conn, jetstre
 	}
 	if auth != nil {
 		opts = append(opts, auth)
+	}
+	if prefix := ownInboxPrefix(); prefix != "" {
+		opts = append(opts, nats.CustomInboxPrefix(prefix))
 	}
 	nc, err := nats.Connect(url, opts...)
 	if err != nil {
@@ -524,6 +568,11 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 		b.roleCons = roleCons
 		b.roleLocal = localState{cfg: baseRole, acked: roleFloor, checked: time.Now()}
 	}
+	if spec.set() {
+		b.seedExpiry(0, 0)
+	} else {
+		b.seedExpiry(floor, roleFloor)
+	}
 	b.armInherit(ctx)
 	if spec.set() {
 		b.noteStart(spec.note("local"))
@@ -539,6 +588,31 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 		}
 	}
 	return b, nil
+}
+
+// seedExpiry sets the local expiry position from the durables just made. A
+// predecessor's floor outlives a restart where the new durable's delivered
+// sequence does not, since the server moves it up to the stream's first, so
+// mail that aged out in between shows against the floor. A role seat takes the
+// lower floor. A DIRECTOR_START floor is passed as 0 by the caller.
+func (b *Bus) seedExpiry(floor, roleFloor uint64) {
+	var infos []*jetstream.ConsumerInfo
+	for _, c := range b.localConsumers() {
+		if info := c.CachedInfo(); info != nil {
+			infos = append(infos, info)
+		}
+	}
+	if len(infos) == 0 {
+		return
+	}
+	pos := lowestDelivered(infos)
+	// The lower of whichever floors exist.
+	for _, f := range []uint64{floor, roleFloor} {
+		if f > 0 {
+			pos = min(pos, f)
+		}
+	}
+	b.expiry.seed(pos)
 }
 
 // selfSubjects is what this session's durable reads: its own inbox, and its
@@ -1842,6 +1916,10 @@ type pollResult struct {
 // receiveTiered polls local first, then global, in slices until the budget is
 // spent. With the global tier off it is exactly the old single-tier poll.
 func (b *Bus) receiveTiered(ctx context.Context, timeout time.Duration) (pollResult, error) {
+	// Also here, for a caller that reads without toolWait.
+	if ctx.Value(lookedByCaller{}) == nil {
+		defer b.lookExpiry(ctx)
+	}
 	if b.globalCfg == nil {
 		e, seq, err := b.receive(ctx, timeout)
 		var polled polledTiers
@@ -1990,11 +2068,14 @@ func (b *Bus) setPresence(ctx context.Context, state string) (globalWarn string,
 	if b.holdRequestedState(state) {
 		state = stateCatchingUp
 	}
+	view := b.presenceView(ctx)
+	// The state and the local row change together under stateMu, so a heartbeat
+	// tick cannot write an older state after this call returns (director#866).
 	b.stateMu.Lock()
 	b.state = state
+	err = b.writePresenceView(ctx, state, view)
 	b.stateMu.Unlock()
-	view := b.presenceView(ctx)
-	if err := b.writePresenceView(ctx, state, view); err != nil {
+	if err != nil {
 		return "", err
 	}
 	return b.writeGlobalPresenceView(ctx, state, view), nil
@@ -2205,9 +2286,6 @@ func (b *Bus) heartbeat(ctx context.Context, every time.Duration, logf func(stri
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			b.stateMu.Lock()
-			s := b.state
-			b.stateMu.Unlock()
 			// A seat that has stopped polling still asks the broker whether its
 			// local durable exists, at the poll path's own rate (director#269).
 			b.inheritTick(ctx, logf)
@@ -2225,10 +2303,25 @@ func (b *Bus) heartbeat(ctx context.Context, every time.Duration, logf func(stri
 			if b.cueSampling == nil || !b.cueSampling() {
 				b.samplePending(ctx)
 			}
+			// Mail the FOR filter proves foreign is acked here, so an idle seat
+			// that never pulls does not hold it (director#843).
+			b.sweepForeignTick(ctx, logf)
+			if h := b.hbBeforeWrite; h != nil {
+				h()
+			}
 			view := b.presenceView(ctx)
+			// The state is read at the write, under the lock set_presence holds
+			// while it records a state and writes its row. A state read at the top
+			// of the tick, before the slow work above, could be older than a
+			// set_presence that landed during it and would overwrite it
+			// (director#866).
+			b.stateMu.Lock()
+			s := b.state
+			err := b.writePresenceView(ctx, s, view)
+			b.stateMu.Unlock()
 			// The bus beat to marvel rides this tick, and only a tick whose
 			// local presence Put succeeded sends it (aae-orc-z63a4).
-			if err := b.writePresenceView(ctx, s, view); err == nil {
+			if err == nil {
 				b.beat.send(ctx)
 			}
 			b.reportGlobalWarn(b.writeGlobalPresenceView(ctx, s, view), logf)

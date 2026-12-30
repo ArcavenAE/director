@@ -14,7 +14,8 @@ harvest step 6 and nowhere else; it never becomes a requirement, a rule, a hook 
 
 Prints a header, then at most 7 lines in all, footers included, one band per line (M2). When more than 7
 lines apply, the lowest-priority ones (the order below, then notes, then the footers) fold into one final
-`+N more` line. Each fact line ends `| id: <id> | remedy: <remedy> | owner: <role>`; the id is the natural
+`+N more` line. One more line, for-filter, prints after those whenever a supervisor seat's transcript was
+read; it is outside the 7 and never folds. Each fact line ends `| id: <id> | remedy: <remedy> | owner: <role>`; the id is the natural
 one (a revision for not-installed and stale-page, the ask id for asks) and `-` where a line has none:
   denials        classifier denials; shows at 2000+ results and twice the trailing weekday mean
   bus-errors     director tool results flagged as errors that carry a bus phrase
@@ -23,20 +24,34 @@ one (a revision for not-installed and stale-page, the ask id for asks) and `-` w
   stale-page     the stalled-streams page is older than a commit; days since the ledger was written
   asks           REQUESTs with no ack past 15 minutes (director-mcp asks --json)
   weekly         only with --window week
+  for-filter     over supervisor seats (agentName ending -supervisor-gN-M) with a record in the window: the
+                 shim's drop counter (counted since the seat attached, so 0 again after a restart, whatever
+                 --since says), each seat's latest, summed over the seats read; deliveries naming another seat; seats whose
+                 filter is off; and by name the seats with no counter read, a GAP and never a 0
 A source that cannot see prints `GAP <source> last <time> (<reason>)`, never a zero; that includes
 not-installed when every source it reads is unreadable.
 
 Every count is anchored: a tool result that opens with the marker string, or a director tool result
 flagged is_error. A substring match is only ever used to print the weekly precision gap.
-Transcripts whose most common agentName is research-supervisor, introspector or retrospector are
-skipped by identity (subagent files take their parent session's name), and their denials print as
-`(+N research)`.
+Transcripts whose most common agentName is research-supervisor, introspector or retrospector, bare or as a
+seat id (<team>-<role>-gN-M), are skipped by identity (subagent files at any depth take their parent session's name; research-supervisor-gN-M
+is read as the role, even if a team named research has a supervisor), and
+research-supervisor and retrospector denials print as `(+N research)`. So a research supervisor seat is not
+on the for-filter line either.
 
 What it reads of the bus: transcript lines, to match the anchored markers and the closed list of secret
 shapes (it keeps one count per shape and never the matched text, not even a prefix), and the envelope
 fields (sent_at, message_id, performative, sender, recipient) of results already in a transcript. Drain
 lag takes sent_at from the parsed envelope object and never reads content.data. It never opens the NATS
 store or a spill file: a path under nats-global, store or spill is skipped.
+
+The for-filter line reads two more things, in supervisor seats' transcripts only: the for_filter field of
+inbox_summary results (state and dropped), and, in wait_for_message results only, the first line of each
+message's content.data, matched against the FOR pattern director-mcp uses. A delivery counts when it is not
+local mail, that line names a seat id with a generation, and nothing on it is this seat, a predecessor,
+its role address or its role word (bare or at this cluster); one message counts once. A FOR line naming only roles, or one after a leading blank line,
+is not counted. A second FOR line is not read, so mail whose second line names this seat can count as
+another's. Only the count is kept: never the line, the addressee or any text.
 
 It reads, and quotes nothing. The only thing it writes is $DIRECTOR_STATE/introspector/records.jsonl
 (fixed fields; directory 700, file 600; refuses to append if either is wider; never inside a git
@@ -84,11 +99,11 @@ SECRET_SHAPES = (
     ("nkey-seed", re.compile(r"\bS[ACNOPUX][A-Z2-7]{54,}\b")),
     ("private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
 )
-LINE_IDS = ("denials", "bus-errors", "not-installed", "disk", "stale-page", "asks", "weekly")
+LINE_IDS = ("denials", "bus-errors", "not-installed", "disk", "stale-page", "asks", "weekly", "for-filter")
 REMEDIES = ("operator-grant", "control-owner", "install", "page-refresh", "none")
-OWNER = {"denials": "operator", "bus-errors": "builder", "not-installed": "builder", "disk": "operator",
+OWNER = {"for-filter": "builder", "denials": "operator", "bus-errors": "builder", "not-installed": "builder", "disk": "operator",
          "stale-page": "director", "asks": "director", "weekly": "director"}
-REMEDY = {"denials": "operator-grant", "bus-errors": "control-owner", "not-installed": "install", "disk": "none",
+REMEDY = {"for-filter": "control-owner", "denials": "operator-grant", "bus-errors": "control-owner", "not-installed": "install", "disk": "none",
           "stale-page": "page-refresh", "asks": "none", "weekly": "none"}
 EXCLUDE_PATHS = [":(exclude)*_test.go", ":(exclude)*.md", ":(exclude)docs", ":(exclude)sim"]
 FETCH_MAX_AGE = datetime.timedelta(hours=24)
@@ -279,7 +294,114 @@ SEND = b"mcp__director__send_message"
 HOSTPATH = re.compile(r"/Users/[A-Za-z0-9._-]+/")
 
 
-def scan_file(path, since_s, week_s, tally, secrets, remote):
+SUPERVISOR = re.compile(r"-supervisor-g\d+-\d+$")
+FOR_LINE = re.compile(r"(?i)^FOR[ \t]+(.+)$")  # director-mcp's forLine, forEnd and forGenAny
+FOR_END = re.compile(r"[.;:](\s|$)")
+FOR_GEN = re.compile(r"-g[0-9]+(-[0-9]+)?$")
+
+
+FOR_JOINERS = ("and", "or", "only", "/")
+FOR_TICKET = re.compile(r"(?i)^i-[0-9]+$")
+GEN_PARTS = re.compile(r"^(.*?)-g[0-9]+(?:-([0-9]+))?$")
+
+
+def for_list(text):
+    """(names, prose) of a FOR line's text, as director-mcp's forList reads it: a comma-separated list whose first
+    element is names and whose later elements are names only while each run between joiners is one word."""
+    names, els = [], text.split(",")
+    for i, el in enumerate(els):
+        got, run = [], 0
+        for f in el.split():
+            f = f.rstrip(".;:")
+            if not f:
+                continue
+            if f in FOR_JOINERS:
+                run = 0
+                continue
+            run += 1
+            if i > 0 and (run > 1 or FOR_TICKET.match(f)):
+                if run == 1:
+                    names += got
+                return names, " ".join(els[i:]).split()
+            got.append(f)
+        names += got
+    return names, []
+
+
+def lineage(seat_id):
+    """(base, replica) of a seat id; the replica is None for a bare generation, both for no generation."""
+    m = GEN_PARTS.match(seat_id)
+    return (m.group(1), m.group(2)) if m else (seat_id, None)
+
+
+def has_role(name, roles):
+    """True when an agentName is one of these roles, bare or as a seat id (<team>-<role>-gN-M)."""
+    return isinstance(name, str) and any(
+        name == r or re.match(rf"^(?:.+-)?{re.escape(r)}-g[0-9]+(?:-[0-9]+)?$", name) for r in roles)
+
+
+def names_another_seat(data, seat, host):
+    """True when the first line of data is a FOR line naming a seat id with a generation and nothing on it is
+    this seat, a predecessor of it, its role address or its role word (bare or at this cluster).
+    Nothing of the line is kept."""
+    m = FOR_LINE.match(data.split("\n", 1)[0].rstrip("\r"))
+    if not m:
+        return False
+    text = m.group(1)
+    end = FOR_END.search(text)
+    if end:
+        text = text[:end.start()]
+    names, prose = for_list(text)
+    me = seat.lower()
+    base, replica = lineage(me)
+    role = re.match(r"^(.*?)-(research-supervisor|supervisor)$", base)
+    own = {me, base} | ({f"role://{role.group(1)}/{role.group(2)}"} if role else set())
+
+    def mine(tok):
+        tok, _, cluster = tok.lower().partition("@")
+        if role and tok == role.group(2) and cluster in ("", host.lower()):
+            return True
+        b, r = lineage(tok)
+        return tok in own or (bool(FOR_GEN.search(tok)) and b == base and (r is None or replica is None or r == replica))
+    if any(mine(n) for n in names):
+        return False
+    if any(w.strip(".,;:!?()[]\"'`").lower().split("@", 1)[0] in (me, base) for w in prose):
+        return False
+    return any(FOR_GEN.search(n.lower().split("@", 1)[0]) for n in names)
+
+
+def read_for_filter(short, text, ts, seat):
+    """Update one supervisor seat's entry from an inbox_summary or wait_for_message result."""
+    if short == "wait_for_message" and text.startswith("Error: result"):
+        seat["unread"] += 1
+        return
+    try:
+        j = json.loads(text)
+    except ValueError:
+        return
+    if not isinstance(j, dict):
+        return
+    if short == "inbox_summary":
+        ff = j.get("for_filter")
+        if isinstance(ff, dict) and isinstance(ff.get("state"), str) and isinstance(ff.get("dropped"), int) \
+                and ts >= seat["at"]:
+            seat["at"], seat["state"], seat["dropped"] = ts, ff["state"], ff["dropped"]
+        return
+    ms = j.get("messages") if "messages" in j else [j]
+    for w in ms if isinstance(ms, list) else []:
+        if not isinstance(w, dict):
+            continue
+        m = w.get("message")
+        content = m.get("content") if isinstance(m, dict) else None
+        data = content.get("data") if isinstance(content, dict) else None
+        if w.get("tier") != "local" and isinstance(data, str) and names_another_seat(data, seat["name"], seat["host"]):
+            mid = m.get("message_id") if isinstance(m.get("message_id"), str) else None
+            if mid is None or mid not in seat["counted"]:
+                seat["other"] += 1
+                seat["counted"].add(mid)
+
+
+def scan_file(path, since_s, week_s, tally, secrets, remote, seat):
     uses = {}
     seen = set()
     shapes_here = set()
@@ -312,6 +434,8 @@ def scan_file(path, since_s, week_s, tally, secrets, remote):
                 tally["unreadable"] += sendish
                 continue
             period = ts >= since_s
+            if period and seat is not None:
+                seat["seen"] = True
             for b in c:
                 if not isinstance(b, dict):
                     continue
@@ -351,6 +475,9 @@ def scan_file(path, since_s, week_s, tally, secrets, remote):
                     tally["denials"] += 1
                     continue
                 if name.startswith("mcp__director__"):
+                    if seat is not None and not b.get("is_error") \
+                            and name.split("__")[-1] in ("inbox_summary", "wait_for_message"):
+                        read_for_filter(name.split("__")[-1], xs, str(r.get("timestamp", "")), seat)
                     if b.get("is_error") and any(k in x[:300] for k in BUS_PHRASES):
                         tally["bus_errors"] += 1
                     short = name.split("__")[-1]
@@ -428,7 +555,8 @@ def forbidden(path):
 
 
 def scan_transcripts(cfg, since, t_now):
-    """(main tally, research tally, secrets, excluded count, scanned count) or None when no projects dir."""
+    """(main tally, research tally, secrets, excluded count, scanned count, supervisor seats) or None when no
+    projects dir."""
     pdir = cfg["projects_dir"]
     if not os.path.isdir(pdir):
         return None
@@ -532,18 +660,19 @@ def scan_transcripts(cfg, since, t_now):
         return director_off if m.group(1) == "director" else m.group(1) in others
 
     excluded = 0
+    supervisors = {}
     for p in files:
         if "/subagents/" in p:
-            parent = os.path.dirname(os.path.dirname(p)) + ".jsonl"
+            parent = p.split("/subagents/", 1)[0] + ".jsonl"  # at any depth under the session
             nm = names.get(parent) if parent in names else agent_name(p)
         else:
             nm = names.get(p)
         if nm is UNREADABLE:
             # no identity, so its class is unknown and it cannot pass the research exclusion: a gap in the main tally
             main["files_unreadable"] += 1
-        elif nm in cfg["exclude_agent_names"]:
+        elif has_role(nm, cfg["exclude_agent_names"]):
             excluded += 1
-            if nm in cfg["research_agent_names"]:  # the one thing read from a dropped file: its anchored denials
+            if has_role(nm, cfg["research_agent_names"]):  # the one thing read from a dropped file: its anchored denials
                 n = denial_count(p, since_s, week_s)
                 if n is None:
                     research["unreadable"] += 1
@@ -551,9 +680,14 @@ def scan_transcripts(cfg, since, t_now):
                     research["denials"] += n
             # any other dropped identity (the introspector's own) is never opened for anything
         else:
-            if not scan_file(p, since_s, week_s, main, secrets, remote):
+            seat = None
+            if isinstance(nm, str) and SUPERVISOR.search(nm):
+                seat = supervisors.setdefault(nm, {"name": nm, "at": "", "state": None, "dropped": None, "other": 0,
+                                                   "seen": False, "unread": 0, "counted": set(), "host": cfg["host"]})
+            if not scan_file(p, since_s, week_s, main, secrets, remote, seat):
                 main["files_unreadable"] += 1
-    return main, research, secrets, excluded, len(files)
+    supervisors = {n: v for n, v in supervisors.items() if v["seen"]}  # a replaced seat has no record in the window
+    return main, research, secrets, excluded, len(files), supervisors
 
 
 # ----------------------------------------------------------------------------------- records
@@ -976,6 +1110,29 @@ def line_weekly(tally, cfg, rows, t_now):
     return Line("weekly", fmt_line("weekly", text), state="gap" if blind else "count", n=tally["host_local_paths"], band="none")
 
 
+def seat_names(names):
+    """At most three seat ids, then a count of the rest."""
+    return ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else "")
+
+
+def line_for_filter(seats):
+    """The FOR filter's line over the supervisor seats read. A seat with no counter is named, never a 0."""
+    read = sorted(n for n, v in seats.items() if v["state"] is not None)
+    missing = sorted(n for n in seats if n not in read)
+    off = [n for n in read if seats[n]["state"] != "on"]
+    drops = sum(seats[n]["dropped"] for n in read)
+    other = sum(v["other"] for v in seats.values())
+    unread = sum(v["unread"] for v in seats.values())
+    parts = [f"drops {drops} ({len(read)} of {len(seats)} seats read)" if read else f"drops GAP (0 of {len(seats)} seats read)",
+             f"other-seat deliveries {other}" + (f" (GAP {unread} result(s) unread)" if unread else ""), f"filter off: {seat_names(off) if off else 'none read as off'}"]
+    if missing:
+        parts.append(f"GAP no counter: {seat_names(missing)}")
+    ln = Line("for-filter", "", n=drops, d=len(read), band="over" if off or other else "none") if read else \
+        Line("for-filter", "", state="gap")
+    ln.text = fmt_line("for-filter", "; ".join(parts))
+    return ln
+
+
 # ----------------------------------------------------------------------------------- main
 def parse_args(argv):
     a = {"since": "today", "window": "day", "json": False, "append": True, "config": None}
@@ -1042,13 +1199,13 @@ def main():
     fa = fetched_at(here) if in_git else None
     sell = parse_iso(cfg["band.sell_by"])
     provisional = t_now < sell
-    lines, counts, secrets = [], {}, {}
+    lines, counts, secrets, supervisors = [], {}, {}, {}
     if scan is None:
         for src in ("denials", "bus-errors"):
             lines.append(gap(src, rows, "the projects directory cannot be read"))
         tally, research, excluded, scanned = blank_tally(), blank_tally(), 0, 0
     else:
-        tally, research, secrets, excluded, scanned = scan
+        tally, research, secrets, excluded, scanned, supervisors = scan
         lines.append(line_denials(tally, research, tally, rows, cfg, t_now, provisional))
         lines.append(line_bus(tally, rows))
     if tally["files_unreadable"]:
@@ -1076,6 +1233,9 @@ def main():
               + (f"GAP research-transcripts {research['unreadable']} unreadable " if research["unreadable"] else "") +
               f"bands: {'provisional until ' + cfg['band.sell_by'] if provisional else 'past sell-by ' + cfg['band.sell_by']}")
     shown = [ln for ln in lines if ln.shown]
+    ff_line = line_for_filter(supervisors) if supervisors else None
+    if ff_line:
+        lines.append(ff_line)  # recorded with the others, printed after the fold
     footer = [f"SECRET-SHAPE {s} {n} files {cfg['host']}" for s, n in sorted(secrets.items())]
 
     recs = []
@@ -1104,6 +1264,8 @@ def main():
         rank = sorted(range(len(out_lines)), key=lambda i: (out_lines[i].startswith("SECRET-SHAPE "), i))
         keep = set(rank[:MAX_LINES - 1])
         out_lines = [l for i, l in enumerate(out_lines) if i in keep] + [f"+{len(out_lines) - len(keep)} more"]
+    if ff_line:
+        out_lines.append(ff_line.text)
     if a["json"]:
         print(json.dumps({"header": header, "lines": out_lines, "counts": counts, "rejected": rejected}, indent=2))
     else:

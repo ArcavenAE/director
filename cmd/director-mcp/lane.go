@@ -97,9 +97,13 @@ func parseRelaySent(text string) map[string]string {
 
 var closeKinds = map[string]bool{"answered": true, "carded": true, "not-an-ask": true, "superseded": true, "folded": true}
 
+// legacyCloseKinds were written before the kinds were fixed. dws reads them as
+// answered (LEGACY_CLOSE_KINDS), so they close an ask here too.
+var legacyCloseKinds = map[string]bool{"done": true, "noted": true}
+
 // readAskRecords reads asks.jsonl as dws does: torn or malformed lines are
 // skipped, a row with an event key is not an ask, and a close row counts only
-// with a minted-shape id and one of the three kinds. A missing file is no asks.
+// with a minted-shape id and a current or legacy kind. A missing file is no asks.
 func readAskRecords(path string) (askRecords, error) {
 	rec := askRecords{Received: map[string]time.Time{}, Closed: map[string]bool{}}
 	data, err := os.ReadFile(path)
@@ -123,7 +127,7 @@ func readAskRecords(path string) (askRecords, error) {
 		}
 		switch {
 		case e.Event == "close":
-			if closeKinds[e.As] {
+			if closeKinds[e.As] || legacyCloseKinds[e.As] {
 				rec.Closed[e.AskID] = true
 			}
 		case e.Event == "":

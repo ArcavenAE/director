@@ -109,7 +109,7 @@ The skill's scripts (`dsi`, `dsx`, `dws`, `merge-guard`, `draft-sweep`, `dbi`, `
    (`freebusy: clusters: N of M read; ...`) in the sweep reply under Drafts, outside the fence above, as the Away line
    is: they are not appended to `board.md`, and the fence is unchanged. If `marvel config list` fails or names no cluster it prints `GAP clusters`;
    show that line, never skip the step silently. NOTE lines (an excluded cluster, an exclude name marvel does not
-   know, the retired `freebusy-clusters.conf`) are shown too. It never sets `MARVEL_SOCKET` or `MARVEL_HOME`; to read
+   know, the retired `freebusy-clusters.conf`) are shown too. Show its `- cue not bound` and `- cue not judged` lines too. It never sets `MARVEL_SOCKET` or `MARVEL_HOME`; to read
    another home, set `MARVEL_HOME` where you run the sweep. A cluster it could not read shows its seats as unknown, never as 0.
    `not run: sweep in progress` means another run holds it; show that line too. It exits 0 whether it finds nothing
    or a lot, so read its lines, never its exit code.
@@ -135,7 +135,9 @@ The skill's scripts (`dsi`, `dsx`, `dws`, `merge-guard`, `draft-sweep`, `dbi`, `
    Then run `${DIRECTOR_HOME:-$HOME/.director}/bin/introspect --since today`. It is a script, not a seat: it reads the
    runtime's own record (classifier denials, bus errors, components merged but not installed, disk, the stalled-streams
    page, undrained asks) and prints a header and at most 7 lines, each a fact with one id and the owner of the fix
-   by role. Show its output as it is under `Introspect:`; a source it cannot see prints a `GAP` line, which you show
+   by role, plus one `for-filter` line outside the 7 when it read a supervisor seat's transcript. For that line it
+   also reads the FOR filter's counter from `inbox_summary` results and the first line of each message delivered to
+   that seat, and keeps counts only. Show its output as it is under `Introspect:`; a source it cannot see prints a `GAP` line, which you show
    too and never read as zero. It exits 0 on every reading, and nothing in it needs an answer. Its bands are
    provisional (the header says until when), and `$DIRECTOR_STATE/introspector/records.jsonl` is history only.
    Then run `${DIRECTOR_HOME:-$HOME/.director}/bin/unattached` (read only: it kills and stops nothing). It lists the agent
@@ -290,6 +292,9 @@ An answer the operator asked for and did not see in the stream goes on the Reply
    A relay that carries an answer is written with `--kind answer --ask I-n`; `relay-log append` then prints a
    `shelf:` line after the entry heading with the `shelf-row new` call to make. It is a cue and writes nothing
    itself, since the row needs the summary and source the answering seat gives.
+   After each row is applied, run `${DIRECTOR_HOME:-$HOME/.director}/bin/shelf-row applied I-n`. It appends the ask to
+   `$DIRECTOR_STATE/shelf-rows.jsonl`, and the standing hook's `shelf:` count reads that file, so a row that was applied
+   and not recorded keeps showing as an answer with no shelf row.
 2. On the sweep, list `replies` and relay each row whose `more` is non-empty on its source ask, then note it was
    relayed in the ask's own thread. The page never reaches the bus.
 
@@ -463,7 +468,7 @@ Once K19 lands, step 4 is followed by `dws board-state` ("state first").
 
 ## Merging: the guard runs before every merge
 
-Before any merge you make or relay, run `${DIRECTOR_HOME:-$HOME/.director}/bin/merge-guard [--allow-base <branch>] <owner/repo> <n>`
+Before any merge you make or relay, run `${DIRECTOR_HOME:-$HOME/.director}/bin/merge-guard [--allow-base <branch>] [--allow-no-checks] <owner/repo> <n>`
 for that PR, and act only on its line:
 
 - `PROCEED ... @<sha>`: merge with `--match-head-commit <sha>`, so a push after
@@ -479,6 +484,13 @@ for that PR, and act only on its line:
   PRs were merged into their parents that way). Retarget the PR to the default
   branch. Only for a merge into a parent on purpose, pass
   `--allow-base <X>` with that exact base name; it waives this check alone.
+- `STOP no check ran`: the check list is empty, or no check-run or status
+  succeeded, so nothing shows the change was tested. In a repository that has
+  CI, find out why none ran (a path or branch filter, a workflow that did not
+  start) and do not use the flag. Only for a repository that has no CI by
+  design, pass `--allow-no-checks`; it waives this stop alone, never a failed,
+  pending or unreadable check. `PROCEED` means some check passed, not that the
+  tests ran: a lone sign-off or licence status counts.
 - `STOP ...`: stop the merge run there and report the line. Never skip the PR
   and go on to the next. A skip is how a merge order gets inverted (R-152).
 
