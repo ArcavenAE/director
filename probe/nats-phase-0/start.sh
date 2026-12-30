@@ -20,6 +20,34 @@ export DIRECTOR_PHASE0_HOME="${DIRECTOR_PHASE0_HOME:-$HOME/.director/nats}"
 export DIRECTOR_PHASE0_STORE="$DIRECTOR_PHASE0_HOME/store"
 mkdir -p "$DIRECTOR_PHASE0_STORE" "$DIRECTOR_PHASE0_HOME/log"
 
+# nats-server.conf includes leaf-kinu.conf, one host's link to the global hub. It
+# is gitignored because it carries a credential, and nats-server refuses a config
+# whose include is missing. Where there is none, create it empty (never over an
+# existing file or link). An empty file is said on every start, so a host that
+# lost its file does not come back unlinked in silence.
+# Only the size is checked, never the content, so a file holding only comments
+# gets no line. Only for the checked-in config: a host with its own is not touched.
+leaf="$here/leaf-kinu.conf"
+if [[ -z "${DIRECTOR_PHASE0_CONF:-}" ]]; then
+  if [[ ! -e "$leaf" && ! -L "$leaf" ]]; then
+    # A private file made beside it and hard-linked into place: the link fails if
+    # anything is there, and nothing is ever written through what was put there.
+    tmp="$(mktemp "$leaf.XXXXXX")"
+    linked=0
+    ln "$tmp" "$leaf" || linked=$?
+    # Into a directory, ln succeeds inside it; take that name back too.
+    if [[ -d "$leaf" ]]; then rm -f "$leaf/${tmp##*/}"; fi
+    rm -f "$tmp"
+    if [[ $linked -ne 0 || -L "$leaf" || ! -f "$leaf" ]]; then
+      echo "start.sh: could not create $leaf, something was put there meanwhile; stopping" >&2
+      exit 1
+    fi
+  fi
+  if [[ -f "$leaf" && ! -s "$leaf" ]]; then
+    echo "start.sh: $leaf is empty, so it configures no hub link" >&2
+  fi
+fi
+
 # Provision the inbox stream once the server answers, so a restart applies the
 # declared retention (168h inbox, local durables a day above it) with no
 # operator step. provision.sh only raises. It runs in the background, started
