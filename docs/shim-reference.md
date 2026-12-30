@@ -205,7 +205,20 @@ Slice M (`sim/design/unread-slice-m.md`):
 unread mail. It reads and never acts: it consumes, acks, publishes and creates
 nothing, and no message body leaves it. `--state` defaults to `~/.director/look`
 and `--seat` to `DIRECTOR_AGENT_ID`, else `MARVEL_SESSION`; `NATS_URL` names the
-broker. The only broker requests it sends are `STREAM.INFO`, `CONSUMER.NAMES`,
+broker. It logs in as the other commands do, from `DIRECTOR_NATS_CREDS`, or
+`DIRECTOR_NATS_USER` with `DIRECTOR_NATS_PASS_FILE` or `DIRECTOR_NATS_PASS`, and
+takes the same reply inbox. With none set it sends no login unless `NATS_URL`
+itself carries one; a user or password in the URL also wins over the ones from
+the environment. It dials only the servers `NATS_URL` names, not one a broker announces, and does
+not reconnect. The login goes to whatever `NATS_URL` names, so check that
+destination before scheduling a look, and use TLS where the network is not
+trusted: a password sent over a plain connection can be read on the way. A
+credentials file sends its JWT and a signed challenge; a file with no JWT, or
+with the seed where the JWT belongs, is refused before anything is sent. A
+password set with no user name is refused too. The reader
+line tells a refused login, an unusable one and an unreachable broker apart, and
+repeats no error text from the server or the client library. The only broker
+requests it sends are `STREAM.INFO`, `CONSUMER.NAMES`,
 `CONSUMER.INFO` and a message get carrying the seat's own filter subject, so
 another seat's mail is not read.
 

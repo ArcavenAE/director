@@ -21,7 +21,7 @@ var busUserName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 // Only DIRECTOR_NATS_USER is read. A user written inside NATS_URL is not: alone
 // it keeps the default inbox, and beside DIRECTOR_NATS_USER it wins when
 // connecting while the inbox still carries the variable's name. look opens its
-// own connection from the URL and keeps the default too.
+// own connection and takes the same prefix.
 func ownInboxPrefix() string {
 	user := os.Getenv("DIRECTOR_NATS_USER")
 	if os.Getenv("DIRECTOR_NATS_CREDS") != "" || !busUserName.MatchString(user) {

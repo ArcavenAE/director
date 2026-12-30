@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 )
 
 // DIRECTOR_NATS_PASS_FILE names a file that holds the bus password, so a
@@ -67,6 +70,43 @@ func readAll(f *os.File) ([]byte, error) {
 	return b, nil
 }
 
+// credsJWT is the shape of a JWT: three base64url parts.
+var credsJWT = regexp.MustCompile(`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`)
+
+// readCreds reads a credentials file once, with the path expanded as the library
+// expands it, and returns its JWT and seed when it holds both. A caller that
+// logs in with these two sends what was checked, whatever happens to the file.
+func readCreds(path string) (jwt, seed string, ok bool) {
+	path = os.ExpandEnv(path)
+	if strings.HasPrefix(path, "~") {
+		home := os.Getenv("HOME")
+		if home == "" {
+			return "", "", false // the library refuses this too
+		}
+		path = filepath.Join(home, path[1:])
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", false
+	}
+	kp, err := nkeys.ParseDecoratedNKey(b)
+	if err != nil {
+		return "", "", false
+	}
+	defer kp.Wipe()
+	raw, err := kp.Seed()
+	if err != nil {
+		return "", "", false
+	}
+	// With no decorated block the parser hands back the whole file, and a file
+	// with only a seed block hands back the seed. Neither is shaped like a JWT.
+	jwt, err = nkeys.ParseDecoratedJWT(b)
+	if err != nil || !credsJWT.MatchString(jwt) {
+		return "", "", false
+	}
+	return jwt, string(raw), true
+}
+
 // natsAuthOption is the dial credential, from the environment:
 //
 //	DIRECTOR_NATS_CREDS      a .creds file, wins when set
@@ -76,6 +116,12 @@ func readAll(f *os.File) ([]byte, error) {
 //
 // A nil option with a nil error is the anonymous connect.
 func natsAuthOption() (nats.Option, error) {
+	return natsAuthOptionReport(func(err error) { fmt.Fprintf(os.Stderr, "director-mcp: %v\n", err) })
+}
+
+// natsAuthOptionReport is natsAuthOption with the caller deciding what happens
+// to a password-file error met while connecting. That error names the file.
+func natsAuthOptionReport(report func(error)) (nats.Option, error) {
 	if creds := os.Getenv("DIRECTOR_NATS_CREDS"); creds != "" {
 		return nats.UserCredentials(creds), nil
 	}
@@ -100,7 +146,7 @@ func natsAuthOption() (nats.Option, error) {
 			// The handler cannot return an error. An empty password makes the
 			// broker refuse the connect, which is the loud outcome; the env
 			// value is not tried.
-			fmt.Fprintf(os.Stderr, "director-mcp: %v\n", err)
+			report(err)
 			return user, ""
 		}
 		return user, pass
