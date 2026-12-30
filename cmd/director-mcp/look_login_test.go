@@ -465,6 +465,33 @@ func TestLookLogsInWithACredentialsFile(t *testing.T) {
 	}
 }
 
+// The login is made with what was checked: a credentials file replaced after
+// the check, while the look is connecting, sends nothing of the new file.
+func TestLookConnectsWithTheCredentialsItChecked(t *testing.T) {
+	noLoginEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	seed, later := testSeed(t), testSeed(t)
+	path := filepath.Join(t.TempDir(), "zz-user.creds")
+	content := "-----BEGIN NATS USER JWT-----\n" + testJWT + "\n------END NATS USER JWT------\n\n" + seedBlock(seed)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	url, got := recordingBroker(t, func() { _ = os.WriteFile(path, []byte(later+"\n"), 0o600) }, "-ERR 'Authorization Violation'")
+	t.Setenv("DIRECTOR_NATS_CREDS", path)
+	_, d, _ := lookAt(t, ctx, url)
+	sent := got()
+	if strings.Contains(sent, later) || strings.Contains(sent, seed) {
+		t.Fatalf("a seed reached the broker")
+	}
+	if !strings.Contains(sent, testJWT) {
+		t.Errorf("the checked JWT was not sent: %q", sent)
+	}
+	if line := readerLine(d); !strings.Contains(line, "the broker refused the login") {
+		t.Errorf("reader line %q; want the login to reach the broker", line)
+	}
+}
+
 // A password with no user name is an unusable login, not an anonymous one.
 func TestLookRefusesAPasswordWithoutAUser(t *testing.T) {
 	for _, variable := range []string{"DIRECTOR_NATS_PASS", "DIRECTOR_NATS_PASS_FILE"} {
