@@ -381,3 +381,28 @@ func TestPreflightReportsALocalBrokerLostDuringTheHubWait(t *testing.T) {
 		t.Fatal("preflight kept waiting for the hub for 12s after the local broker went away")
 	}
 }
+
+// A slow hub keeps the client's usual time to answer: a long bound does not
+// shorten a request.
+func TestPreflightGivesASlowHubTheUsualTimePerRequest(t *testing.T) {
+	r := hubRigDown(t)
+	arrived := hubStandIn(t, r.leafURL, func(*nats.Conn, *nats.Msg) {})
+	t.Setenv(hubWaitVar, "20s")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done, said := preflightInBackground(t, ctx, r.leafURL)
+	deadline := time.Now().Add(15 * time.Second)
+	for len(arrived()) < 2 && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	said()
+	at := arrived()
+	if len(at) < 2 {
+		t.Fatalf("control: only %d requests reached the silent stand-in", len(at))
+	}
+	if gap := at[1].Sub(at[0]); gap < 5*time.Second {
+		t.Fatalf("the second request came %s after the first: a request was cut short of 5s", gap.Round(time.Millisecond))
+	}
+}
