@@ -18,7 +18,7 @@ credential custody; Ferro, messaging protocol), four rounds. The party record is
   NATS, local and global, with a bd ticket for each task.
 - Issues: director#659 (both servers are supervised by launchd and observed by
   nothing), marvel#1463 (the upgrade post-check reads three states as "no
-  hub"). Related: director#50, director#470, marvel#580.
+  hub"). Related: director#929, director#470, marvel#580.
 - Tickets: design aae-orc-pi5y3, review aae-orc-urrxm, build slices in
   section 7.
 - Checked against director origin/main c2b8bcc and marvel origin/main

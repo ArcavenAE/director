@@ -313,7 +313,7 @@ Nothing takes effect on silence.
 
 ## 9. Root causes, one issue each
 
-Filed as #847 to #850, in this order.
+Filed as #847, #848, #849 and #928, in this order.
 
 1. **Nothing runs the follow-up readers without a human.** P2, P3, P4, P12.
    Failure 4 is a fourth instance: `roster-gap` was built to catch it and
