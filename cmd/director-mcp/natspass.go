@@ -120,17 +120,28 @@ func checkedCredentials(path string) nats.Option {
 		if _, _, ok := readCreds(path); !ok {
 			return errCredsUnusable
 		}
-		var seed string
+		// The library calls UserJWT and then SignatureCB for each attempt, so
+		// the seed is held for that one attempt only.
+		var seed []byte
+		drop := func() {
+			clear(seed)
+			seed = nil
+		}
 		o.UserJWT = func() (string, error) {
+			drop()
 			jwt, s, ok := readCreds(path)
 			if !ok {
 				return "", errCredsUnusable
 			}
-			seed = s
+			seed = []byte(s)
 			return jwt, nil
 		}
 		o.SignatureCB = func(nonce []byte) ([]byte, error) {
-			kp, err := nkeys.FromSeed([]byte(seed))
+			defer drop()
+			if len(seed) == 0 {
+				return nil, errCredsUnusable
+			}
+			kp, err := nkeys.FromSeed(seed)
 			if err != nil {
 				return nil, errCredsUnusable
 			}

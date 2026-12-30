@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -61,8 +62,9 @@ func keyPair(t *testing.T, create func() (nkeys.KeyPair, error)) (nkeys.KeyPair,
 
 // startCredsBroker starts a scratch broker that admits only JWT logins and
 // returns its URL with one user's JWT and seed. restart stops it and starts it
-// again on the same port, calling between while it is down.
-func startCredsBroker(t *testing.T) (url, userJWT, userSeed string, restart func(between func())) {
+// again on the same port, calling between while it is down. another makes a
+// further user of the same account.
+func startCredsBroker(t *testing.T) (url, userJWT, userSeed string, restart func(between func()), another func() (string, string)) {
 	t.Helper()
 	bin, err := exec.LookPath("nats-server")
 	if err != nil {
@@ -75,10 +77,21 @@ func startCredsBroker(t *testing.T) (url, userJWT, userSeed string, restart func
 	accJWT := signedJWT(t, op, accPub, map[string]any{"type": "account", "limits": map[string]any{
 		"subs": -1, "data": -1, "payload": -1, "imports": -1, "exports": -1, "wildcards": true, "conn": -1, "leaf": -1,
 	}})
-	userJWT = signedJWT(t, acc, userPub, map[string]any{"type": "user", "pub": map[string]any{}, "sub": map[string]any{}, "subs": -1, "data": -1, "payload": -1})
+	userClaims := func() map[string]any {
+		return map[string]any{"type": "user", "pub": map[string]any{}, "sub": map[string]any{}, "subs": -1, "data": -1, "payload": -1}
+	}
+	userJWT = signedJWT(t, acc, userPub, userClaims())
 	seed, err := user.Seed()
 	if err != nil {
 		t.Fatal(err)
+	}
+	another = func() (string, string) {
+		kp, pub := keyPair(t, nkeys.CreateUser)
+		s, err := kp.Seed()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signedJWT(t, acc, pub, userClaims()), string(s)
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -115,7 +128,7 @@ func startCredsBroker(t *testing.T) (url, userJWT, userSeed string, restart func
 		stop()
 		between()
 		start()
-	}
+	}, another
 }
 
 func credsText(jwt, seed string) string {
@@ -151,7 +164,7 @@ func connectAsEnv(url string) error {
 }
 
 func TestCredsFilesInTheirUsualShapesLogIn(t *testing.T) {
-	url, jwt, seed, _ := startCredsBroker(t)
+	url, jwt, seed, _, _ := startCredsBroker(t)
 	plain := credsText(jwt, seed)
 	around := "Notes above the blocks.\n\n" +
 		strings.Replace(plain, "\n\n", "\n*** IMPORTANT: keep the seed below private ***\n\n", 1) +
@@ -260,7 +273,7 @@ func TestCredsFileReplacedAfterStartIsRefused(t *testing.T) {
 // A reconnect that meets a half-replaced credentials file must not end the
 // connection: it retries, and logs in once the file is good again.
 func TestReconnectRecoversOnceTheCredsFileIsGoodAgain(t *testing.T) {
-	url, jwt, seed, restart := startCredsBroker(t)
+	url, jwt, seed, restart, another := startCredsBroker(t)
 	clearNatsEnv(t)
 	dir := t.TempDir()
 	t.Setenv("DIRECTOR_NATS_CREDS", writeCreds(t, dir, credsText(jwt, seed)))
@@ -300,7 +313,8 @@ func TestReconnectRecoversOnceTheCredsFileIsGoodAgain(t *testing.T) {
 	if nc.IsClosed() {
 		t.Fatal("the connection closed while the file was bad")
 	}
-	writeCreds(t, dir, credsText(jwt, seed))
+	// A different valid login: the file is read again, not remembered.
+	writeCreds(t, dir, credsText(another()))
 	select {
 	case <-back:
 	case <-time.After(15 * time.Second):
@@ -328,4 +342,32 @@ func TestCredsPathUnderHomeWithNoHomeIsRefused(t *testing.T) {
 	if got() != "" {
 		t.Errorf("a connection was opened")
 	}
+}
+
+// The seed read for one attempt signs once; the next attempt reads again.
+func TestCredsSeedSignsOneAttemptOnly(t *testing.T) {
+	clearNatsEnv(t)
+	t.Setenv("DIRECTOR_NATS_CREDS", writeCreds(t, t.TempDir(), credsText(testJWT, testSeed(t))))
+	opt, err := natsAuthOption()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var o nats.Options
+	if err := opt(&o); err != nil {
+		t.Fatal(err)
+	}
+	attempt := func() {
+		t.Helper()
+		if _, err := o.UserJWT(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := o.SignatureCB([]byte("nonce")); err != nil {
+			t.Fatalf("the sign after a read failed: %v", err)
+		}
+	}
+	attempt()
+	if _, err := o.SignatureCB([]byte("nonce")); !errors.Is(err, errCredsUnusable) {
+		t.Errorf("a second sign without a read gave %v, want the refusal by name", err)
+	}
+	attempt()
 }
