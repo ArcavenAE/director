@@ -10,8 +10,12 @@ import (
 )
 
 // A preflight with the global tier on waits for a hub that is not up yet, for a
-// bounded time, and says so. Anything that is not an unreachable hub is refused
-// at once, as before. The variable is the bound, a Go duration; 0 is no wait.
+// bounded time, and says so. A refusal that shows what is wrong (a missing
+// bucket or stream, a local broker that is down, a local permission) is made at
+// once, as before. A wrong domain name, and a credential without this cluster's
+// stream, answer "no responders" as a down hub does, so they are waited on for
+// the bound and then refused. The variable is the bound, a Go duration; 0 is no
+// wait, and a value that is not a duration keeps the default and says so.
 const hubWaitVar = "DIRECTOR_PREFLIGHT_HUB_WAIT"
 
 var hubWaitSelf = Sender{AgentID: "sup", Workspace: "w", Team: "t"}
@@ -181,5 +185,87 @@ func TestPreflightDoesNotWaitOnALocalPermissionRefusal(t *testing.T) {
 	}
 	if el := time.Since(start); el > 20*time.Second {
 		t.Fatalf("a local permission refusal was waited on for %s: %v", el.Round(time.Millisecond), err)
+	}
+}
+
+// The hub answers and its presence bucket was never created: that is the first
+// read of the hub half, and it is refused at once.
+func TestPreflightRefusesAMissingPresenceBucketAtOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	r := startLeafRig(t)
+	_, gjs := r.provision(ctx)
+	if err := gjs.DeleteKeyValue(ctx, globalPresenceBucket); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(hubWaitVar, "60s")
+	start := time.Now()
+	err := preflight(ctx, r.leafURL, hubWaitSelf, hubWaitCfg())
+	if err == nil || !strings.Contains(err.Error(), "GLOBAL_PRESENCE") {
+		t.Fatalf("want a refusal naming the bucket, got %v", err)
+	}
+	if el := time.Since(start); el > 10*time.Second {
+		t.Fatalf("a missing bucket was waited on for %s", el.Round(time.Millisecond))
+	}
+}
+
+func TestPreflightZeroHubWaitRefusesAtOnce(t *testing.T) {
+	r := hubRigDown(t)
+	t.Setenv(hubWaitVar, "0")
+	start := time.Now()
+	err := preflight(context.Background(), r.leafURL, hubWaitSelf, hubWaitCfg())
+	if err == nil {
+		t.Fatal("preflight passed with the hub down")
+	}
+	if el := time.Since(start); el > 3*time.Second {
+		t.Fatalf("with a zero bound preflight still waited %s: %v", el.Round(time.Millisecond), err)
+	}
+}
+
+func TestPreflightUnreadableHubWaitKeepsTheDefaultAndSaysSo(t *testing.T) {
+	r := hubRigDown(t)
+	t.Setenv(hubWaitVar, "abc")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done, said := preflightInBackground(t, ctx, r.leafURL)
+	select {
+	case err := <-done:
+		said()
+		t.Fatalf("with an unreadable bound preflight did not wait for the hub: %v", err)
+	case <-time.After(3 * time.Second):
+	}
+	cancel()
+	select {
+	case <-done:
+		if out := said(); !strings.Contains(out, hubWaitVar) || !strings.Contains(out, "not a duration") {
+			t.Fatalf("preflight did not say the value was unreadable; stderr: %q", out)
+		}
+	case <-time.After(15 * time.Second):
+		said()
+		t.Fatal("preflight did not stop when its context ended")
+	}
+}
+
+// A wrong domain name cannot be told from a down hub, so it is waited on; the
+// refusal at the bound names the domain and keeps the hint.
+func TestPreflightWrongDomainIsRefusedAtTheBoundNamingIt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	r := startLeafRig(t)
+	r.provision(ctx)
+	t.Setenv(hubWaitVar, "4s")
+	cfg := &globalConfig{Domain: "nosuchdomain", Cluster: "c1", Role: "director"}
+	start := time.Now()
+	err := preflight(ctx, r.leafURL, hubWaitSelf, cfg)
+	if err == nil {
+		t.Fatal("preflight passed with a domain nothing serves")
+	}
+	if el := time.Since(start); el < 4*time.Second {
+		t.Fatalf("refused after %s, before the 4s bound: %v", el.Round(time.Millisecond), err)
+	}
+	for _, want := range []string{"waited", `"nosuchdomain"`, "leaf link"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the refusal does not carry %q: %v", want, err)
+		}
 	}
 }
