@@ -405,9 +405,14 @@ func TestLookSendsNoSeedFromACredentialsFileWithoutAJWT(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("DIRECTOR_NATS_CREDS", creds)
-			code, d, _ := lookAt(t, ctx, url)
+			var code int
+			var d, errb string
+			stderr := processStderr(t, func() { code, d, errb = lookAt(t, ctx, url) })
 			if line := readerLine(d); code != 1 || !strings.Contains(line, "the login is not usable") {
 				t.Errorf("exit %d, reader line %q; want exit 1 and an unusable login", code, line)
+			}
+			if out := d + errb + stderr; strings.Contains(out, seed) || strings.Contains(out, "zz-seed-only") {
+				t.Errorf("the output carries the seed or the path")
 			}
 			if sent := got(); strings.Contains(sent, seed) {
 				t.Errorf("the seed reached the broker")
@@ -423,18 +428,28 @@ func TestLookSendsNoSeedFromACredentialsFileWithoutAJWT(t *testing.T) {
 func TestLookLogsInWithACredentialsFile(t *testing.T) {
 	seed := testSeed(t)
 	content := "-----BEGIN NATS USER JWT-----\n" + testJWT + "\n------END NATS USER JWT------\n\n" + seedBlock(seed)
-	for name, underHome := range map[string]bool{"full path": false, "under home": true} {
-		t.Run(name, func(t *testing.T) {
+	around := "Notes above the blocks.\n\n" + strings.Replace(content, "\n\n", "\n*** keep the seed below private ***\n\n", 1) + "\nNotes below the blocks.\n"
+	for _, tc := range []struct {
+		name      string
+		content   string
+		underHome bool
+	}{
+		{"full path", content, false},
+		{"under home", content, true},
+		{"CRLF line endings", strings.ReplaceAll(content, "\n", "\r\n"), false},
+		{"text around the blocks", around, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			noLoginEnv(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			url, got := recordingBroker(t, func() {}, "-ERR 'Authorization Violation'")
 			dir := t.TempDir()
 			path := filepath.Join(dir, "zz-user.creds")
-			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if underHome {
+			if tc.underHome {
 				t.Setenv("HOME", dir)
 				path = "~/zz-user.creds"
 			}
