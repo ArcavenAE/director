@@ -345,6 +345,19 @@ run "${senv[@]}" -- --schedule --scheduler launchd --yes
 { [[ $rc -eq 0 && "$(ls "$home/Library/LaunchAgents" | wc -l | tr -d ' ')" == 1 && "$(sum_of "$plist")" == "$ps1" && "$(calls 'launchctl load')" == 0 ]]; } \
   || miss "S6 a second launchd install adds no plist, changes none and loads nothing again: rc=$rc out=$out $(tr '\n' ';' <"$work/sched.log")"
 
+# N1: director-init installs no launchd agent and no crontab entry, --yes or not; scheduled work is a marvel
+# scheduled role (.claude/rules/no-launchd-or-cron.md in the orchestrator).
+for kind in launchd cron; do
+  fresh; sched_fakes; run -- --entry-role builder; printf '0 3 * * * /usr/bin/true\n' >"$work/cron.store"; : >"$work/sched.log"
+  c0="$(sum_of "$work/cron.store")"; p0="$(sum_of "$prof")"
+  run "${senv[@]}" -- --schedule --scheduler "$kind" --yes
+  { [[ $rc -eq 1 && ! -s "$work/sched.log" && ! -d "$home/Library" && "$(sum_of "$work/cron.store")" == "$c0" && "$(sum_of "$prof")" == "$p0" ]]; } \
+    || miss "N1 --schedule --scheduler $kind --yes is refused, calls no scheduler tool and changes no file: rc=$rc out=$out calls=$(tr '\n' ';' <"$work/sched.log")"
+  [[ "$out" == *"marvel scheduled role"* ]] || miss "N1 the $kind refusal names a marvel scheduled role as the way to schedule it: $out"
+  run "${senv[@]}" -- --schedule --scheduler "$kind"
+  [[ $rc -eq 0 && "$out" != *"pass --yes"* ]] || miss "N2 the printed $kind entry does not offer --yes: rc=$rc out=$out"
+done
+
 # S7: a plain init, with or without --yes, never touches a scheduler and leaves scheduler at none
 fresh; sched_fakes; run "${senv[@]}" -- --entry-role builder --yes
 { [[ $rc -eq 0 && ! -s "$work/sched.log" && ! -d "$home/Library" ]] && ! grep -q 'scheduler = "\(launchd\|cron\)"' "$prof"; } || miss "S7 plain init calls no scheduler tool and does not set a scheduler: $(tr '\n' ';' <"$work/sched.log")"
