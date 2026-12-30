@@ -403,18 +403,22 @@ def default_scheduler():
     return "launchd" if sys.platform == "darwin" else "cron"
 
 
-def older_install_notice(kind):
-    """What to say about an entry an earlier director-init installed: this one removes nothing."""
-    entry = ("the crontab line marked %s" % CRON_MARK if kind == "cron"
-             else "~/Library/LaunchAgents/com.arcaven.director-tick.plist, unloading it too")
-    return "an entry installed by an older version stays active: remove it separately (%s)" % entry
+def older_install_notice():
+    """What to say about an entry an earlier director-init installed: this one removes nothing.
+
+    It names both kinds, whatever --scheduler says, and only prints the commands.
+    """
+    return ("if an older version installed an entry, it stays active until you remove it. For launchd, unload it "
+            "with: launchctl bootout gui/$(id -u)/com.arcaven.director-tick and then delete "
+            "~/Library/LaunchAgents/com.arcaven.director-tick.plist. For cron, delete the crontab line marked %s"
+            % CRON_MARK)
 
 
 def do_schedule(opts):
     if opts["yes"]:
         err("--schedule installs nothing: director-init writes no launchd agent and no crontab entry. "
             "Schedule the tick as a marvel scheduled role; --schedule without --yes prints the entry")
-        err(older_install_notice(opts["scheduler"] or default_scheduler()))
+        err(older_install_notice())
         return 1
     target = profile_path(opts["profile"])
     if not os.path.isfile(target):
@@ -443,7 +447,7 @@ def do_schedule(opts):
     print("scheduler: %s, every %d minutes, running %s on %s" % (kind, minutes, tick, python))
     sys.stdout.write(entry)
     print("not installed: director-init installs no schedule; run the tick from a marvel scheduled role")
-    print(older_install_notice(kind))
+    print(older_install_notice())
     return 0
 
 
