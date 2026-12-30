@@ -6,7 +6,9 @@
 #   C. a file with content: same bytes, same mode, no line;
 #   D. a symlink to a missing file: nothing is written through it;
 #   E. nats-server accepts the checked-in config after A (a config check only);
-#   F. DIRECTOR_PHASE0_CONF set: nothing is created and no line is printed.
+#   F. DIRECTOR_PHASE0_CONF set: nothing is created and no line is printed;
+#   G. a file or link put there after start.sh looks and before it writes is
+#      left alone, and the start stops.
 # start.sh runs from a scratch copy of this directory, against a stand-in
 # nats-server, so no broker starts.
 #
@@ -79,6 +81,21 @@ env -i HOME="$d" PATH="$work/bin:/usr/bin:/bin" DIRECTOR_PHASE0_PROVISION=/usr/b
 [[ $rc -eq 0 ]] && ok "F a host with its own config starts" || bad "F a host with its own config starts" "exit $rc"
 [[ ! -e "$leaf" && ! -L "$leaf" ]] && ok "F nothing is created beside start.sh" || bad "F nothing is created beside start.sh"
 grep -q "$said" "$work/own.out" && bad "F no line with its own config" "output: $(cat "$work/own.out")" || ok "F no line with its own config"
+
+# A stand-in for the step between the check and the write: bash reads BASH_ENV,
+# so this umask runs inside start.sh, installs the leaf, then does the real one.
+for kind in file link; do
+  copy "late-$kind"
+  printf 'credential\n' > "$d/installed"
+  if [[ "$kind" == file ]]; then put='cp "$d/installed" "$leaf"'
+  else printf 'credential\n' > "$d/target"; put='ln -s "$d/target" "$leaf"'; fi
+  printf 'umask() { %s; builtin umask "$@"; }\n' "$put" > "$d/env.sh"
+  rc=0
+  env -i HOME="$d" d="$d" leaf="$leaf" BASH_ENV="$d/env.sh" PATH="$work/bin:/usr/bin:/bin" \
+    DIRECTOR_PHASE0_PROVISION=/usr/bin/true bash "$d/start.sh" >"$d/out" 2>&1 || rc=$?
+  cmp -s "$leaf" "$d/installed" && ok "G a $kind installed late keeps the bytes" || bad "G a $kind installed late keeps the bytes" "output: $(cat "$d/out")"
+  [[ $rc -ne 0 ]] && ok "G the start stops on a late $kind" || bad "G the start stops on a late $kind" "exit $rc"
+done
 
 echo "passed $pass, failed $fail"
 [[ $fail -eq 0 ]]
