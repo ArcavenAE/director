@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -626,8 +627,8 @@ func TestLookDoesNotRepeatTheServersErrorText(t *testing.T) {
 	}
 }
 
-// A dropped connection ends the look: a server the broker announced is not
-// dialled, so the login is not carried on to it.
+// A dropped connection ends the look: neither the server it had nor one the
+// broker announced is dialled again, so the login is not sent a second time.
 func TestLookDoesNotReconnectToAnAnnouncedServer(t *testing.T) {
 	noLoginEnv(t)
 	listen := func() net.Listener {
@@ -639,14 +640,16 @@ func TestLookDoesNotReconnectToAnAnnouncedServer(t *testing.T) {
 		return l
 	}
 	first, second := listen(), listen()
-	dialled := make(chan struct{}, 1)
+	var onFirst, onSecond atomic.Int32
 	go func() {
-		c, err := second.Accept()
-		if err != nil {
-			return
+		for {
+			c, err := second.Accept()
+			if err != nil {
+				return
+			}
+			onSecond.Add(1)
+			c.Close()
 		}
-		c.Close()
-		dialled <- struct{}{}
 	}()
 	dropped := make(chan struct{}, 1)
 	go func() {
@@ -654,6 +657,18 @@ func TestLookDoesNotReconnectToAnAnnouncedServer(t *testing.T) {
 		if err != nil {
 			return
 		}
+		onFirst.Add(1)
+		// A redial of this server is counted and closed.
+		go func() {
+			for {
+				again, err := first.Accept()
+				if err != nil {
+					return
+				}
+				onFirst.Add(1)
+				again.Close()
+			}
+		}()
 		defer c.Close()
 		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 		fmt.Fprintf(c, `INFO {"server_id":"fake","version":"2.14.0","proto":1,"headers":true,"max_payload":1048576,"connect_urls":[%q]}`+"\r\n", second.Addr().String())
@@ -670,8 +685,10 @@ func TestLookDoesNotReconnectToAnAnnouncedServer(t *testing.T) {
 			}
 		}
 	}()
-	// Longer than the client's 2 s reconnect wait.
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	// The client waits 2 s plus up to 100 ms of jitter before it redials. The
+	// look's time limit and the window below are both longer than that.
+	const window = 5 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	code, d, _ := lookAt(t, ctx, "nats://"+first.Addr().String())
 	select {
@@ -679,10 +696,13 @@ func TestLookDoesNotReconnectToAnAnnouncedServer(t *testing.T) {
 	default:
 		t.Fatalf("the look never got as far as its first request: %q", readerLine(d))
 	}
-	select {
-	case <-dialled:
-		t.Error("the look connected to the announced server")
-	default:
+	// Watched for the whole window even when the look has already returned.
+	time.Sleep(window)
+	if n := onFirst.Load(); n != 1 {
+		t.Errorf("%d connections to the first server, want 1", n)
+	}
+	if n := onSecond.Load(); n != 0 {
+		t.Errorf("%d connections to the announced server, want 0", n)
 	}
 	if code != 1 {
 		t.Errorf("exit %d, reader line %q; want exit 1", code, readerLine(d))
