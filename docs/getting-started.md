@@ -71,7 +71,18 @@ unset rather than writing to a stray path.
 curl -s http://127.0.0.1:8222/varz | head -3     # it answers
 ```
 
-The broker is reversible: kill the process and remove `~/.director/nats`.
+The broker is reversible: stop it and remove `~/.director/nats`. To stop a
+broker you started by hand with this script (sessions on it lose the bus until
+one answers again):
+
+```sh
+pid="$(cat "${DIRECTOR_PHASE0_HOME:-$HOME/.director/nats}/nats-server.pid")"
+ps -o comm= -p "$pid" | grep -q nats-server && kill "$pid"
+```
+
+The PID file stays behind after a stop or a crash, so the second line kills only
+if that PID is still a `nats-server`. If it does nothing, the broker that wrote
+the file is not running.
 
 ### After a reboot
 
@@ -480,8 +491,8 @@ streams or accounts (the two-tier design, R-86).
 ## 9. Run it under marvel
 
 Everything above is what marvel does for you when a cluster declares a
-managed bus. Stop a hand-started broker first, because both listen on port
-4222. In `~/.marvel/config.yaml`:
+managed bus. [Stop a hand-started broker](#1-start-the-broker) first, because both
+listen on port 4222. In `~/.marvel/config.yaml`:
 
 ```yaml
 clusters:
