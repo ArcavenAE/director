@@ -21,7 +21,9 @@ carries the rulings and the operator's added request (3.4.1).
   role** (3.2, 3.6). The fleet rule `no-launchd-or-cron.md` (operator ruling
   I-707) bars installing a launch agent. The scheduled role is not one of
   the panel's votes.
-- Built as of 2026-12-30: `director-mcp look` (`cmd/director-mcp/look.go`).
+- Built as of 2026-12-30: `director-mcp look` (`cmd/director-mcp/look.go`),
+  except that it connects to the broker with no login, so it cannot run on a
+  marvel-managed broker. That change is pending, not merged (3.2).
   `look-notify`, `look-check` and `look-clear` are not built.
 
 ## 1. Why
@@ -115,21 +117,33 @@ What changes with the move:
   the role. It was launchd, outside any session.
 - **How it reaches the bus.** The run gets the environment marvel gives every
   session: `NATS_URL`, and on a marvel-managed broker the team's credential.
-  That credential may publish to `$JS.API.>` (marvel
+  **`look` does not use that credential yet:** `lookFetch`
+  (`cmd/director-mcp/look.go`) connects with the URL and no login, so on a
+  managed broker every run would fail. The role needs that code change first;
+  it is pending in its own pull request, not done. Once it logs in, that
+  credential may publish to `$JS.API.>` (marvel
   `internal/bus/declared.go`), which is wider than the table in 3.5. It is
   the same kind of interim credential 3.5 describes, and the read-only user
   replaces it the same way.
 - **How it is paused.** `suspend = true` in the schedule block, applied with
-  `marvel work`. A resumed schedule catches nothing up.
-- **A missed run.** At most one catch-up inside `starting_deadline`, else
-  marvel emits `schedule.missed`. The digest still says "last look at T".
+  `marvel work`. A resumed schedule catches nothing up. Pausing does not
+  stop the freshness alarm: 30 minutes after its last success a paused look
+  raises `schedule.stale`.
+- **A missed run.** At most one catch-up inside `starting_deadline`. With
+  the deadline equal to the interval the newest missed firing is always
+  caught up, so the missed count shows in `schedule.fired` and
+  `schedule.missed` does not appear. The digest still says "last look at T".
 - **Where the result shows.** The digest and the other files in 3.6, as
   before. `marvel get schedules` shows the next and last run, the outcome,
   the last success and whether it is stale.
 - **Where a failure shows.** `look` exits 1 when its read fails, which marvel
   records as `run.failed`; the reason is the digest's reader line. No
-  successful run for `stale_after` raises `schedule.stale`. Both are marvel
-  events, not notifications.
+  successful run for `stale_after` raises `schedule.stale`, and at 30m one
+  failed run is enough. Both are marvel events, not notifications.
+- **What a run leaves behind.** marvel reclaims the pane of a finished
+  headless run, so its output is gone. A failed read is explained in the
+  digest. A bad argument, a failed write or a missing `look.sb` leaves only
+  the exit status, and an old digest.
 - **What it depends on.** A stopped daemon stops the look. After a reboot
   nothing runs until the daemon does.
 
@@ -447,8 +461,9 @@ The look is safe to run unattended for these reasons, in order of strength:
      stated" sets out. The card 3 ruling was made with that stated.
 
 **The interim credential, stated plainly.** Until that user exists, `look`
-connects as director-mcp does on that host, with the same connection
-settings and the same credential. That credential can do whatever
+is meant to connect as director-mcp does on that host, with the same
+connection settings and the same credential (today it connects with no login,
+see 3.2). That credential can do whatever
 director-mcp can: publish to any inbox, ack and consume mail, and create and
 delete consumers. Nothing at the broker stops a changed `look` from doing any
 of that. In the interim, read-only rests on facts 1 and 2: no model, and a
@@ -459,14 +474,20 @@ binary that test 2 showed sends only the allowlisted subjects.
 **The job.** The scheduled role of 3.2. It replaces the plist
 (`~/Library/LaunchAgents/<label>.director-look.plist`) this section held
 until 2026-12-30. A scheduled role names one program, so it runs step 1 as
-written there. The poster and the checker below are not built. The slice that
+written there. A script that sends stderr to `look.log` would keep the
+output of a failed run; that is design, not built. The poster and the checker
+below are not built. The slice that
 builds them chooses between one script as the role's command, which runs the
 steps in turn and exits with the status of `look`, and a second scheduled
 role. Either way the poster must run when the look fails.
 
 **Step 1, the look.** `sandbox-exec -f <state>/look.sb director-mcp look
---state <state>`. The role sets `tcc_deny = false`
-because marvel would otherwise wrap the run in its own sandbox profile. The profile allows network to the broker and the hub only,
+--state <state> --seat <director seat id>`. The role sets `tcc_deny = false`
+because marvel would otherwise wrap the run in its own sandbox profile. That
+also drops marvel's privacy-folder deny, so `look.sb` must carry the same
+rules (marvel `internal/session/tcc_deny.go`; the fleet's
+`tools/sandbox/tcc-deny-block.sh` prints them), after its file rules and
+before its network lines. The profile allows network to the broker and the hub only,
 and writes only under `<state>`. `look` has no notification code and posts
 nothing: it writes files and exits.
 
@@ -507,7 +528,7 @@ gets no credential: its environment is built empty apart from `PATH` and
 | `cleared.json` | `look-clear`, from the Desk answers director's sweep read (3.4.1) | `{"<tier>/<stream>/<seq>": {"at", "desk_id", "desk_updated_at", "author": "unverified"}}`, 0600; the job only reads it |
 | `heartbeat.json` | look | `{"at", "local": n, "global": n, "reader"}`, written every run, even with zero counts and even when the reader failed, 0600 |
 | `look.sb` | installer | the sandbox profile |
-| `look.log` | the role's script, once the later steps exist | stdout and stderr; until then the run's output stays in its pane, and a failure is read from the digest and `run.failed` |
+| `look.log` | the role's script, once the later steps exist | stdout and stderr; until then a run's output is not kept (3.2, "What a run leaves behind") |
 
 **The heartbeat checker.** `director-mcp look-check --state <state>` reads
 `heartbeat.json`. If the file is older than two intervals (30 minutes), it
