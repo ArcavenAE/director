@@ -490,3 +490,157 @@ func TestPreflightRidesOutAShortLocalRestartDuringARequest(t *testing.T) {
 	<-done
 	said()
 }
+
+// onAttempt sets the attempt hook for one test and returns how many attempts
+// have started.
+func onAttempt(t *testing.T, f func(n int, nc *nats.Conn, deadline time.Time)) (count func() int) {
+	t.Helper()
+	var mu sync.Mutex
+	n := 0
+	old := preflightAttemptHook
+	preflightAttemptHook = func(nc *nats.Conn, deadline time.Time) {
+		mu.Lock()
+		n++
+		i := n
+		mu.Unlock()
+		f(i, nc, deadline)
+	}
+	t.Cleanup(func() { preflightAttemptHook = old })
+	return func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return n
+	}
+}
+
+// dropAndReturn drops the connection and waits for it to be back, so the
+// attempt that follows runs on a healthy one with the notice still queued.
+func dropAndReturn(t *testing.T, nc *nats.Conn) {
+	t.Helper()
+	before := nc.Stats().Reconnects
+	if err := nc.ForceReconnect(); err != nil {
+		t.Errorf("control: force reconnect: %v", err)
+		return
+	}
+	until := time.Now().Add(10 * time.Second)
+	for nc.Stats().Reconnects == before || !nc.IsConnected() {
+		if time.Now().After(until) {
+			t.Error("control: the connection did not come back")
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A drop that has already healed does not turn a missing bucket into something
+// to try again: the hub said it is not there.
+func TestPreflightRefusesAMissingBucketAfterARecoveredDrop(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	r := startLeafRig(t)
+	_, gjs := r.provision(ctx)
+	if err := gjs.DeleteKeyValue(ctx, globalPresenceBucket); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(hubWaitVar, "60s")
+	attempts := onAttempt(t, func(n int, nc *nats.Conn, _ time.Time) {
+		if n == 1 {
+			dropAndReturn(t, nc)
+		}
+	})
+	err := preflight(ctx, r.leafURL, hubWaitSelf, hubWaitCfg())
+	if err == nil || !strings.Contains(err.Error(), "GLOBAL_PRESENCE") {
+		t.Fatalf("want a refusal naming the bucket, got %v", err)
+	}
+	if got := attempts(); got != 1 {
+		t.Fatalf("a missing bucket was tried %d times after a recovered drop: %v", got, err)
+	}
+}
+
+// The same for a publish the local broker refused.
+func TestPreflightRefusesALocalPermissionRefusalAfterARecoveredDrop(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	info := "STREAM.INFO.KV_" + globalPresenceBucket
+	admin, seat := startScratchServerPublishDeny(t, "$JS.API."+info, "$JS.global.API."+info)
+	provision(t, ctx, admin)
+	t.Setenv(hubWaitVar, "60s")
+	attempts := onAttempt(t, func(n int, nc *nats.Conn, _ time.Time) {
+		if n == 1 {
+			dropAndReturn(t, nc)
+		}
+	})
+	err := preflight(context.Background(), seat, hubWaitSelf, hubWaitCfg())
+	if err == nil {
+		t.Fatal("preflight passed although the local broker refuses the hub API")
+	}
+	if got := attempts(); got != 1 {
+		t.Fatalf("a refused publish was tried %d times after a recovered drop: %v", got, err)
+	}
+}
+
+// No attempt starts at or after the bound, however close to it the last one is.
+func TestPreflightHubWaitAttemptsAllStartInsideTheBound(t *testing.T) {
+	r := hubRigDown(t)
+	t.Setenv(hubWaitVar, "4s")
+	var late []time.Duration
+	attempts := onAttempt(t, func(_ int, _ *nats.Conn, deadline time.Time) {
+		if d := time.Since(deadline); d >= 0 {
+			late = append(late, d)
+		}
+	})
+	err := preflight(context.Background(), r.leafURL, hubWaitSelf, hubWaitCfg())
+	if err == nil {
+		t.Fatal("preflight passed with no hub")
+	}
+	if got := attempts(); got < 2 {
+		t.Fatalf("control: %d attempts, so nothing was retried: %v", got, err)
+	}
+	if len(late) > 0 {
+		t.Fatalf("attempts started %v after the 4s bound: %v", late, err)
+	}
+}
+
+// The grace for a lost local connection ends at the bound, not after it.
+func TestPreflightLocalGraceStopsAtTheBound(t *testing.T) {
+	r := hubRigDown(t)
+	t.Setenv(hubWaitVar, "4s")
+	var mu sync.Mutex
+	var bound time.Time
+	onAttempt(t, func(_ int, _ *nats.Conn, deadline time.Time) {
+		mu.Lock()
+		bound = deadline
+		mu.Unlock()
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done, said := preflightInBackground(t, ctx, r.leafURL)
+	select {
+	case err := <-done:
+		said()
+		t.Fatalf("control: preflight returned before the local broker was removed: %v", err)
+	case <-time.After(2 * time.Second):
+	}
+	if err := r.leaf.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = r.leaf.Process.Wait()
+	select {
+	case err := <-done:
+		said()
+		mu.Lock()
+		over := time.Since(bound)
+		mu.Unlock()
+		if err == nil || !strings.Contains(err.Error(), "local broker") {
+			t.Fatalf("want a refusal naming the local broker, got %v", err)
+		}
+		if over > 1500*time.Millisecond {
+			t.Fatalf("preflight returned %s after its 4s bound: %v", over.Round(time.Millisecond), err)
+		}
+	case <-time.After(20 * time.Second):
+		cancel()
+		<-done
+		said()
+		t.Fatal("preflight did not return after the local broker went away")
+	}
+}

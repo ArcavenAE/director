@@ -58,6 +58,10 @@ func hubNotAnswering(err error, ring *violationRing, since time.Time) bool {
 	return false
 }
 
+// preflightAttemptHook runs as each attempt starts, with the bound's deadline
+// (zero when there is no wait). A var so a test can watch or disturb attempts.
+var preflightAttemptHook = func(*nats.Conn, time.Time) {}
+
 // preflightGlobalWaiting is preflightGlobal, repeated while the hub does not
 // answer, until the bound is spent or ctx ends. The bound covers the requests as
 // well as the pauses between them. A local broker that stays lost ends the wait;
@@ -108,6 +112,8 @@ func preflightGlobalWaiting(ctx context.Context, nc *nats.Conn, cfg globalConfig
 		return fmt.Errorf("waited %s for the hub in domain %q and gave up: %w", time.Since(start).Round(time.Second), cfg.Domain, err)
 	}
 	for attempt := 1; ; attempt++ {
+		deadline, _ := attemptCtx.Deadline()
+		preflightAttemptHook(nc, deadline)
 		err := preflightGlobal(attemptCtx, nc, cfg)
 		spent := time.Since(start)
 		if err == nil {
