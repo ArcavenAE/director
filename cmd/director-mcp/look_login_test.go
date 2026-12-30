@@ -11,11 +11,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nkeys"
 )
 
 // The look logs in the way the other commands do (aae-orc-61zer). On a broker
@@ -321,29 +323,175 @@ func processStderr(t *testing.T, f func()) string {
 // answers the client's CONNECT with the given error line.
 func fakeBroker(t *testing.T, onAccept func(), serverErr string) string {
 	t.Helper()
+	url, _ := recordingBroker(t, onAccept, "-ERR '"+serverErr+"'")
+	return url
+}
+
+// recordingBroker is a fake broker that answers the CONNECT with reply and
+// keeps every line the client sent. got is empty when nothing connected.
+func recordingBroker(t *testing.T, onAccept func(), reply string) (url string, got func() string) {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
+	var mu sync.Mutex
+	var seen strings.Builder
 	go func() {
 		c, err := l.Accept()
 		if err != nil {
 			return
 		}
 		defer c.Close()
+		mu.Lock()
+		seen.WriteString("(connected)\n")
+		mu.Unlock()
 		onAccept()
 		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 		fmt.Fprint(c, `INFO {"server_id":"fake","version":"2.14.0","proto":1,"headers":true,"max_payload":1048576,"nonce":"abc"}`+"\r\n")
 		in := bufio.NewScanner(c)
 		for in.Scan() {
+			mu.Lock()
+			seen.WriteString(in.Text() + "\n")
+			mu.Unlock()
 			if strings.TrimSpace(in.Text()) == "PING" {
-				break
+				fmt.Fprint(c, reply+"\r\n")
 			}
 		}
-		fmt.Fprintf(c, "-ERR '%s'\r\n", serverErr)
 	}()
-	return "nats://" + l.Addr().String()
+	return "nats://" + l.Addr().String(), func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return seen.String()
+	}
+}
+
+// testJWT has the shape of a JWT and signs nothing.
+const testJWT = "eyJ0eXAiOiJKV1QifQ.eyJzdWIiOiJ6eiJ9.c2lnbmF0dXJl"
+
+// testSeed is a user seed made for this run.
+func testSeed(t *testing.T) string {
+	t.Helper()
+	kp, err := nkeys.CreateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := kp.Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(seed)
+}
+
+func seedBlock(seed string) string {
+	return "-----BEGIN USER NKEY SEED-----\n" + seed + "\n------END USER NKEY SEED------\n"
+}
+
+// A credentials file with a seed and no JWT is refused before anything is sent.
+func TestLookSendsNoSeedFromACredentialsFileWithoutAJWT(t *testing.T) {
+	seed := testSeed(t)
+	for name, content := range map[string]string{
+		"bare seed":       seed + "\n",
+		"seed block only": seedBlock(seed),
+	} {
+		t.Run(name, func(t *testing.T) {
+			noLoginEnv(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			url, got := recordingBroker(t, func() {}, "-ERR 'Authorization Violation'")
+			creds := filepath.Join(t.TempDir(), "zz-seed-only.creds")
+			if err := os.WriteFile(creds, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("DIRECTOR_NATS_CREDS", creds)
+			code, d, _ := lookAt(t, ctx, url)
+			if line := readerLine(d); code != 1 || !strings.Contains(line, "the login is not usable") {
+				t.Errorf("exit %d, reader line %q; want exit 1 and an unusable login", code, line)
+			}
+			if sent := got(); strings.Contains(sent, seed) {
+				t.Errorf("the seed reached the broker")
+			} else if sent != "" {
+				t.Errorf("the look connected: %q", sent)
+			}
+		})
+	}
+}
+
+// An ordinary credentials file, a JWT and a seed, still logs in: the JWT is
+// sent and the seed is not. A path under ~ works as it does for the library.
+func TestLookLogsInWithACredentialsFile(t *testing.T) {
+	seed := testSeed(t)
+	content := "-----BEGIN NATS USER JWT-----\n" + testJWT + "\n------END NATS USER JWT------\n\n" + seedBlock(seed)
+	for name, underHome := range map[string]bool{"full path": false, "under home": true} {
+		t.Run(name, func(t *testing.T) {
+			noLoginEnv(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			url, got := recordingBroker(t, func() {}, "-ERR 'Authorization Violation'")
+			dir := t.TempDir()
+			path := filepath.Join(dir, "zz-user.creds")
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if underHome {
+				t.Setenv("HOME", dir)
+				path = "~/zz-user.creds"
+			}
+			t.Setenv("DIRECTOR_NATS_CREDS", path)
+			_, d, _ := lookAt(t, ctx, url)
+			if line := readerLine(d); !strings.Contains(line, "the broker refused the login") {
+				t.Errorf("reader line %q; want the login to reach the broker", line)
+			}
+			if sent := got(); !strings.Contains(sent, testJWT) || strings.Contains(sent, seed) {
+				t.Errorf("want the JWT sent and the seed not sent, got %q", sent)
+			}
+		})
+	}
+}
+
+// A password with no user name is an unusable login, not an anonymous one.
+func TestLookRefusesAPasswordWithoutAUser(t *testing.T) {
+	for _, variable := range []string{"DIRECTOR_NATS_PASS", "DIRECTOR_NATS_PASS_FILE"} {
+		t.Run(variable, func(t *testing.T) {
+			noLoginEnv(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			short, stop := context.WithTimeout(ctx, 3*time.Second)
+			defer stop()
+			url, got := recordingBroker(t, func() {}, "PONG")
+			value := loginPass
+			if variable == "DIRECTOR_NATS_PASS_FILE" {
+				value = writeLoginPassFile(t, loginPass, 0o600)
+			}
+			t.Setenv(variable, value)
+			code, d, _ := lookAt(t, short, url)
+			if line := readerLine(d); code != 1 || !strings.Contains(line, "the login is not usable") {
+				t.Errorf("exit %d, reader line %q; want exit 1 and an unusable login", code, line)
+			}
+			if sent := got(); sent != "" {
+				t.Errorf("the look connected: %q", sent)
+			}
+		})
+	}
+}
+
+// A broker that accepts the empty password sent after a failed second read
+// does not make the login usable.
+func TestLookRefusesAConnectionMadeAfterThePasswordFileFailed(t *testing.T) {
+	noLoginEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	short, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	p := writeLoginPassFile(t, loginPass, 0o600)
+	url, _ := recordingBroker(t, func() { _ = os.Chmod(p, 0o644) }, "PONG")
+	t.Setenv("DIRECTOR_NATS_USER", loginUser)
+	t.Setenv("DIRECTOR_NATS_PASS_FILE", p)
+	code, d, _ := lookAt(t, short, url)
+	if line := readerLine(d); code != 1 || !strings.Contains(line, "the login is not usable") {
+		t.Errorf("exit %d, reader line %q; want exit 1 and an unusable login", code, line)
+	}
 }
 
 // A credentials file that opens but holds no seed is an unusable login, and so
