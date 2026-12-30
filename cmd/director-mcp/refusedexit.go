@@ -40,7 +40,7 @@ var (
 		if err != nil {
 			return err
 		}
-		opts := []nats.Option{nats.Name("director-mcp/refused-probe"), nats.Timeout(2 * time.Second), nats.MaxReconnects(0)}
+		opts := []nats.Option{nats.Name("director-mcp/refused-probe"), nats.Timeout(2 * time.Second), nats.MaxReconnects(0), nats.IgnoreDiscoveredServers()}
 		if auth != nil {
 			opts = append(opts, auth)
 		}

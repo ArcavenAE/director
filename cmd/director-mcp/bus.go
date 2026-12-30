@@ -253,6 +253,9 @@ func dialConn(url string, self Sender, ring *violationRing, shim bool) (*nats.Co
 		// connect is not retried here: preflight must fail when the broker is
 		// unreachable, and connect_retry.go retries the shim's startup.
 		nats.MaxReconnects(-1),
+		// Only the servers NATS_URL lists are dialled. A server to fail over to
+		// must be listed there.
+		nats.IgnoreDiscoveredServers(),
 		// A connection that ends without Close having been called is said so.
 		// NoCallbacksAfterClientClose keeps Close from running the handler: a
 		// permission violation or a slow consumer sets the last error without

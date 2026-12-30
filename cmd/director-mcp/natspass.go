@@ -107,6 +107,51 @@ func readCreds(path string) (jwt, seed string, ok bool) {
 	return jwt, string(raw), true
 }
 
+// errCredsUnusable names the setting and not the path.
+var errCredsUnusable = errors.New("DIRECTOR_NATS_CREDS does not name a readable credentials file with a JWT and a seed")
+
+// checkedCredentials logs in from a credentials file that holds a JWT and a
+// seed. The file is read when the option is applied, so a bad one fails at
+// start, and again on every connect and reconnect, so a rotated file takes
+// effect. The JWT sent and the seed that signs come from the same read. A
+// reconnect that meets a bad file fails on this side, which the client retries.
+func checkedCredentials(path string) nats.Option {
+	return func(o *nats.Options) error {
+		if _, _, ok := readCreds(path); !ok {
+			return errCredsUnusable
+		}
+		// The library calls UserJWT and then SignatureCB for each attempt, so
+		// the seed is held for that one attempt only.
+		var seed []byte
+		drop := func() {
+			clear(seed)
+			seed = nil
+		}
+		o.UserJWT = func() (string, error) {
+			drop()
+			jwt, s, ok := readCreds(path)
+			if !ok {
+				return "", errCredsUnusable
+			}
+			seed = []byte(s)
+			return jwt, nil
+		}
+		o.SignatureCB = func(nonce []byte) ([]byte, error) {
+			defer drop()
+			if len(seed) == 0 {
+				return nil, errCredsUnusable
+			}
+			kp, err := nkeys.FromSeed(seed)
+			if err != nil {
+				return nil, errCredsUnusable
+			}
+			defer kp.Wipe()
+			return kp.Sign(nonce)
+		}
+		return nil
+	}
+}
+
 // natsAuthOption is the dial credential, from the environment:
 //
 //	DIRECTOR_NATS_CREDS      a .creds file, wins when set
@@ -123,7 +168,7 @@ func natsAuthOption() (nats.Option, error) {
 // to a password-file error met while connecting. That error names the file.
 func natsAuthOptionReport(report func(error)) (nats.Option, error) {
 	if creds := os.Getenv("DIRECTOR_NATS_CREDS"); creds != "" {
-		return nats.UserCredentials(creds), nil
+		return checkedCredentials(creds), nil
 	}
 	user := os.Getenv("DIRECTOR_NATS_USER")
 	file := os.Getenv("DIRECTOR_NATS_PASS_FILE")
