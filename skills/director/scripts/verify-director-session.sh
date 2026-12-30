@@ -571,7 +571,7 @@ run "$work/plain" -- --own-config director;             [[ "$pwmark" == unset ]]
 
 # ---- the rules hook: the director's own claude launch carries it with --settings, a seat's never does ----
 want="/standing-hook --rules --from-launcher"
-rules_on() { [[ "$rc" -eq 0 && "$(count --settings)" == 1 && "$argv" == *'"SessionStart"'*"$want"* ]]; }
+rules_on() { [[ "$rc" -eq 0 && "$(count --settings)" == 1 && "$argv" == *'"SessionStart"'*"$want --part=1"*"$want --part=6"* ]]; }
 run "$work/plain" "${cfgenv[@]}" --; rules_on || miss "rules hook: the default launch: rc=$rc argv=$argv out=$out"
 run "$work/plain" "${cfgenv[@]}" -- --channel --resume 0000-seat; { rules_on && [[ "$(count --resume)" == 1 && "$(count 0000-seat)" == 1 && "$(count --dangerously-load-development-channels)" == 1 ]]; } || miss "rules hook: a resumed director session keeps --resume and gets the hook: rc=$rc argv=$argv"
 runtty "$work/plain" "${cfgenv[@]}" -- --receiver --resume 0000-seat; { rules_on && [[ "$(count --resume)" == 1 && "$(count 0000-seat)" == 1 ]]; } || miss "rules hook: --receiver --resume: rc=$rc argv=$argv out=$out"

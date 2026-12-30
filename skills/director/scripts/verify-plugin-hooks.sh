@@ -40,6 +40,7 @@ mkdir -p "$root/tmp" "$root/home" "$root/state"
 
 WANT_PROMPT='"${CLAUDE_PLUGIN_ROOT}/scripts/standing-hook" --seen'
 WANT_START='"${CLAUDE_PLUGIN_ROOT}/scripts/standing-hook" --loop-line --rules --seen'
+WANT_PARTS=(); for k in 2 3 4 5 6; do WANT_PARTS+=("\"\${CLAUDE_PLUGIN_ROOT}/scripts/standing-hook\" --rules --part=$k"); done
 
 # jq-free reader: pj <file> <python expression over d>
 pj() { "$PY" -I -c 'import json,sys;d=json.load(open(sys.argv[1]));print(eval(sys.argv[2]))' "$1" "$2" 2>/dev/null; }
@@ -52,10 +53,10 @@ M="$T/.claude-plugin/plugin.json"; HJ="$T/hooks/hooks.json"
   && ok "names-standing-hook: hooks.json wires exactly UserPromptSubmit and SessionStart" || bad "hooks.json events" "$(pj "$HJ" 'sorted(d["hooks"])' || true)"
 [[ "$(pj "$HJ" 'd["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]')" == "$WANT_PROMPT" ]] \
   && ok "UserPromptSubmit runs the plugin's standing-hook with --seen, the placeholder quoted" || bad "UserPromptSubmit command" "$(pj "$HJ" 'd["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]' || true)"
-[[ "$(pj "$HJ" 'd["hooks"]["SessionStart"][0]["hooks"][0]["command"]')" == "$WANT_START" ]] \
+[[ "$(pj "$HJ" '"\n".join(h["command"] for g in d["hooks"]["SessionStart"] for h in g["hooks"])')" == "$(printf '%s\n' "$WANT_START" "${WANT_PARTS[@]}")" ]] \
   && ok "SessionStart runs it with --loop-line --seen, the placeholder quoted" || bad "SessionStart command" "$(pj "$HJ" 'd["hooks"]["SessionStart"][0]["hooks"][0]["command"]' || true)"
-[[ "$(pj "$HJ" 'len(d["hooks"]["UserPromptSubmit"])+len(d["hooks"]["SessionStart"])+len(d["hooks"]["UserPromptSubmit"][0]["hooks"])+len(d["hooks"]["SessionStart"][0]["hooks"])')" == 4 ]] \
-  && ok "each event carries one group with one hook" || bad "hook counts"
+[[ "$(pj "$HJ" '[len(g["hooks"]) for e in ("UserPromptSubmit","SessionStart") for g in d["hooks"][e]]')" == "[1, 1, 1, 1, 1, 1, 1]" ]] \
+  && ok "one hook on each prompt, and six entries at session start" || bad "hook counts"
 
 # --- the script is the real standing-hook -----------------------------------------------------------------------
 { [[ -L "$T/scripts/standing-hook" && -x "$T/scripts/standing-hook" ]] && [[ "$("$PY" -I -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$T/scripts/standing-hook")" == "$("$PY" -I -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$HOOK")" ]]; } \
@@ -83,7 +84,7 @@ run_cmd start "$WANT_START"
   && ok "the SessionStart command prints the one rules line with no tick and stamps hook-seen" || bad "SessionStart run" "rc=$(cat "$root/start.rc") out=[$(head -c 200 "$root/start.out")]"
 
 # --- the rules text at session start, and only once when the launcher shows it --------------------------------
-[[ "$(pj "$HJ" '"matcher" in d["hooks"]["SessionStart"][0]')" == False ]] \
+[[ "$(pj "$HJ" 'any("matcher" in g for g in d["hooks"]["SessionStart"])')" == False ]] \
   && ok "SessionStart has no matcher, so it also fires after a compaction" || bad "SessionStart matcher"
 printf 'keep the lamp lit\n' >"$root/state/mine.md"
 printf 'schema_version = 1\nrules_text = ["mine.md"]\n' >"$root/state/operating-profile.toml"
@@ -97,6 +98,13 @@ run_cmd launcher "DIRECTOR_RULES_HOOK=launcher \"\${CLAUDE_PLUGIN_ROOT}/scripts/
 { [[ "$(cat "$root/launcher.rc")" == 0 ]] && [[ "$(grep -c 'keep the lamp lit' "$root/launcher.out")" == 1 ]]; } \
   && ok "the launcher's hook command shows them once" || bad "launcher command" "[$(head -c 300 "$root/launcher.out") $(head -c 200 "$root/launcher.err")]"
 
+for i in $(seq 1 300); do printf 'an invented rule line number %04d of a long file\n' "$i"; done >"$root/state/mine.md"
+run_cmd part2 "${WANT_PARTS[0]}"
+{ [[ "$(cat "$root/part2.rc")" == 0 ]] && grep -q '^director rules: part 2 of 2' "$root/part2.out" && grep -q 'number 0300' "$root/part2.out"; } \
+  && ok "the second entry prints the second part" || bad "part 2" "[$(head -c 300 "$root/part2.out") $(head -c 200 "$root/part2.err")]"
+run_cmd twice2 "DIRECTOR_RULES_HOOK=launcher ${WANT_PARTS[0]}"
+{ [[ "$(cat "$root/twice2.rc")" == 0 ]] && [[ ! -s "$root/twice2.out" ]]; } \
+  && ok "the plugin's later parts stay quiet when the launcher shows the rules" || bad "double print of part 2"
 run_cmd seat "DIRECTOR_HOOK_SESSION= $WANT_START"
 { [[ "$(cat "$root/seat.rc")" == 0 ]] && [[ ! -s "$root/seat.out" ]]; } \
   && ok "a session not marked as the director's is shown no rules" || bad "rules outside a director session" "[$(head -c 300 "$root/seat.out")]"
@@ -113,7 +121,7 @@ else
   [[ "$rc" == 0 ]] && ok "claude plugin validate exits 0 on the tree" || bad "claude plugin validate exit" "rc=$rc $(head -c 200 "$root/validate.err") $(head -c 200 "$root/validate.json")"
   [[ "$(pj "$root/validate.json" 'd["success"] and not d["manifest"]["errors"]')" == True ]] \
     && ok "validate reports success and no manifest error" || bad "validate success"
-  [[ "$(pj "$root/validate.json" 'sorted((h["event"],h["command"]) for h in d["provides"]["hooks"])')" == "[('SessionStart', '$WANT_START'), ('UserPromptSubmit', '$WANT_PROMPT')]" ]] \
+  [[ "$(pj "$root/validate.json" 'sorted((h["event"],h["command"]) for h in d["provides"]["hooks"])')" == "$("$PY" -I -c 'import sys;print(sorted([("SessionStart",c) for c in sys.argv[2:]]+[("UserPromptSubmit",sys.argv[1])]))' "$WANT_PROMPT" "$WANT_START" "${WANT_PARTS[@]}")" ]] \
     && ok "validate finds both hooks, with the commands pinned above" || bad "validate provides.hooks" "$(pj "$root/validate.json" 'd["provides"]["hooks"]' || true)"
   [[ "$(pj "$root/validate.json" 'sum(len(c["errors"])+len(c["warnings"]) for c in d["contents"] if c["type"]=="hooks")')" == 0 ]] \
     && ok "validate has no error or warning on the hooks file" || bad "validate hooks warnings"

@@ -267,12 +267,39 @@ run -- rules "$r/p.toml"
 [[ $rc -eq 0 && "$out" == "director rules: no rules text configured" ]] || miss "R6 with no rules_text, one line: rc=$rc out=$out"
 run -- rules "$r/nowhere.toml"
 [[ $rc -eq 0 && "$out" == *"NOT LOADED"* ]] || miss "R7 a profile that cannot be read is said: rc=$rc out=$out"
-for _ in $(seq 1 600); do printf 'a long rule line that fills the space\n'; done >"$r/long.md"
+# R8-R11: a text longer than one hook's output comes in parts, cut between lines.
+rule='a long rule line that fills the space'
+many() { local i; for i in $(seq 1 "$1"); do printf '%s %04d\n' "$rule" "$i"; done; }
 wprof "$r/p.toml" 'schema_version = 1' 'rules_text = ["long.md"]'
-run -- rules "$r/p.toml"
-[[ $rc -eq 0 && ${#out} -le 9000 && "$out" == "director rules: CUT: "* && "$out" == *"$r/long.md (600 lines"* && "${out##*$'\n'}" == "director rules end: $r/long.md 600 lines, sha256 "* ]] || miss "R8 a cut is said first, the output is bounded and the end line is last: rc=$rc len=${#out} head=${out:0:200}"
-cutn="${out#director rules: CUT: }"; cutn="${cutn%% of *}"
-[[ $((cutn + $(printf '%s\n' "$out" | grep -cx 'a long rule line that fills the space'))) -eq 600 ]] || miss "R9 cut=$cutn and the shown lines must add to 600"
+many 450 >"$r/long.md"
+joined=""
+for k in 1 2 3; do
+  run -- rules "$r/p.toml" --part "$k"
+  [[ $rc -eq 0 && ${#out} -le 9000 && "$out" == "director rules: part $k of 3"* ]] || miss "R8 part $k of 3, under the limit: rc=$rc len=${#out} head=${out:0:100}"
+  joined+="$out"$'\n'
+  [[ $k -eq 3 || "$out" != *"director rules end:"* ]] || miss "R8 only the last part ends with the counts line (part $k)"
+done
+[[ "$(printf '%s' "$joined" | grep "^$rule")" == "$(cat "$r/long.md")" ]] || miss "R9 the three parts joined must hold every line once, in order"
+[[ "${out##*$'\n'}" == "director rules end: $r/long.md 450 lines, sha256 "* && "$joined" != *CUT* ]] || miss "R9 the counts line comes with the last part and nothing is cut: ${out##*$'\n'}"
+run -- rules "$r/p.toml" --part 4
+[[ $rc -eq 0 && -z "$out" ]] || miss "R9 a part with nothing to print prints nothing: rc=$rc out=${out:0:100}"
+
+many 1600 >"$r/long.md"
+joined=""
+for k in 1 2 3 4 5 6; do run -- rules "$r/p.toml" --part "$k"; [[ ${#out} -le 9000 ]] || miss "R10 part $k over the limit: ${#out}"; joined+="$out"$'\n'; done
+cutn="${joined#director rules: CUT: }"; cutn="${cutn%% of *}"
+[[ "$joined" == "director rules: CUT: "* && $((cutn + $(printf '%s' "$joined" | grep -c "^$rule"))) -eq 1600 ]] || miss "R10 more than six parts hold is announced first, with the count: cut=$cutn"
+[[ "${out##*$'\n'}" == "director rules end: $r/long.md 1600 lines, sha256 "* ]] || miss "R10 the counts line still ends the last part"
+
+{ printf 'before\n'; printf 'x%.0s' $(seq 1 12000); printf '\nafter\n'; } >"$r/long.md"
+run -- rules "$r/p.toml" --part 1
+[[ $rc -eq 0 && ${#out} -le 9000 && "$out" == *"before"*"a line of 12000 characters"*"NOT shown"*"after"* ]] || miss "R11 a line longer than a part is announced: rc=$rc len=${#out}"
+
+printf 'short\n' >"$r/long.md"
+run -- rules "$r/p.toml" --part 1
+[[ $rc -eq 0 && "$out" == *short* && "$out" != *"part 1 of"* ]] || miss "R12 a short file is one part: $out"
+run -- rules "$r/p.toml" --part 2
+[[ $rc -eq 0 && -z "$out" ]] || miss "R12 a short file has no part 2: $out"
 
 if [[ $fail -ne 0 ]]; then echo "FAIL"; exit 1; fi
 echo "ok: director-profile reads the first-build profile, refuses what is not in it, and names every key it refuses"
