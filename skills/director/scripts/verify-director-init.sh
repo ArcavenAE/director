@@ -328,6 +328,12 @@ for kind in launchd cron; do
   [[ "$out" == *"marvel scheduled role"* ]] || miss "N1 the $kind refusal names a marvel scheduled role as the way to schedule it: $out"
   run "${senv[@]}" -- --schedule --scheduler "$kind"
   [[ $rc -eq 0 && "$out" != *"pass --yes"* ]] || miss "N2 the printed $kind entry does not offer --yes: rc=$rc out=$out"
+  if [[ "$kind" == launchd ]]; then old_entry=com.arcaven.director-tick.plist; else old_entry='# director-tick'; fi
+  [[ "$out" == *"older version stays active"*"remove it"*"$old_entry"* ]] \
+    || miss "N3 the printed $kind result says an older install stays active and must be removed: $out"
+  run "${senv[@]}" -- --schedule --scheduler "$kind" --yes
+  [[ "$out" == *"older version stays active"*"remove it"*"$old_entry"* ]] \
+    || miss "N3 the $kind refusal says an older install stays active and must be removed: $out"
 done
 
 # S7: a plain init, with or without --yes, never touches a scheduler and leaves scheduler at none
