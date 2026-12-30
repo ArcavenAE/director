@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -61,9 +63,10 @@ authorization {
   users = [
     {user: "admin", password: "adm", permissions: {publish: ">", subscribe: ">"}}
     {user: %q, password: %q, permissions: {publish: {allow: [%s]}, subscribe: {allow: ["_INBOX.%s.>"]}}}
+    {user: "zz-lookdeaf", password: "zz-deafpass", permissions: {publish: {allow: [%s]}, subscribe: {allow: ["_INBOX.someone-else.>"]}}}
   ]
 }
-`, port, filepath.Join(dir, "js"), loginUser, loginPass, strings.Join(quoted, ", "), loginUser)
+`, port, filepath.Join(dir, "js"), loginUser, loginPass, strings.Join(quoted, ", "), loginUser, strings.Join(quoted, ", "))
 	cf := filepath.Join(dir, "s.conf")
 	if err := os.WriteFile(cf, []byte(conf), 0o600); err != nil {
 		t.Fatal(err)
@@ -286,5 +289,142 @@ func TestLookTellsAnUnreachableBrokerFromARefusedLogin(t *testing.T) {
 	}
 	if strings.Contains(d+errb, loginPass) || strings.Contains(d+errb, loginUser) {
 		t.Errorf("the output carries the login: digest %q, stderr %q", d, errb)
+	}
+}
+
+// processStderr runs f and returns what reached the process's own stderr, which
+// the client library and its callbacks write to past runLook's writer. The wait
+// gives the library's asynchronous error callback time to run.
+func processStderr(t *testing.T, f func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = w
+	defer func() { os.Stderr = old }()
+	got := make(chan string, 1)
+	go func() {
+		b, _ := io.ReadAll(r)
+		got <- string(b)
+	}()
+	f()
+	time.Sleep(500 * time.Millisecond)
+	w.Close()
+	s := <-got
+	r.Close()
+	return s
+}
+
+// fakeBroker accepts one connection, runs onAccept before it sends INFO, and
+// answers the client's CONNECT with the given error line.
+func fakeBroker(t *testing.T, onAccept func(), serverErr string) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		onAccept()
+		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+		fmt.Fprint(c, `INFO {"server_id":"fake","version":"2.14.0","proto":1,"headers":true,"max_payload":1048576,"nonce":"abc"}`+"\r\n")
+		in := bufio.NewScanner(c)
+		for in.Scan() {
+			if strings.TrimSpace(in.Text()) == "PING" {
+				break
+			}
+		}
+		fmt.Fprintf(c, "-ERR '%s'\r\n", serverErr)
+	}()
+	return "nats://" + l.Addr().String()
+}
+
+// A credentials file that opens but holds no seed is an unusable login. The
+// library's error for it names the file.
+func TestLookKeepsAMalformedCredentialsPathOutOfTheDigest(t *testing.T) {
+	noLoginEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url, _ := startLoginBroker(t, ctx)
+	creds := filepath.Join(t.TempDir(), "zz-malformed.creds")
+	if err := os.WriteFile(creds, []byte("not a credentials file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DIRECTOR_NATS_CREDS", creds)
+	var code int
+	var d, errb string
+	stderr := processStderr(t, func() { code, d, errb = lookAt(t, ctx, url) })
+	if line := readerLine(d); code != 1 || !strings.Contains(line, "the login is not usable") {
+		t.Errorf("exit %d, reader line %q; want exit 1 and an unusable login", code, line)
+	}
+	if out := d + errb + stderr; strings.Contains(out, "zz-malformed") {
+		t.Errorf("the output carries the path: %q", out)
+	}
+}
+
+// A refused subscription is reported by the library's default error handler,
+// with the reply subject, which carries the bus user's name.
+func TestLookKeepsTheUserNameOutOfAPermissionError(t *testing.T) {
+	noLoginEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url, _ := startLoginBroker(t, ctx)
+	t.Setenv("DIRECTOR_NATS_USER", "zz-lookdeaf")
+	t.Setenv("DIRECTOR_NATS_PASS", "zz-deafpass")
+	short, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	var code int
+	var d, errb string
+	stderr := processStderr(t, func() { code, d, errb = lookAt(t, short, url) })
+	if line := readerLine(d); code != 1 || !strings.Contains(line, "no reply from the broker") {
+		t.Errorf("exit %d, reader line %q; want exit 1 and no reply named", code, line)
+	}
+	if out := d + errb + stderr; strings.Contains(out, "zz-lookdeaf") || strings.Contains(out, "zz-deafpass") {
+		t.Errorf("the output names the user or the password: %q", out)
+	}
+}
+
+// The password file passes the first check and fails the read made while
+// connecting.
+func TestLookKeepsThePasswordFilePathOutWhenItsSecondReadFails(t *testing.T) {
+	noLoginEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	p := writeLoginPassFile(t, loginPass, 0o600)
+	url := fakeBroker(t, func() { _ = os.Chmod(p, 0o644) }, "Authorization Violation")
+	t.Setenv("DIRECTOR_NATS_USER", loginUser)
+	t.Setenv("DIRECTOR_NATS_PASS_FILE", p)
+	var code int
+	var d, errb string
+	stderr := processStderr(t, func() { code, d, errb = lookAt(t, ctx, url) })
+	if line := readerLine(d); code != 1 || !strings.Contains(line, "the login is not usable") {
+		t.Errorf("exit %d, reader line %q; want exit 1 and an unusable login", code, line)
+	}
+	if out := d + errb + stderr; strings.Contains(out, "zz-pass-file") || strings.Contains(out, loginUser) {
+		t.Errorf("the output carries the path or the user: %q", out)
+	}
+}
+
+// The server's own error text does not reach the digest.
+func TestLookDoesNotRepeatTheServersErrorText(t *testing.T) {
+	noLoginEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := fakeBroker(t, func() {}, "zz-server-text")
+	var code int
+	var d, errb string
+	stderr := processStderr(t, func() { code, d, errb = lookAt(t, ctx, url) })
+	if line := readerLine(d); code != 1 || !strings.Contains(line, "cannot connect to the broker") {
+		t.Errorf("exit %d, reader line %q; want exit 1 and a connect failure", code, line)
+	}
+	if out := d + errb + stderr; strings.Contains(out, "zz-server-text") {
+		t.Errorf("the output repeats the server's text: %q", out)
 	}
 }
