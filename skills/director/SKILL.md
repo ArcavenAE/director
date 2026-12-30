@@ -382,12 +382,12 @@ the launcher never answers. `--own-config ID` gives the session a distinct
 agent id of the launcher's own making. `verify-director-session.sh` proves it.
 
 The rules files your profile names in `rules_text` are shown at start, on resume
-and after every compaction, with their line counts and sha256, by `director-session`
-(the director's own launch, not a seat's), or by the director plugin in a
-session marked as the director's. A plain `claude` without either does not show
-them: there, read the profile and
-every rules file it names by hand. A long text arrives in parts, up to six of
-9,000 characters; past that it is cut, and the output says so.
+and after every compaction, with their line counts and sha256, when the director
+was started with `director-session` (not a seat's launch). A director started by
+plain `claude`, with the plugin or without it, does not get the text: the plugin
+prints one line saying so, and you read the profile and every rules file it names
+by hand. A long text arrives in parts, up to six of 9,000 characters; past that
+it is cut, and the output says so.
 
 A marvel role can use the same launcher as its command, with no role library:
 `director-session --marvel-role` (add `--harness codex` for a codex role). The

@@ -64,6 +64,7 @@ PROG = "director-profile"
 # short preview. The limit is per hook entry, so a long text goes out in parts, one entry each,
 # every part under that limit with room for the loop line beside the first.
 PART_LIMIT = 9000
+END_LIMIT = 2000  # a longer closing line is summed up
 PARTS = 6  # the number of SessionStart entries in the plugin's hooks.json and in director-session
 FLEET_SOURCES = ("marvel-register", "bus-presence")
 TEAM_RULES = ("has-entry",)
@@ -214,7 +215,7 @@ def find_file(arg):
     if env:
         return env, True
     cand = os.path.join(state_dir(), "operating-profile.toml")
-    if os.path.isfile(cand):
+    if os.path.lexists(cand):  # a broken link is a profile that fails to load, not none
         return cand, False
     return None, False
 
@@ -292,27 +293,42 @@ def rules_output(arg):
     return split_parts([(line, False) for line in head] + body, end)
 
 
+def u16(text):
+    """Length in UTF-16 units, the stricter count of the two a limit in characters could mean."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
 def split_parts(lines, end):
     """The output as a list of parts, cut only between lines; lines is (text, is a rules line)."""
-    # Room kept in every part for its label, the cut notice and the closing line.
-    room = max(PART_LIMIT - 300 - len(end), 1000)
     total = sum(1 for _, rule in lines if rule)
+    whole = "".join(line for line, _ in lines) + end
+    digest = hashlib.sha256(whole.encode("utf-8", "surrogatepass")).hexdigest()
+    if u16(end) > END_LIMIT:  # many files: their counts are in the head lines already
+        end = "director rules end: %d files listed above, %d lines, sha256 %s\n" % (
+            sum(1 for line, _ in lines if line.startswith("director rules file: ")), total, digest)
+    # Room kept in every part for its label, the cut notice and the closing line.
+    room = PART_LIMIT - 500 - u16(end)
     parts, size, lost = [[]], 0, 0
     for line, rule in lines:
-        if len(line) > room:
+        if u16(line) > room:
             lost += rule
             line, rule = ("director rules: a line of %d characters does not fit one part and is NOT shown; "
                           "read the file it is in.\n" % (len(line) - 1)), False
-        if size + len(line) > room:
+        if size + u16(line) > room:
             parts.append([])
             size = 0
         parts[-1].append((line, rule))
-        size += len(line)
+        size += u16(line)
     lost += sum(rule for part in parts[PARTS:] for _, rule in part)
     cut = len(parts) > PARTS
     out = ["".join(line for line, _ in part) for part in parts[:PARTS]]
     if len(out) > 1:
-        out = ["director rules: part %d of %d\n%s" % (k, len(out), text) for k, text in enumerate(out, 1)]
+        # Each part is its own run and reads the files again, so every part names the text it was cut from.
+        out = ["director rules: part %d of %d (set %s)\n%s" % (k, len(out), digest[:8], text)
+               for k, text in enumerate(out, 1)]
+        first, rest = out[0].split("\n", 1)
+        out[0] = ("%s\ndirector rules: %d parts; if a part is missing or names another set, read the files "
+                  "named here in full.\n%s" % (first, len(out), rest))
     if cut:
         out[0] = ("director rules: CUT: %d of %d lines of rules text are NOT shown, past %d parts. "
                   "Read every file named here in full.\n" % (lost, total, PARTS)) + out[0]
@@ -387,7 +403,7 @@ def main(argv):
             rest, part = rest[:-2], int(rest[-1])
         if len(rest) <= 1 and "--part" not in rest:
             return cmd_rules(rest[0] if rest else None, part)
-    say_err("usage: director-profile check|rules [FILE]")
+    say_err("usage: director-profile check [FILE] | rules [FILE] [--part N]")
     return 2
 
 

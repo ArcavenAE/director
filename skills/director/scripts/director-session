@@ -58,10 +58,12 @@
 # says which; it never guesses. No value of any server entry is read or printed.
 #
 # Rules text: the director's own claude launch (the default mode, or --own-config
-# director) adds SessionStart hooks with --settings (six, one per part of a long text), which show the rules_text
-# files of your profile at start, on resume and after a compaction. No settings
-# file is written. It is left out, with a line saying so, when you pass --settings
-# yourself. Seats and marvel roles never get it.
+# director) adds SessionStart hooks with --settings (six, one per part of a long
+# text), which show the rules_text files of your profile at start, on resume and
+# after a compaction. No settings file is written. Only these hooks show the text:
+# a director started by plain claude, with or without the plugin, does not get it.
+# They are left out, with a line saying so, when you pass --settings yourself.
+# Seats and marvel roles never get them.
 #
 # The startup prompt: when the channel flag is on, Claude Code shows one prompt
 # at startup to confirm development channels. This launcher says so before it
@@ -92,7 +94,6 @@ export DIRECTOR_ROLE_MARK=$$
 # --own-config director, and unset for every seat launch, so a seat never inherits it from a director shell.
 # DIRECTOR_ROLE_MARK cannot be the guard: every launch above sets it.
 unset DIRECTOR_HOOK_SESSION
-unset DIRECTOR_RULES_HOOK
 
 usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//'; }
 
@@ -245,17 +246,16 @@ rules_hook_args() {
   local a hook json
   for a in ${claude_args[@]+"${claude_args[@]}"}; do
     if [[ "$a" == --settings || "$a" == --settings=* ]]; then
-      echo "director-session: you passed --settings, so this launcher adds no rules hook; your rules text is not shown at start unless the director plugin is loaded" >&2
+      echo "director-session: you passed --settings, so this launcher adds no rules hook; your rules text is not shown at start" >&2
       return 0
     fi
   done
   hook="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/standing-hook"
   if [[ ! -x "$hook" ]] || ! json="$(python3 -I -c 'import json,shlex,sys;print(json.dumps({"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":shlex.quote(sys.argv[1])+" --rules --from-launcher --part=%d"%k}]} for k in range(1,7)]}},separators=(",",":")))' "$hook" 2>/dev/null)"; then
-    echo "director-session: cannot add the rules hook (standing-hook beside this launcher, and python3, are needed); your rules text is not shown at start unless the director plugin is loaded" >&2
+    echo "director-session: cannot add the rules hook (standing-hook beside this launcher, and python3, are needed); your rules text is not shown at start" >&2
     return 0
   fi
   rules_args=(--settings "$json")
-  export DIRECTOR_RULES_HOOK=launcher
 }
 
 chan_args=()

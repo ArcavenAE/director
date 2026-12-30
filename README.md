@@ -390,11 +390,13 @@ prints.
 
 **The plugin tree.** `plugin/director` is a Claude Code plugin that carries only the standing hook:
 `hooks/hooks.json` runs `standing-hook --seen` on each prompt (the full text, as before) and
-`standing-hook --loop-line --rules --seen` at session start, on resume and after a compaction. That
-prints the text of the profile's `rules_text` files with their line counts and sha256 (one line
-saying none is configured when there is none), then the loop line when there is a tick. Claude Code
-keeps at most 10,000 characters of one hook's output, so the start has six entries and a long text
-goes out in parts of up to 9,000 characters, cut between lines; past six parts a cut is announced. `scripts/standing-hook` in the tree is a
+`standing-hook --loop-line --rules --seen` at session start, on resume and after a compaction. In a
+director session that prints one line saying the plugin does not show the rules text and how to load
+it, then the loop line when there is a tick. The plugin never prints the text, because it cannot tell
+the director from a process that inherited its environment. To get the text, start the director with
+`director-session`, which shows the profile's `rules_text` files with their line counts and sha256, in
+parts of up to 9,000 characters (Claude Code limits one hook's output to 10,000). A director started
+by plain `claude` gets only that line. `scripts/standing-hook` in the tree is a
 link to the real script.
 `--seen` stamps `$DIRECTOR_STATE/hook-seen`; a plain run of the hook writes nothing, so a hook wired
 through settings behaves exactly as it did. The hook speaks only in the director's own session: it is a no-op, with no output and no `hook-seen` stamp, unless `DIRECTOR_HOOK_SESSION=1` (exported by `director-session` for the director's launch) or `DIRECTOR_PRESENCE_WATCH=1` (set by the director's own session) is in its environment, and either marker alone opens it. `DIRECTOR_ROLE_MARK` is not a marker, because a seat launcher sets it too. Load the tree for one session with

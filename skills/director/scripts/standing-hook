@@ -17,10 +17,10 @@ Subcommands:
   standing-hook beat      record a drain: write the heartbeat from the clock
   standing-hook scan-beat record a stalled-ideas scan (the sweep runs `dbi --json`, then this)
   standing-hook --seen    print the hook's text and stamp $DIRECTOR_STATE/hook-seen (the plugin's wiring)
-  standing-hook --rules [--part=N]  print part N of the user's rules text (director-profile rules); the plugin's and
-                          director-session's SessionStart, which also fires after a compaction.
-                          director-session adds --from-launcher and sets DIRECTOR_RULES_HOOK=launcher,
-                          and a run without --from-launcher then prints no rules, so they show once
+  standing-hook --rules   the plugin's SessionStart: print one line saying the rules text is not shown
+                          here and how to load it. Never the text: a marked environment is inherited
+  standing-hook --rules --part=N --from-launcher  print part N of the user's rules text (director-profile
+                          rules); director-session's SessionStart, which also fires after a compaction
   standing-hook --loop-line  print only the loop line, nothing when there is no loop-status.json
                           (the plugin's SessionStart; combines with --seen in either order)
 
@@ -859,10 +859,24 @@ def in_director_session():
 FLAGS = ("--seen", "--loop-line", "--rules", "--from-launcher")
 
 
+# What the plugin's hook prints in a marked session. It cannot tell the director from a process that
+# inherited the director's environment, so it never prints the text or a path.
+RULES_NOTE = ("director rules: the plugin does not show the rules text. If this start has no 'director rules end:' "
+              "line, start with director-session or read the files your profile names.")
+LOOP_UNITS = 900  # the loop line beside the note stays short
+
+
+def shorten(line):
+    raw = line.encode("utf-16-le", "surrogatepass")
+    if len(raw) <= 2 * LOOP_UNITS:
+        return line
+    return raw[:2 * (LOOP_UNITS - 10)].decode("utf-16-le", "ignore") + " ... (cut)"
+
+
 def show_rules(part):
     """Print the rules text. A failure is said, never silent: a rule that did not load must show."""
     # With no profile there is nothing to read, and saying so needs no python 3.11.
-    if not os.environ.get("DIRECTOR_PROFILE") and not os.path.isfile(os.path.join(state_dir(), "operating-profile.toml")):
+    if not os.environ.get("DIRECTOR_PROFILE") and not os.path.lexists(os.path.join(state_dir(), "operating-profile.toml")):
         if part == 1:
             print("director rules: no rules text configured")
         return
@@ -875,8 +889,7 @@ def show_rules(part):
         sys.stdout.buffer.write(res.stdout)
         sys.stdout.flush()
     except Exception as exc:
-        if part == 1:
-            print("director rules: NOT LOADED: %s" % exc)
+        print("director rules: part %d NOT LOADED: %s. Read the files your profile names." % (part, str(exc)[:300]))
 
 
 def main():
@@ -895,13 +908,15 @@ def main():
         return  # a seat's env: no output and no hook-seen stamp
     if "--seen" in args:
         seen()
-    rules = "--rules" in args and ("--from-launcher" in args or os.environ.get("DIRECTOR_RULES_HOOK") != "launcher")
-    if rules:
-        show_rules(part)
+    if "--rules" in args:
+        if "--from-launcher" in args:  # the one certain sign: --settings reaches only the launched process
+            show_rules(part)
+        else:
+            print(RULES_NOTE)
     if "--loop-line" in args:
         line = loop_line()
         if line:
-            print(line)
+            print(shorten(line) if "--rules" in args else line)
         return
     if "--rules" in args:
         return
