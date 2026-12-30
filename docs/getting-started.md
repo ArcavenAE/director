@@ -76,13 +76,16 @@ broker you started by hand with this script (sessions on it lose the bus until
 one answers again):
 
 ```sh
-pid="$(cat "${DIRECTOR_PHASE0_HOME:-$HOME/.director/nats}/nats-server.pid")"
-ps -o comm= -p "$pid" | grep -q nats-server && kill "$pid"
+f="${DIRECTOR_PHASE0_HOME:-$HOME/.director/nats}/nats-server.pid"
+pid="$(cat "$f")"
+[[ "$f" == /* ]] && ps -ww -o command= -p "$pid" | grep -qF -- "--pid $f" && kill "$pid"
 ```
 
-The PID file stays behind after a stop or a crash, so the second line kills only
-if that PID is still a `nats-server`. If it does nothing, the broker that wrote
-the file is not running.
+The PID file stays behind after a stop or a crash, so the last line kills only
+a process that was started with this file as its `--pid`, and only when the path
+is absolute. If it does nothing, check with the `curl` command above. If that
+still answers, another broker is running, or this one was started with another
+home, or its PID file was replaced by a second `start.sh`.
 
 ### After a reboot
 
