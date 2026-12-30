@@ -24,7 +24,7 @@ director's rulings of 2026-11-12 recorded on that ticket). It does five things:
      nothing. Exit 1 on drift, 0 when clean.
 
 --schedule (slice 16 of sim/design/director-standing-loop.md) prints and installs nothing. It needs an
-existing profile. It prints the launchd plist or the cron line that would run `director-tick` (the one
+existing profile. A rewrite keeps the rules_text the old profile had. It prints the launchd plist or the cron line that would run `director-tick` (the one
 beside this script), on the python3 that ran this script (named as given, never by its realpath; refused
 when it or its realpath is under a scratch directory), with the PATH captured now (absolute entries only,
 none under or resolving into /tmp, /private/tmp, /var/folders or /private/var/folders, else
@@ -225,9 +225,27 @@ def parse_teams(args):
     return teams, None
 
 
-def render(fleet, teams):
+def kept_rules_text(target):
+    """The rules_text of the profile being replaced, as written there, or None."""
+    if not os.path.exists(target):
+        return None
+    try:
+        with open(target, "rb") as fh:
+            value = tomllib.load(fh).get("rules_text")
+    except (OSError, ValueError) as exc:
+        err("%s could not be read (%s), so no rules_text is carried over; see the backup" % (target, exc))
+        return None
+    if value is not None and not (isinstance(value, list) and all(isinstance(x, str) for x in value)):
+        err("%s: rules_text is not a list of strings, so it is not carried over; see the backup" % target)
+        return None
+    return value
+
+
+def render(fleet, teams, rules_text=None):
     out = ["# operating profile, written by director-init", "schema_version = 1",
            "fleet_sources = [%s]" % ", ".join(json.dumps(f) for f in fleet)]
+    if rules_text is not None:
+        out.append("rules_text = [%s]" % ", ".join(json.dumps(p, ensure_ascii=False) for p in rules_text))
     for glob, role in teams:
         out += ["", "[[team]]", "match = %s" % json.dumps(glob), "entry_role = %s" % json.dumps(role)]
     return "\n".join(out) + "\n"
@@ -253,11 +271,11 @@ def do_init(opts):
         err("%s already exists; pass --yes to replace it (a backup is kept)" % target)
         return 1
     fleet = ["marvel-register", "bus-presence"] if found["marvel"] is not None else ["bus-presence"]
-    text = render(fleet, teams)
+    text = render(fleet, teams, kept_rules_text(target))
     os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".operating-profile.", suffix=".tmp", dir=os.path.dirname(os.path.abspath(target)))
     try:
-        with os.fdopen(fd, "w") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())

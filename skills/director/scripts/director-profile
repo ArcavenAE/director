@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """director-profile: read and check director's operating profile.
 
+  director-profile rules [FILE]               print the text of the rules_text files, for
+                                              session start; always exit 0
   director-profile check [FILE]               read FILE (else $DIRECTOR_PROFILE, else
                                               $DIRECTOR_STATE/operating-profile.toml,
                                               else the built-in minimal profile),
@@ -20,6 +22,11 @@ digest_max_age whole hours, scheduler one of "none", "launchd" or "cron" (nothin
 director-init --schedule installs nothing). scheduler is only checked and printed; director-tick reads tick_interval, digest_max_age and the
 three watch lists, intakes_since and roster_since.
 
+Every rules_text file must be readable UTF-8 with some text in it: check refuses one that is not,
+and prints each file's line count and sha256. rules prints the same counts and then the text,
+within RULES_LIMIT characters, says how many lines it had to cut, and ends on one line that repeats
+the counts.
+
 Paths in handoff, rules_text, doc_domain and write_domain expand ~ and
 $DIRECTOR_STATE only; a relative path is relative to the profile file's directory.
 
@@ -28,6 +35,7 @@ Exit: 0 ok, 1 a refusal, 2 usage or an interpreter that is too old.
 This file is parsed by every python3 a host may have, so it uses no syntax newer
 than 3.9 before the version check, and the whole file keeps to that.
 """
+import hashlib
 import os
 import shutil
 import sys
@@ -52,6 +60,9 @@ if tuple(sys.version_info[:2]) < MIN:
 import tomllib  # noqa: E402
 
 PROG = "director-profile"
+# Claude Code keeps at most 10,000 characters of one hook's output and replaces a longer one with a
+# short preview, so the rules output stays under that, with room for the loop line beside it.
+RULES_LIMIT = 9000
 FLEET_SOURCES = ("marvel-register", "bus-presence")
 TEAM_RULES = ("has-entry",)
 NOT_YET = ("roles-from", "same-cluster", "check")
@@ -223,8 +234,92 @@ def load(arg):
     return data, path, validate(data)
 
 
+def read_rules(path):
+    """(text, summary, None) for a usable rules file, else (None, None, reason)."""
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        text = raw.decode("utf-8")
+    except FileNotFoundError:
+        return None, None, "no such file"
+    except UnicodeDecodeError:
+        return None, None, "not UTF-8 text"
+    except OSError as exc:
+        return None, None, exc.strerror or str(exc)
+    if not text.strip():
+        return None, None, "empty"
+    lines = text.count("\n") + (0 if text.endswith("\n") else 1)
+    return text, "%d lines, sha256 %s" % (lines, hashlib.sha256(raw).hexdigest()), None
+
+
+def rules_output(arg):
+    """What a session is shown at start. It never fails: what could not be read is said."""
+    path, _ = find_file(arg)
+    if path is None:
+        return "director rules: no rules text configured\n"
+    try:
+        with open(path, "rb") as fh:
+            data = tomllib.load(fh)
+    except (OSError, ValueError) as exc:
+        return "director rules: NOT LOADED: the profile %s could not be read: %s\n" % (path, exc)
+    files = data.get("rules_text", [])
+    if not isinstance(files, list) or not all(isinstance(x, str) for x in files):
+        return "director rules: NOT LOADED: rules_text in %s is not a list of strings\n" % path
+    if not files:
+        return "director rules: no rules text configured\n"
+    base = os.path.dirname(os.path.abspath(path))
+    head, body, ends, loaded = [], [], [], 0  # body: (line, is it a line of a rules file)
+    for value in files:
+        name = expand(value, base)
+        text, summary, why = read_rules(name)
+        if why:
+            head.append("director rules file: %s: CANNOT BE READ: %s. Its rules are NOT loaded.\n" % (name, why))
+            ends.append("%s NOT LOADED" % name)
+            continue
+        loaded += 1
+        head.append("director rules file: %s (%s)\n" % (name, summary))
+        ends.append("%s %s" % (name, summary))
+        if not text.endswith("\n"):
+            text += "\n"
+        body.append(("----- %s -----\n" % name, False))
+        body.extend((line + "\n", True) for line in text[:-1].split("\n"))
+        body.append(("----- end of %s -----\n" % name, False))
+    head.insert(0, "director rules: %d of %d file(s) loaded, from %s\n" % (loaded, len(files), path))
+    # The last line repeats each file's count and digest, so a transcript can be searched for it.
+    end = "director rules end: %s\n" % "; ".join(ends)
+    out = "".join(head) + "".join(line for line, _ in body) + end
+    if len(out) <= RULES_LIMIT:
+        return out
+    cut = ("director rules: CUT: %d of %d lines of rules text are NOT shown, to fit %d characters. "
+           "Read every file named here in full.\n")
+    total = sum(1 for _, rule in body if rule)
+    room = RULES_LIMIT - len(cut % (total, total, RULES_LIMIT)) - len("".join(head)) - len(end)
+    kept, shown = [], 0
+    for line, rule in body:
+        if len(line) > room:
+            break
+        room -= len(line)
+        kept.append(line)
+        shown += rule
+    return (cut % (total - shown, total, RULES_LIMIT)) + "".join(head) + "".join(kept) + end
+
+
+def cmd_rules(arg):
+    sys.stdout.buffer.write(rules_output(arg).encode("utf-8", "replace"))
+    return 0
+
+
 def cmd_check(arg):
     data, path, errs = load(arg)
+    rules = {}
+    if data is not None and not errs:
+        for value in data.get("rules_text", []):
+            name = expand(value, os.path.dirname(os.path.abspath(path)))
+            _, summary, why = read_rules(name)
+            if why:
+                errs.append("rules_text: %s: %s" % (name, why))
+            else:
+                rules[name] = summary
     if errs:
         for e in errs:
             say_err(e)
@@ -244,7 +339,10 @@ def cmd_check(arg):
         print("handoff: %s" % expand(data["handoff"], base))
     for key in PATH_LISTS:
         for v in data.get(key, []):
-            print("%s: %s" % (key, expand(v, base)))
+            shown = expand(v, base)
+            if key == "rules_text":
+                shown = "%s (%s)" % (shown, rules[shown])
+            print("%s: %s" % (key, shown))
     for m in data.get("model", []):
         parts = ["model", m.get("kind", "-")]
         for k in ("pack", "path", "scope"):
@@ -265,7 +363,9 @@ def cmd_check(arg):
 def main(argv):
     if len(argv) >= 1 and argv[0] == "check" and len(argv) <= 2:
         return cmd_check(argv[1] if len(argv) == 2 else None)
-    say_err("usage: director-profile check [FILE]")
+    if len(argv) >= 1 and argv[0] == "rules" and len(argv) <= 2:
+        return cmd_rules(argv[1] if len(argv) == 2 else None)
+    say_err("usage: director-profile check|rules [FILE]")
     return 2
 
 

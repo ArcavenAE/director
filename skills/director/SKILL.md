@@ -381,6 +381,14 @@ the channel flag with the server name looked up from your own Claude config
 the launcher never answers. `--own-config ID` gives the session a distinct
 agent id of the launcher's own making. `verify-director-session.sh` proves it.
 
+The rules files your profile names in `rules_text` are shown at start, on resume
+and after every compaction, with their line counts and sha256, by `director-session`
+(the director's own launch, not a seat's), or by the director plugin in a
+session marked as the director's. A plain `claude` without either does not show
+them: there, read the profile and
+every rules file it names by hand. A very long text is cut, and the output says
+so.
+
 A marvel role can use the same launcher as its command, with no role library:
 `director-session --marvel-role` (add `--harness codex` for a codex role). The
 seat's id, team and workspace come from the env marvel sets, so two seats from
