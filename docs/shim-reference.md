@@ -211,7 +211,9 @@ itself carries one; a user or password in the URL also wins over the ones from
 the environment. The login goes to whatever `NATS_URL` names, so check that
 destination before scheduling a look, and use TLS where the network is not
 trusted: a password sent over a plain connection can be read on the way. A
-credentials file sends its JWT and a signed challenge, not the seed. The reader
+credentials file sends its JWT and a signed challenge; a file with no JWT, or
+with the seed where the JWT belongs, is refused before anything is sent. A
+password set with no user name is refused too. The reader
 line tells a refused login, an unusable one and an unreachable broker apart, and
 repeats no error text from the server or the client library. The only broker
 requests it sends are `STREAM.INFO`, `CONSUMER.NAMES`,

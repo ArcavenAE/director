@@ -40,7 +40,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/nats-io/nkeys"
 )
 
 type lookOpts struct {
@@ -195,24 +194,16 @@ func readCleared(dir string) (map[string]lookCleared, string) {
 // the bus user's name or whatever the server chose to send.
 const (
 	lookLoginRefused  = "the broker refused the login"
-	lookLoginUnusable = "the login is not usable: check DIRECTOR_NATS_CREDS (a readable credentials file with a usable seed), or DIRECTOR_NATS_USER and DIRECTOR_NATS_PASS_FILE (a regular file with no group or other permission bits)"
+	lookLoginUnusable = "the login is not usable: check DIRECTOR_NATS_CREDS (a readable credentials file with a JWT and a seed), or DIRECTOR_NATS_USER and DIRECTOR_NATS_PASS_FILE (a regular file with no group or other permission bits)"
 	lookNoReply       = "no reply from the broker before the time limit (the login may not be allowed to send the request or to hear the reply)"
 	lookNoConnect     = "cannot connect to the broker: "
 )
 
-// lookCredsUsable reports whether a credentials file holds a seed that parses.
-// The library would otherwise find out while connecting.
-func lookCredsUsable(path string) bool {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	kp, err := nkeys.ParseDecoratedNKey(b)
-	if err != nil {
-		return false
-	}
-	kp.Wipe()
-	return true
+// lookPasswordWithoutUser reports a password setting with no user name to go
+// with it, which would otherwise connect with no login.
+func lookPasswordWithoutUser() bool {
+	return os.Getenv("DIRECTOR_NATS_CREDS") == "" && os.Getenv("DIRECTOR_NATS_USER") == "" &&
+		(os.Getenv("DIRECTOR_NATS_PASS") != "" || os.Getenv("DIRECTOR_NATS_PASS_FILE") != "")
 }
 
 // lookConnect opens the look's one connection. A failure comes back as the
@@ -227,12 +218,22 @@ func lookConnect(rawURL string) (*nats.Conn, string) {
 			fmt.Fprintln(os.Stderr, "director-mcp look: the broker reported an error on the connection")
 		}),
 	}
-	if creds := os.Getenv("DIRECTOR_NATS_CREDS"); creds != "" && !lookCredsUsable(creds) {
+	if lookPasswordWithoutUser() {
 		return nil, lookLoginUnusable
 	}
-	auth, err := natsAuthOptionReport(func(error) { passFileFailed = true })
-	if err != nil {
-		return nil, lookLoginUnusable
+	var auth nats.Option
+	if creds := os.Getenv("DIRECTOR_NATS_CREDS"); creds != "" {
+		// Read once: the file is not opened again while connecting.
+		jwt, seed, ok := readCreds(creds)
+		if !ok {
+			return nil, lookLoginUnusable
+		}
+		auth = nats.UserJWTAndSeed(jwt, seed)
+	} else {
+		var err error
+		if auth, err = natsAuthOptionReport(func(error) { passFileFailed = true }); err != nil {
+			return nil, lookLoginUnusable
+		}
 	}
 	if auth != nil {
 		opts = append(opts, auth)
@@ -242,10 +243,13 @@ func lookConnect(rawURL string) (*nats.Conn, string) {
 	}
 	nc, err := nats.Connect(rawURL, opts...)
 	switch {
+	case passFileFailed:
+		if nc != nil {
+			nc.Close()
+		}
+		return nil, lookLoginUnusable
 	case err == nil:
 		return nc, ""
-	case passFileFailed:
-		return nil, lookLoginUnusable
 	default:
 		return nil, lookConnectFailure(err)
 	}

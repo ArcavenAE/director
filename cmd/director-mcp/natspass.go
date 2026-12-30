@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 )
 
 // DIRECTOR_NATS_PASS_FILE names a file that holds the bus password, so a
@@ -65,6 +68,39 @@ func readAll(f *os.File) ([]byte, error) {
 		return nil, errors.New("file is larger than 4096 bytes")
 	}
 	return b, nil
+}
+
+// credsJWT is the shape of a JWT: three base64url parts.
+var credsJWT = regexp.MustCompile(`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`)
+
+// readCreds reads a credentials file once, with the path expanded as the library
+// expands it, and returns its JWT and seed when it holds both. A caller that
+// logs in with these two sends what was checked, whatever happens to the file.
+func readCreds(path string) (jwt, seed string, ok bool) {
+	path = os.ExpandEnv(path)
+	if strings.HasPrefix(path, "~") {
+		path = filepath.Join(os.Getenv("HOME"), path[1:])
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", false
+	}
+	kp, err := nkeys.ParseDecoratedNKey(b)
+	if err != nil {
+		return "", "", false
+	}
+	defer kp.Wipe()
+	raw, err := kp.Seed()
+	if err != nil {
+		return "", "", false
+	}
+	// With no decorated block the parser hands back the whole file, and a file
+	// with only a seed block hands back the seed. Neither is shaped like a JWT.
+	jwt, err = nkeys.ParseDecoratedJWT(b)
+	if err != nil || !credsJWT.MatchString(jwt) {
+		return "", "", false
+	}
+	return jwt, string(raw), true
 }
 
 // natsAuthOption is the dial credential, from the environment:
