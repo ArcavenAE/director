@@ -61,6 +61,8 @@ run() {
 
 # wprof <file> <line>...: write a profile, one argument per line (printf, not a here-document).
 wprof() { local f="$1"; shift; printf '%s\n' "$@" >"$f"; }
+# rules_text files the fixtures below name must exist, because check now reads them.
+for f in "$state/rules.md" "$work/rules.md" "$home/rules.md" "$work/prof/notes.md" "$work/prof/$HOME/literal.md" "$work/prof/\$HOME/literal.md"; do mkdir -p "$(dirname "$f")"; printf 'x\n' >"$f"; done
 
 good=(
   'schema_version = 1'
@@ -240,6 +242,91 @@ mkdir -p "$work/badbin"
 printf 'not a program\n' >"$work/badbin/python3.12"; chmod +x "$work/badbin/python3.12"
 old_py "$work/badbin"
 [[ $rc -eq 2 && "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" == "1" && "$out" == *"python3 3.11 or newer"* ]] || miss "L3 a python3.N that cannot be executed must fall through to the one-line refusal: rc=$rc out=$out"
+
+# ---- rules_text must load: check refuses a file it cannot use, rules shows what a session is given ----
+r="$work/rules"; mkdir -p "$r/adir"
+printf 'keep the lamp lit\nshut the gate\n' >"$r/mine.md"
+: >"$r/blank.md"
+sha="$(shasum -a 256 "$r/mine.md" | cut -d' ' -f1)"
+for c in "absent.md|no such file" "blank.md|empty" "adir|directory"; do
+  wprof "$r/p.toml" 'schema_version = 1' "rules_text = [\"mine.md\", \"${c%%|*}\"]"
+  run -- check "$r/p.toml"
+  [[ $rc -eq 1 && "$out" == *"rules_text: $r/${c%%|*}: "*"${c##*|}"* && "$out" != *"profile ok"* ]] || miss "R1 check must refuse ${c%%|*}: rc=$rc out=$out"
+  run -- rules "$r/p.toml"
+  [[ $rc -eq 0 && "$out" == *"1 of 2 file(s) loaded"* && "$out" == *"$r/${c%%|*}: CANNOT BE READ"* && "$out" == *"shut the gate"* ]] || miss "R2 rules must say ${c%%|*} was not loaded and show the rest: rc=$rc out=$out"
+done
+wprof "$r/p.toml" 'schema_version = 1' 'rules_text = ["mine.md"]'
+run -- check "$r/p.toml"
+[[ $rc -eq 0 && "$out" == *"rules_text: $r/mine.md (2 lines, sha256 $sha)"* ]] || miss "R3 check prints each file's line count and sha256: rc=$rc out=$out"
+run -- rules "$r/p.toml"
+[[ $rc -eq 0 && "$out" == *"$r/mine.md (2 lines, sha256 $sha)"* && "$out" == *"keep the lamp lit"*"shut the gate"* && "$out" != *CUT* && "${out##*$'\n'}" == "director rules end: $r/mine.md 2 lines, sha256 $sha" ]] || miss "R4 rules prints the text with its count and sha256: rc=$rc out=$out"
+run -- rules
+[[ $rc -eq 0 && "$out" == "director rules: no rules text configured" ]] || miss "R5 with no profile, one line: rc=$rc out=$out"
+wprof "$r/p.toml" 'schema_version = 1'
+run -- rules "$r/p.toml"
+[[ $rc -eq 0 && "$out" == "director rules: no rules text configured" ]] || miss "R6 with no rules_text, one line: rc=$rc out=$out"
+run -- rules "$r/nowhere.toml"
+[[ $rc -eq 0 && "$out" == *"NOT LOADED"* ]] || miss "R7 a profile that cannot be read is said: rc=$rc out=$out"
+# R8-R11: a text longer than one hook's output comes in parts, cut between lines.
+rule='a long rule line that fills the space'
+many() { local i; for i in $(seq 1 "$1"); do printf '%s %04d\n' "$rule" "$i"; done; }
+wprof "$r/p.toml" 'schema_version = 1' 'rules_text = ["long.md"]'
+many 450 >"$r/long.md"
+joined=""
+for k in 1 2 3; do
+  run -- rules "$r/p.toml" --part "$k"
+  [[ $rc -eq 0 && ${#out} -le 9000 && "$out" == "director rules: part $k of 3"* ]] || miss "R8 part $k of 3, under the limit: rc=$rc len=${#out} head=${out:0:100}"
+  joined+="$out"$'\n'
+  [[ $k -eq 3 || "$out" != *"director rules end:"* ]] || miss "R8 only the last part ends with the counts line (part $k)"
+done
+[[ "$(printf '%s' "$joined" | grep "^$rule")" == "$(cat "$r/long.md")" ]] || miss "R9 the three parts joined must hold every line once, in order"
+[[ "${out##*$'\n'}" == "director rules end: $r/long.md 450 lines, sha256 "* && "$joined" != *CUT* ]] || miss "R9 the counts line comes with the last part and nothing is cut: ${out##*$'\n'}"
+run -- rules "$r/p.toml" --part 4
+[[ $rc -eq 0 && -z "$out" ]] || miss "R9 a part with nothing to print prints nothing: rc=$rc out=${out:0:100}"
+
+many 1600 >"$r/long.md"
+joined=""
+for k in 1 2 3 4 5 6; do run -- rules "$r/p.toml" --part "$k"; [[ ${#out} -le 9000 ]] || miss "R10 part $k over the limit: ${#out}"; joined+="$out"$'\n'; done
+cutn="${joined#director rules: CUT: }"; cutn="${cutn%% of *}"
+[[ "$joined" == "director rules: CUT: "* && $((cutn + $(printf '%s' "$joined" | grep -c "^$rule"))) -eq 1600 ]] || miss "R10 more than six parts hold is announced first, with the count: cut=$cutn"
+[[ "${out##*$'\n'}" == "director rules end: $r/long.md 1600 lines, sha256 "* ]] || miss "R10 the counts line still ends the last part"
+
+{ printf 'before\n'; printf 'x%.0s' $(seq 1 12000); printf '\nafter\n'; } >"$r/long.md"
+run -- rules "$r/p.toml" --part 1
+[[ $rc -eq 0 && ${#out} -le 9000 && "$out" == *"before"*"a line of 12000 characters"*"NOT shown"*"after"* ]] || miss "R11 a line longer than a part is announced: rc=$rc len=${#out}"
+
+printf 'short\n' >"$r/long.md"
+run -- rules "$r/p.toml" --part 1
+[[ $rc -eq 0 && "$out" == *short* && "$out" != *"part 1 of"* ]] || miss "R12 a short file is one part: $out"
+run -- rules "$r/p.toml" --part 2
+[[ $rc -eq 0 && -z "$out" ]] || miss "R12 a short file has no part 2: $out"
+
+# R13: every part names one set id, so parts read from two versions of a file show it.
+many 450 >"$r/long.md"
+setof() { sed -n 's/^director rules: part [0-9] of [0-9] (set \([0-9a-f]\{8\}\)).*/\1/p' <<<"$1"; }
+run -- rules "$r/p.toml" --part 1; one="$(setof "$out")"
+[[ -n "$one" && "$out" == *"if a part is missing or names another set, read the files"* ]] || miss "R13 the first part says what a missing or differing part means: ${out:0:300}"
+run -- rules "$r/p.toml" --part 2; [[ "$(setof "$out")" == "$one" ]] || miss "R13 parts of one text share the set id"
+printf 'one more\n' >>"$r/long.md"
+run -- rules "$r/p.toml" --part 3; [[ -n "$(setof "$out")" && "$(setof "$out")" != "$one" ]] || miss "R13 a file changed between parts gives another set id: $(setof "$out")"
+
+# R14: the limit counts everything printed, in UTF-16 units, the closing line included.
+u16() { "$PY" -I -c 'import sys;print(len(sys.stdin.buffer.read().decode().encode("utf-16-le"))//2)'; }
+files=""
+for i in $(seq 1 50); do n="$(printf 'f%0199d.md' "$i")"; printf 'rule of file %s\n' "$i" >"$r/$n"; files+="\"$n\", "; done
+wprof "$r/p.toml" 'schema_version = 1' "rules_text = [${files%, }]"
+for k in 1 2 3 4 5 6; do run -- rules "$r/p.toml" --part "$k"; [[ $(printf '%s' "$out" | u16) -le 9000 ]] || miss "R14 50 long names: part $k is $(printf '%s' "$out" | u16) units"; done
+wprof "$r/p.toml" 'schema_version = 1' 'rules_text = ["long.md"]'
+"$PY" -I -c 'print(("\U0001F512"*40+"\n")*200,end="")' >"$r/long.md"
+run -- rules "$r/p.toml" --part 1; [[ $(printf '%s' "$out" | u16) -le 9000 && "$out" == *"part 1 of "* ]] || miss "R14 two-unit characters: $(printf '%s' "$out" | u16) units"
+
+# R15: a profile that is a broken link is not the same as no profile.
+ln -s "$r/gone.toml" "$state/operating-profile.toml.new" && mv "$state/operating-profile.toml.new" "$state/operating-profile.toml"
+run -- rules; [[ $rc -eq 0 && "$out" == *"NOT LOADED"* ]] || miss "R15 a broken profile link reads NOT LOADED: $out"
+printf 'schema_version = 1\n' >"$state/gone-is-back.toml"; ln -s "$state/gone-is-back.toml" "$state/l.new" && mv "$state/l.new" "$state/operating-profile.toml"
+
+# R16: the usage line names --part.
+run -- nonsense; [[ $rc -eq 2 && "$out" == *"--part N"* ]] || miss "R16 usage: $out"
 
 if [[ $fail -ne 0 ]]; then echo "FAIL"; exit 1; fi
 echo "ok: director-profile reads the first-build profile, refuses what is not in it, and names every key it refuses"

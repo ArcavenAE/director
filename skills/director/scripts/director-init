@@ -15,7 +15,8 @@ director's rulings of 2026-11-12 recorded on that ticket). It does five things:
      There is no prompt; with neither flag it writes the minimal profile and says
      that routing into a team is refused until an entry role is named;
   3. writes the profile atomically, after director-profile check passes on it. An
-     existing profile is replaced only on --yes and a backup copy is kept first;
+     existing profile is replaced only on --yes and a backup copy is kept first. A rewrite
+     keeps the rules_text the old profile had;
   4. prints the profile summary and the shadow scan: a function, an alias or an
      earlier PATH entry named director-session, as "file:line: kind". A function or
      alias that calls $DIRECTOR_HOME/bin/director-session is a wrapper, reported as
@@ -225,9 +226,27 @@ def parse_teams(args):
     return teams, None
 
 
-def render(fleet, teams):
+def kept_rules_text(target):
+    """The rules_text of the profile being replaced, as written there, or None."""
+    if not os.path.exists(target):
+        return None
+    try:
+        with open(target, "rb") as fh:
+            value = tomllib.load(fh).get("rules_text")
+    except (OSError, ValueError) as exc:
+        err("%s could not be read (%s), so no rules_text is carried over; see the backup" % (target, exc))
+        return None
+    if value is not None and not (isinstance(value, list) and all(isinstance(x, str) for x in value)):
+        err("%s: rules_text is not a list of strings, so it is not carried over; see the backup" % target)
+        return None
+    return value
+
+
+def render(fleet, teams, rules_text=None):
     out = ["# operating profile, written by director-init", "schema_version = 1",
            "fleet_sources = [%s]" % ", ".join(json.dumps(f) for f in fleet)]
+    if rules_text is not None:
+        out.append("rules_text = [%s]" % ", ".join(json.dumps(p, ensure_ascii=False) for p in rules_text))
     for glob, role in teams:
         out += ["", "[[team]]", "match = %s" % json.dumps(glob), "entry_role = %s" % json.dumps(role)]
     return "\n".join(out) + "\n"
@@ -253,11 +272,11 @@ def do_init(opts):
         err("%s already exists; pass --yes to replace it (a backup is kept)" % target)
         return 1
     fleet = ["marvel-register", "bus-presence"] if found["marvel"] is not None else ["bus-presence"]
-    text = render(fleet, teams)
+    text = render(fleet, teams, kept_rules_text(target))
     os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".operating-profile.", suffix=".tmp", dir=os.path.dirname(os.path.abspath(target)))
     try:
-        with os.fdopen(fd, "w") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())

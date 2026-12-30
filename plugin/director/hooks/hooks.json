@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/standing-hook\" --loop-line --seen"
+            "command": "command -v python3 >/dev/null 2>&1 || { if [ \"$DIRECTOR_HOOK_SESSION\" = 1 ] || [ \"$DIRECTOR_PRESENCE_WATCH\" = 1 ]; then echo \"director rules: NOT shown: python3 is not on PATH, so this hook cannot run\"; fi; exit 0; }; \"${CLAUDE_PLUGIN_ROOT}/scripts/standing-hook\" --loop-line --rules --seen"
           }
         ]
       }

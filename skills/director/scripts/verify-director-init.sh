@@ -550,5 +550,12 @@ printf 'not a program\n' >"$work/badbin/python3.12"; chmod +x "$work/badbin/pyth
 old_py "$work/badbin"
 [[ $rc -eq 2 && "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" == "1" && "$out" == *"python3 3.11 or newer"* ]] || miss "L3 a python3.N that cannot be executed must fall through to the one-line refusal: rc=$rc out=$out"
 
+# ---- a rewrite keeps the rules_text the profile already had ----
+mkdir -p "$(dirname "$prof")"
+printf 'keep the lamp lit\n' >"$(dirname "$prof")/mine.md"
+printf 'schema_version = 1\nrules_text = ["mine.md"]\n' >"$prof"
+run -- --yes --entry-role supervisor
+[[ $rc -eq 0 ]] && grep -qx 'rules_text = \["mine.md"\]' "$prof" || miss "R1 rules_text is carried over as written: rc=$rc out=$out profile=$(cat "$prof")"
+
 if [[ $fail -ne 0 ]]; then echo "FAIL"; exit 1; fi
 echo "ok: director-init writes the first-build profile, reports what shadows the launcher, and --check reports drift without writing"
