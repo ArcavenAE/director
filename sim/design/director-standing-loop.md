@@ -159,14 +159,12 @@ a53a's dissent stands: when nobody types, nothing reaches the session. This
 design adds no alarm outside the hook; any alarm is for the ruling a53a already
 asks for.
 
-Running `director tick` by hand needs no ruling. Installing a schedule does:
-`director init --schedule` prints the host's entry and installs it only on an
-explicit `--yes`. The profile's `scheduler` defaults to `none`. Built: the entry runs
-`director-tick` on the python3 that ran `director init` (named as given, never by its realpath, which for Homebrew is a Cellar
-path that brew cleanup removes; refused when it, or its realpath, sits under a scratch directory), with a PATH captured at install (absolute entries, none
-under or resolving into a scratch directory), every `tick_interval` minutes, as a launchd user agent on Darwin or one
-marked crontab line elsewhere, which a second `--yes` does not duplicate. A systemd timer
-and an uninstall are not built; the host's owner removes the entry by hand.
+Running `director tick` by hand needs no ruling. `director init --schedule` prints the
+host's entry and installs nothing: `--yes` is refused. It was first built to install on
+`--yes` as an opt-in. The operator's 2026-11-23 rule against launchd agents and cron
+entries (the orchestrator's `.claude/rules/no-launchd-or-cron.md`) replaced that, and
+scheduled work is a marvel scheduled role. The printed entry runs `director-tick` on the
+python3 that ran `director init`, with the captured PATH, every `tick_interval` minutes.
 
 ## 3. Wiring and portability for any install
 
