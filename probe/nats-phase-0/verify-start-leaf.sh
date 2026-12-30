@@ -5,8 +5,9 @@
 #   B. an empty file from an earlier start: the line is printed again;
 #   C. a file with content: same bytes, same mode, no line;
 #   D. a symlink to a missing file: nothing is written through it;
-#   E. nats-server accepts the checked-in config after A (a config check only).
-# start.sh runs from a scratch copy of this directory. A to D use a stand-in
+#   E. nats-server accepts the checked-in config after A (a config check only);
+#   F. DIRECTOR_PHASE0_CONF set: nothing is created and no line is printed.
+# start.sh runs from a scratch copy of this directory, against a stand-in
 # nats-server, so no broker starts.
 #
 # Usage: probe/nats-phase-0/verify-start-leaf.sh   Exit nonzero on any miss.
@@ -69,6 +70,15 @@ run "$work/bin"
 erc=0
 eout="$(DIRECTOR_PHASE0_STORE="$d/store" "$real_server" -t -c "$d/nats-server.conf" 2>&1)" || erc=$?
 [[ $erc -eq 0 ]] && ok "E nats-server accepts the config on a fresh checkout" || bad "E nats-server accepts the config on a fresh checkout" "exit $erc: $eout"
+
+copy own-config
+printf 'port: -1\n' > "$work/own.conf"
+rc=0
+env -i HOME="$d" PATH="$work/bin:/usr/bin:/bin" DIRECTOR_PHASE0_PROVISION=/usr/bin/true \
+  DIRECTOR_PHASE0_CONF="$work/own.conf" bash "$d/start.sh" >"$work/own.out" 2>&1 || rc=$?
+[[ $rc -eq 0 ]] && ok "F a host with its own config starts" || bad "F a host with its own config starts" "exit $rc"
+[[ ! -e "$leaf" && ! -L "$leaf" ]] && ok "F nothing is created beside start.sh" || bad "F nothing is created beside start.sh"
+grep -q "$said" "$work/own.out" && bad "F no line with its own config" "output: $(cat "$work/own.out")" || ok "F no line with its own config"
 
 echo "passed $pass, failed $fail"
 [[ $fail -eq 0 ]]
