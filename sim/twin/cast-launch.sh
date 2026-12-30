@@ -112,6 +112,7 @@ case "$MARVEL_ROLE" in
   musthaq-pr-watch)  WROLE=worker; SCOPE="";;
   beadle-board-refresh) WROLE=worker; SCOPE="";;
   ci-red-sweep)      WROLE=worker; SCOPE="";;
+  lost-work-digest)  WROLE=worker; SCOPE="";;
   beadle-refresh-b)  WROLE=worker; SCOPE="";;
   conflicting-pr-check) WROLE=worker; SCOPE="";;
   renovate-lane)     WROLE=worker; SCOPE="";;  # the scheduled Renovate role
