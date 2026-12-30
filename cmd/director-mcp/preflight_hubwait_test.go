@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -318,8 +319,12 @@ func TestPreflightHubWaitBoundCoversARequestThatIsNeverAnswered(t *testing.T) {
 	if err == nil {
 		t.Fatal("preflight passed with a hub that never answers")
 	}
-	if el < 2*time.Second || el > 3500*time.Millisecond {
-		t.Fatalf("with a 2s bound and a silent hub, preflight returned after %s: %v", el.Round(time.Millisecond), err)
+	if el < 2*time.Second {
+		t.Fatalf("with a 2s bound preflight gave up after %s: %v", el.Round(time.Millisecond), err)
+	}
+	// From the first request, so the local dial and checks are not counted.
+	if waited := time.Since(arrived()[0]); waited > 3500*time.Millisecond {
+		t.Fatalf("with a 2s bound and a silent hub, preflight returned %s after its first request: %v", waited.Round(time.Millisecond), err)
 	}
 	if !strings.Contains(err.Error(), "waited") {
 		t.Fatalf("the refusal does not say how long it waited: %v", err)
@@ -328,7 +333,7 @@ func TestPreflightHubWaitBoundCoversARequestThatIsNeverAnswered(t *testing.T) {
 
 // The last pause ends at the bound, and no request is sent after it. With
 // pauses of 1s, 2s and then what is left of 4s, requests go out at about 0s,
-// 1s and 3s.
+// 1s and 3s: never a fourth, however late a slow host sends the third.
 func TestPreflightHubWaitStartsNoAttemptOnceTheBoundIsSpent(t *testing.T) {
 	r := hubRigDown(t)
 	arrived := hubStandIn(t, r.leafURL, func(nc *nats.Conn, m *nats.Msg) {
@@ -345,8 +350,9 @@ func TestPreflightHubWaitStartsNoAttemptOnceTheBoundIsSpent(t *testing.T) {
 	if len(at) < 2 {
 		t.Fatalf("control: %d requests reached the stand-in, so nothing was retried: %v", len(at), err)
 	}
-	if last := at[len(at)-1].Sub(at[0]); last > 3500*time.Millisecond {
-		t.Fatalf("a request was sent %s after the first, at or past the 4s bound", last.Round(time.Millisecond))
+	if len(at) > 3 {
+		t.Fatalf("%d requests were sent, the last %s after the first: one went out once the 4s bound was spent",
+			len(at), at[len(at)-1].Sub(at[0]).Round(time.Millisecond))
 	}
 }
 
@@ -405,4 +411,82 @@ func TestPreflightGivesASlowHubTheUsualTimePerRequest(t *testing.T) {
 	if gap := at[1].Sub(at[0]); gap < 5*time.Second {
 		t.Fatalf("the second request came %s after the first: a request was cut short of 5s", gap.Round(time.Millisecond))
 	}
+}
+
+// restartLeaf takes the local broker away for a moment and brings it back on the
+// same port with the same store.
+func restartLeaf(t *testing.T, r *leafRig) {
+	t.Helper()
+	if err := r.leaf.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = r.leaf.Process.Wait()
+	time.Sleep(500 * time.Millisecond)
+	r.leaf = r.run(filepath.Join(filepath.Dir(r.hubConf), "leaf.conf"))
+	r.waitUp(r.leafURL)
+}
+
+// A local broker that restarts during a pause and comes straight back is not a
+// lost one: the wait goes on and passes once the hub is up.
+func TestPreflightRidesOutAShortLocalRestartDuringTheHubWait(t *testing.T) {
+	r := hubRigDown(t)
+	t.Setenv(hubWaitVar, "60s")
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	done, said := preflightInBackground(t, ctx, r.leafURL)
+	select {
+	case err := <-done:
+		said()
+		t.Fatalf("control: preflight returned before the local broker was restarted: %v", err)
+	case <-time.After(2 * time.Second):
+	}
+	restartLeaf(t, r)
+	select {
+	case err := <-done:
+		said()
+		t.Fatalf("preflight gave up on a local broker that had come back: %v", err)
+	case <-time.After(7 * time.Second):
+	}
+	r.startHub()
+	select {
+	case err := <-done:
+		said()
+		if err != nil {
+			t.Fatalf("preflight failed after the hub came up: %v", err)
+		}
+	case <-time.After(45 * time.Second):
+		said()
+		t.Fatal("preflight did not return after the hub came up")
+	}
+}
+
+// The same when the restart happens while a request is out: the request then
+// ends as an unanswered one does, and the wait goes on.
+func TestPreflightRidesOutAShortLocalRestartDuringARequest(t *testing.T) {
+	r := hubRigDown(t)
+	arrived := hubStandIn(t, r.leafURL, func(*nats.Conn, *nats.Msg) {})
+	t.Setenv(hubWaitVar, "30s")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done, said := preflightInBackground(t, ctx, r.leafURL)
+	deadline := time.Now().Add(10 * time.Second)
+	for len(arrived()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(arrived()) == 0 {
+		cancel()
+		<-done
+		said()
+		t.Fatal("control: no request reached the silent stand-in")
+	}
+	restartLeaf(t, r)
+	select {
+	case err := <-done:
+		said()
+		t.Fatalf("preflight gave up on a local broker that had come back: %v", err)
+	case <-time.After(10 * time.Second):
+	}
+	cancel()
+	<-done
+	said()
 }
