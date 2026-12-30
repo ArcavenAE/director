@@ -17,7 +17,7 @@ Subcommands:
   standing-hook beat      record a drain: write the heartbeat from the clock
   standing-hook scan-beat record a stalled-ideas scan (the sweep runs `dbi --json`, then this)
   standing-hook --seen    print the hook's text and stamp $DIRECTOR_STATE/hook-seen (the plugin's wiring)
-  standing-hook --rules   print the user's rules text (director-profile rules); the plugin's and
+  standing-hook --rules [--part=N]  print part N of the user's rules text (director-profile rules); the plugin's and
                           director-session's SessionStart, which also fires after a compaction.
                           director-session adds --from-launcher and sets DIRECTOR_RULES_HOOK=launcher,
                           and a run without --from-launcher then prints no rules, so they show once
@@ -859,38 +859,45 @@ def in_director_session():
 FLAGS = ("--seen", "--loop-line", "--rules", "--from-launcher")
 
 
-def show_rules():
+def show_rules(part):
     """Print the rules text. A failure is said, never silent: a rule that did not load must show."""
     # With no profile there is nothing to read, and saying so needs no python 3.11.
     if not os.environ.get("DIRECTOR_PROFILE") and not os.path.isfile(os.path.join(state_dir(), "operating-profile.toml")):
-        print("director rules: no rules text configured")
+        if part == 1:
+            print("director rules: no rules text configured")
         return
     tool = os.path.join(os.path.dirname(os.path.realpath(__file__)), "director-profile")
     try:
-        res = subprocess.run([sys.executable, tool, "rules"], capture_output=True, timeout=20)
+        res = subprocess.run([sys.executable, tool, "rules", "--part", str(part)], capture_output=True, timeout=20)
         if res.returncode != 0:
             raise RuntimeError(res.stderr.decode("utf-8", "replace").strip() or "exit %d" % res.returncode)
         sys.stdout.flush()
         sys.stdout.buffer.write(res.stdout)
         sys.stdout.flush()
     except Exception as exc:
-        print("director rules: NOT LOADED: %s" % exc)
+        if part == 1:
+            print("director rules: NOT LOADED: %s" % exc)
 
 
 def main():
     args = sys.argv[1:]
+    part = 1
+    if "--rules" in args:  # --part=N, the Nth SessionStart entry of a long text
+        for a in [a for a in args if a in ["--part=%d" % k for k in range(1, 7)]]:
+            args.remove(a)
+            part = int(a[len("--part="):])
     if args in (["beat"], ["scan-beat"]):
         (beat if args[0] == "beat" else scan_beat)()
         return
     if len(set(args)) != len(args) or any(a not in FLAGS for a in args):
-        sys.exit("usage: standing-hook [beat|scan-beat|--seen|--loop-line|--rules [--from-launcher]]")
+        sys.exit("usage: standing-hook [beat|scan-beat|--seen|--loop-line|--rules [--part=N] [--from-launcher]]")
     if not in_director_session():
         return  # a seat's env: no output and no hook-seen stamp
     if "--seen" in args:
         seen()
     rules = "--rules" in args and ("--from-launcher" in args or os.environ.get("DIRECTOR_RULES_HOOK") != "launcher")
     if rules:
-        show_rules()
+        show_rules(part)
     if "--loop-line" in args:
         line = loop_line()
         if line:

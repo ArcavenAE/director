@@ -386,8 +386,8 @@ and after every compaction, with their line counts and sha256, by `director-sess
 (the director's own launch, not a seat's), or by the director plugin in a
 session marked as the director's. A plain `claude` without either does not show
 them: there, read the profile and
-every rules file it names by hand. A very long text is cut, and the output says
-so.
+every rules file it names by hand. A long text arrives in parts, up to six of
+9,000 characters; past that it is cut, and the output says so.
 
 A marvel role can use the same launcher as its command, with no role library:
 `director-session --marvel-role` (add `--harness codex` for a codex role). The

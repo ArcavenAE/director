@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """director-profile: read and check director's operating profile.
 
-  director-profile rules [FILE]               print the text of the rules_text files, for
-                                              session start; always exit 0
+  director-profile rules [FILE] [--part N]    print part N (1 by default) of the text of the
+                                              rules_text files, for session start; exit 0
   director-profile check [FILE]               read FILE (else $DIRECTOR_PROFILE, else
                                               $DIRECTOR_STATE/operating-profile.toml,
                                               else the built-in minimal profile),
@@ -24,8 +24,8 @@ three watch lists, intakes_since and roster_since.
 
 Every rules_text file must be readable UTF-8 with some text in it: check refuses one that is not,
 and prints each file's line count and sha256. rules prints the same counts and then the text,
-within RULES_LIMIT characters, says how many lines it had to cut, and ends on one line that repeats
-the counts.
+in parts of at most PART_LIMIT characters, cut between lines. A part past the last prints nothing.
+The last part ends on one line that repeats the counts; a text past PARTS parts is announced as cut.
 
 Paths in handoff, rules_text, doc_domain and write_domain expand ~ and
 $DIRECTOR_STATE only; a relative path is relative to the profile file's directory.
@@ -61,8 +61,10 @@ import tomllib  # noqa: E402
 
 PROG = "director-profile"
 # Claude Code keeps at most 10,000 characters of one hook's output and replaces a longer one with a
-# short preview, so the rules output stays under that, with room for the loop line beside it.
-RULES_LIMIT = 9000
+# short preview. The limit is per hook entry, so a long text goes out in parts, one entry each,
+# every part under that limit with room for the loop line beside the first.
+PART_LIMIT = 9000
+PARTS = 6  # the number of SessionStart entries in the plugin's hooks.json and in director-session
 FLEET_SOURCES = ("marvel-register", "bus-presence")
 TEAM_RULES = ("has-entry",)
 NOT_YET = ("roles-from", "same-cluster", "check")
@@ -256,17 +258,17 @@ def rules_output(arg):
     """What a session is shown at start. It never fails: what could not be read is said."""
     path, _ = find_file(arg)
     if path is None:
-        return "director rules: no rules text configured\n"
+        return ["director rules: no rules text configured\n"]
     try:
         with open(path, "rb") as fh:
             data = tomllib.load(fh)
     except (OSError, ValueError) as exc:
-        return "director rules: NOT LOADED: the profile %s could not be read: %s\n" % (path, exc)
+        return ["director rules: NOT LOADED: the profile %s could not be read: %s\n" % (path, exc)]
     files = data.get("rules_text", [])
     if not isinstance(files, list) or not all(isinstance(x, str) for x in files):
-        return "director rules: NOT LOADED: rules_text in %s is not a list of strings\n" % path
+        return ["director rules: NOT LOADED: rules_text in %s is not a list of strings\n" % path]
     if not files:
-        return "director rules: no rules text configured\n"
+        return ["director rules: no rules text configured\n"]
     base = os.path.dirname(os.path.abspath(path))
     head, body, ends, loaded = [], [], [], 0  # body: (line, is it a line of a rules file)
     for value in files:
@@ -287,25 +289,41 @@ def rules_output(arg):
     head.insert(0, "director rules: %d of %d file(s) loaded, from %s\n" % (loaded, len(files), path))
     # The last line repeats each file's count and digest, so a transcript can be searched for it.
     end = "director rules end: %s\n" % "; ".join(ends)
-    out = "".join(head) + "".join(line for line, _ in body) + end
-    if len(out) <= RULES_LIMIT:
-        return out
-    cut = ("director rules: CUT: %d of %d lines of rules text are NOT shown, to fit %d characters. "
-           "Read every file named here in full.\n")
-    total = sum(1 for _, rule in body if rule)
-    room = RULES_LIMIT - len(cut % (total, total, RULES_LIMIT)) - len("".join(head)) - len(end)
-    kept, shown = [], 0
-    for line, rule in body:
+    return split_parts([(line, False) for line in head] + body, end)
+
+
+def split_parts(lines, end):
+    """The output as a list of parts, cut only between lines; lines is (text, is a rules line)."""
+    # Room kept in every part for its label, the cut notice and the closing line.
+    room = max(PART_LIMIT - 300 - len(end), 1000)
+    total = sum(1 for _, rule in lines if rule)
+    parts, size, lost = [[]], 0, 0
+    for line, rule in lines:
         if len(line) > room:
-            break
-        room -= len(line)
-        kept.append(line)
-        shown += rule
-    return (cut % (total - shown, total, RULES_LIMIT)) + "".join(head) + "".join(kept) + end
+            lost += rule
+            line, rule = ("director rules: a line of %d characters does not fit one part and is NOT shown; "
+                          "read the file it is in.\n" % (len(line) - 1)), False
+        if size + len(line) > room:
+            parts.append([])
+            size = 0
+        parts[-1].append((line, rule))
+        size += len(line)
+    lost += sum(rule for part in parts[PARTS:] for _, rule in part)
+    cut = len(parts) > PARTS
+    out = ["".join(line for line, _ in part) for part in parts[:PARTS]]
+    if len(out) > 1:
+        out = ["director rules: part %d of %d\n%s" % (k, len(out), text) for k, text in enumerate(out, 1)]
+    if cut:
+        out[0] = ("director rules: CUT: %d of %d lines of rules text are NOT shown, past %d parts. "
+                  "Read every file named here in full.\n" % (lost, total, PARTS)) + out[0]
+    out[-1] += end
+    return out
 
 
-def cmd_rules(arg):
-    sys.stdout.buffer.write(rules_output(arg).encode("utf-8", "replace"))
+def cmd_rules(arg, part):
+    parts = rules_output(arg)
+    if part <= len(parts):
+        sys.stdout.buffer.write(parts[part - 1].encode("utf-8", "replace"))
     return 0
 
 
@@ -363,8 +381,12 @@ def cmd_check(arg):
 def main(argv):
     if len(argv) >= 1 and argv[0] == "check" and len(argv) <= 2:
         return cmd_check(argv[1] if len(argv) == 2 else None)
-    if len(argv) >= 1 and argv[0] == "rules" and len(argv) <= 2:
-        return cmd_rules(argv[1] if len(argv) == 2 else None)
+    if len(argv) >= 1 and argv[0] == "rules":
+        rest, part = argv[1:], 1
+        if len(rest) >= 2 and rest[-2] == "--part" and rest[-1] in [str(k) for k in range(1, PARTS + 1)]:
+            rest, part = rest[:-2], int(rest[-1])
+        if len(rest) <= 1 and "--part" not in rest:
+            return cmd_rules(rest[0] if rest else None, part)
     say_err("usage: director-profile check|rules [FILE]")
     return 2
 
