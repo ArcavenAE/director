@@ -715,3 +715,71 @@ func TestLookRefusesAHomePathWithNoHome(t *testing.T) {
 		t.Error("the look connected with a file from somewhere else")
 	}
 }
+
+// A broker that announces a second server and then refuses the login: the
+// second server is not dialled, so it is never offered the login.
+func TestLookDoesNotOfferTheLoginToAnAnnouncedServer(t *testing.T) {
+	content := "-----BEGIN NATS USER JWT-----\n" + testJWT + "\n------END NATS USER JWT------\n\n" + seedBlock(testSeed(t))
+	for name, login := range map[string]func(t *testing.T){
+		"password": func(t *testing.T) {
+			t.Setenv("DIRECTOR_NATS_USER", loginUser)
+			t.Setenv("DIRECTOR_NATS_PASS", loginPass)
+		},
+		"credentials file": func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "zz-user.creds")
+			if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("DIRECTOR_NATS_CREDS", p)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			noLoginEnv(t)
+			login(t)
+			listen := func() net.Listener {
+				l, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { l.Close() })
+				return l
+			}
+			first, second := listen(), listen()
+			dialled := make(chan struct{}, 1)
+			go func() {
+				c, err := second.Accept()
+				if err != nil {
+					return
+				}
+				c.Close()
+				dialled <- struct{}{}
+			}()
+			go func() {
+				c, err := first.Accept()
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+				fmt.Fprintf(c, `INFO {"server_id":"fake","version":"2.14.0","proto":1,"headers":true,"max_payload":1048576,"nonce":"abc","connect_urls":[%q]}`+"\r\n", second.Addr().String())
+				in := bufio.NewScanner(c)
+				for in.Scan() {
+					if strings.TrimSpace(in.Text()) == "PING" {
+						fmt.Fprint(c, "-ERR 'Authorization Violation'\r\n")
+					}
+				}
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			code, d, _ := lookAt(t, ctx, "nats://"+first.Addr().String())
+			select {
+			case <-dialled:
+				t.Error("the look connected to the announced server")
+			case <-time.After(500 * time.Millisecond):
+			}
+			if code != 1 {
+				t.Errorf("exit %d, reader line %q; want exit 1", code, readerLine(d))
+			}
+		})
+	}
+}
