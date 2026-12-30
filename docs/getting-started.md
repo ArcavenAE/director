@@ -75,8 +75,8 @@ The broker is reversible: kill the process and remove `~/.director/nats`.
 
 ### After a reboot
 
-A broker started with `&` ends with its terminal and does not come back after
-a reboot. Start it again:
+A broker started with `&` keeps running after its terminal closes, but it does
+not come back after a reboot. After a reboot, start it again:
 
 ```sh
 probe/nats-phase-0/start.sh &
@@ -480,7 +480,8 @@ streams or accounts (the two-tier design, R-86).
 ## 9. Run it under marvel
 
 Everything above is what marvel does for you when a cluster declares a
-managed bus. In `~/.marvel/config.yaml`:
+managed bus. Stop a hand-started broker first, because both listen on port
+4222. In `~/.marvel/config.yaml`:
 
 ```yaml
 clusters:
