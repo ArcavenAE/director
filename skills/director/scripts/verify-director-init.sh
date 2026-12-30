@@ -270,8 +270,7 @@ out="$(env -i HOME="$home" TMPDIR="$work/tmp" PATH="$stubs:$pydir:/usr/bin:/bin"
 set -e
 [[ "$out" == *"timeouts [30]"* && "$out" == *"exit 1"* && "$out" != *"Traceback"* ]] || miss "L2 director-profile needs a 30 s timeout and a timeout must exit 1: $out"
 
-# ---- slice 16: --schedule prints the entry and installs it only on an explicit --yes ----
-# (operator card i652r-2, choice 1: opt-in per install; the profile's scheduler stays "none" until then.)
+# ---- slice 16: --schedule prints the entry and installs nothing ----
 # launchctl, crontab and systemctl are fakes that only log; the crontab fake keeps its table in a scratch file.
 # Nothing installs on a real host: every run is env -i with the scratch HOME, and the plist path is under it.
 tick_path="$(cd "$here" && pwd -P)/director-tick"
@@ -282,10 +281,10 @@ run_path="$stubs:$pydir:/usr/bin:/bin"
 py_abs="$(env -i PATH="$pydir" python3 -c 'import sys; print(sys.executable)')"   # as given, never its realpath (director ruling 01M88ACQWC, revised)
 sched_fakes() {
   : >"$work/sched.log"; rm -f "$work/cron.store"
-  printf '%s\n' '#!/bin/sh' 'echo "launchctl $*" >>"$SCHED_LOG"' '[ -n "$LAUNCHCTL_FAIL" ] && { echo "launchctl: load failed" >&2; exit 1; }' 'exit 0' >"$stubs/launchctl"
+  printf '%s\n' '#!/bin/sh' 'echo "launchctl $*" >>"$SCHED_LOG"' 'exit 0' >"$stubs/launchctl"
   printf '%s\n' '#!/bin/sh' 'echo "systemctl $*" >>"$SCHED_LOG"' 'exit 0' >"$stubs/systemctl"
   printf '%s\n' '#!/bin/sh' 'echo "crontab $*" >>"$SCHED_LOG"' 'case "$1" in' \
-    '  -l) if [ -n "$CRON_FAIL" ]; then echo "crontab: permission denied" >&2; exit 1; elif [ -f "$CRON_STORE" ]; then cat "$CRON_STORE"; else echo "no crontab for user" >&2; exit 1; fi ;;' \
+    '  -l) if [ -f "$CRON_STORE" ]; then cat "$CRON_STORE"; else echo "no crontab for user" >&2; exit 1; fi ;;' \
     '  -) cat >"$CRON_STORE" ;;' '  *) exit 2 ;;' 'esac' >"$stubs/crontab"
   chmod +x "$stubs/launchctl" "$stubs/systemctl" "$stubs/crontab"
 }
@@ -318,54 +317,48 @@ run "${senv[@]}" -- --schedule
 if [[ "$(uname -s)" == Darwin ]]; then want=com.arcaven.director-tick; else want='# director-tick'; fi
 [[ $rc -eq 0 && "$out" == *"$want"* ]] || miss "S3 --schedule alone prints the host's entry ($want): rc=$rc out=$out"
 
-# S4: --yes installs on launchd, records scheduler = "launchd" in the profile, keeps a backup, and the profile still checks clean
-fresh; sched_fakes; run -- --entry-role builder; plist="$home/Library/LaunchAgents/com.arcaven.director-tick.plist"; : >"$work/sched.log"
-run "${senv[@]}" -- --schedule --scheduler launchd --yes
-{ [[ $rc -eq 0 && -f "$plist" ]] && grep -q "$tick_path" "$plist" && grep -q '<integer>1800</integer>' "$plist"; } || miss "S4 --yes writes the plist with the tick path and 1800 seconds: rc=$rc out=$out"
-[[ "$(calls "launchctl load -w $plist")" == 1 ]] || miss "S4 launchctl load -w <plist> is called once: $(tr '\n' ';' <"$work/sched.log")"
-grep -q '^scheduler = "launchd"' "$prof" && grep -q '^\[loop\]' "$prof" || miss "S4 the profile records scheduler = \"launchd\" under [loop]: $(cat "$prof")"
-[[ "$(check_profile "$prof")" == "profile ok"* && "$(check_profile "$prof")" != *"must be"* ]] || miss "S4 the profile still passes director-profile check: $(check_profile "$prof")"
-ls "$state"/operating-profile.toml.bak-* >/dev/null 2>&1 || miss "S4 a backup of the profile is kept before it changes"
-[[ "$(calls systemctl)" == 0 ]] || miss "S4 systemctl is never called"
+# N1: director-init installs no launchd agent and no crontab entry, --yes or not; scheduled work is a marvel
+# scheduled role (.claude/rules/no-launchd-or-cron.md in the orchestrator).
+# says_older_entries OUT: the advice names both older entries, unloads the agent before deleting its plist,
+# and claims neither is there.
+says_older_entries() {
+  [[ "$1" == *"if an older version installed"*'launchctl bootout gui/$(id -u)/com.arcaven.director-tick'*"delete"*"com.arcaven.director-tick.plist"* && "$1" == *"crontab line marked # director-tick"* ]]
+}
+for kind in launchd cron; do
+  fresh; sched_fakes; run -- --entry-role builder; printf '0 3 * * * /usr/bin/true\n' >"$work/cron.store"; : >"$work/sched.log"
+  c0="$(sum_of "$work/cron.store")"; p0="$(sum_of "$prof")"
+  run "${senv[@]}" -- --schedule --scheduler "$kind" --yes
+  { [[ $rc -eq 1 && ! -s "$work/sched.log" && ! -d "$home/Library" && "$(sum_of "$work/cron.store")" == "$c0" && "$(sum_of "$prof")" == "$p0" ]]; } \
+    || miss "N1 --schedule --scheduler $kind --yes is refused, calls no scheduler tool and changes no file: rc=$rc out=$out calls=$(tr '\n' ';' <"$work/sched.log")"
+  [[ "$out" == *"marvel scheduled role"* ]] || miss "N1 the $kind refusal names a marvel scheduled role as the way to schedule it: $out"
+  run "${senv[@]}" -- --schedule --scheduler "$kind"
+  [[ $rc -eq 0 && "$out" != *"pass --yes"* ]] || miss "N2 the printed $kind entry does not offer --yes: rc=$rc out=$out"
+  says_older_entries "$out" || miss "N3 the printed $kind result says how to remove an older launchd or cron entry, unload before delete: $out"
+  run "${senv[@]}" -- --schedule --scheduler "$kind" --yes
+  says_older_entries "$out" || miss "N3 the $kind refusal says how to remove an older launchd or cron entry, unload before delete: $out"
+done
 
-# S5: --yes on cron appends one marked line and keeps every other line
-fresh; sched_fakes; run -- --entry-role builder; printf '0 3 * * * /usr/bin/true\n' >"$work/cron.store"; : >"$work/sched.log"
-cronline="*/30 * * * * PATH=$(filter_path "$stubs:$pydir:/usr/bin:/bin") $py_abs $tick_path # director-tick"
-run "${senv[@]}" -- --schedule --scheduler cron --yes
-{ [[ $rc -eq 0 && "$(grep -c '# director-tick' "$work/cron.store")" == 1 && "$(grep -c '/usr/bin/true' "$work/cron.store")" == 1 && "$(grep -cF "$cronline" "$work/cron.store")" == 1 ]]; } \
-  || miss "S5 --yes on cron adds exactly one marked line and keeps the others: rc=$rc store=$(cat "$work/cron.store" 2>/dev/null)"
-grep -q '^scheduler = "cron"' "$prof" || miss "S5 the profile records scheduler = \"cron\""
-
-# S6: a second --yes adds neither a second crontab line nor a second plist (director's idempotence case)
-cs="$(sum_of "$work/cron.store")"; run "${senv[@]}" -- --schedule --scheduler cron --yes
-{ [[ $rc -eq 0 && "$(sum_of "$work/cron.store")" == "$cs" && "$(grep -c '# director-tick' "$work/cron.store")" == 1 ]]; } || miss "S6 a second cron install changes nothing: rc=$rc out=$out"
-fresh; sched_fakes; run -- --entry-role builder; plist="$home/Library/LaunchAgents/com.arcaven.director-tick.plist"
-run "${senv[@]}" -- --schedule --scheduler launchd --yes; ps1="$(sum_of "$plist")"; : >"$work/sched.log"
-run "${senv[@]}" -- --schedule --scheduler launchd --yes
-{ [[ $rc -eq 0 && "$(ls "$home/Library/LaunchAgents" | wc -l | tr -d ' ')" == 1 && "$(sum_of "$plist")" == "$ps1" && "$(calls 'launchctl load')" == 0 ]]; } \
-  || miss "S6 a second launchd install adds no plist, changes none and loads nothing again: rc=$rc out=$out $(tr '\n' ';' <"$work/sched.log")"
+# N4: a mistyped --scheduler with --yes is refused and gets no advice for one kind only
+fresh; sched_fakes; run -- --entry-role builder; : >"$work/sched.log"
+run "${senv[@]}" -- --schedule --scheduler systemd --yes
+{ [[ $rc -eq 1 && ! -s "$work/sched.log" && ! -d "$home/Library" ]] && says_older_entries "$out"; } \
+  || miss "N4 an invalid --scheduler with --yes is refused and names both older entries: rc=$rc out=$out"
 
 # S7: a plain init, with or without --yes, never touches a scheduler and leaves scheduler at none
 fresh; sched_fakes; run "${senv[@]}" -- --entry-role builder --yes
 { [[ $rc -eq 0 && ! -s "$work/sched.log" && ! -d "$home/Library" ]] && ! grep -q 'scheduler = "\(launchd\|cron\)"' "$prof"; } || miss "S7 plain init calls no scheduler tool and does not set a scheduler: $(tr '\n' ';' <"$work/sched.log")"
 
-# S8: --schedule needs an existing profile; with none, even --yes installs nothing
-fresh; sched_fakes; run "${senv[@]}" -- --schedule --scheduler launchd --yes
-{ [[ $rc -eq 1 && "$out" == *"no profile"* && ! -s "$work/sched.log" && ! -d "$home/Library" ]]; } || miss "S8 with no profile --schedule --yes is refused and installs nothing: rc=$rc out=$out"
+# S8: --schedule needs an existing profile
+fresh; sched_fakes; run "${senv[@]}" -- --schedule --scheduler launchd
+{ [[ $rc -eq 1 && "$out" == *"no profile"* && ! -s "$work/sched.log" && ! -d "$home/Library" ]]; } || miss "S8 with no profile --schedule is refused and writes nothing: rc=$rc out=$out"
 
 # S9: tick_interval from [loop] sets the period; cron cannot express more than 59 minutes and says so
 fresh; sched_fakes; run -- --entry-role builder; printf '\n[loop]\ntick_interval = 10\n' >>"$prof"
 run "${senv[@]}" -- --schedule --scheduler launchd; [[ "$out" == *"<integer>600</integer>"* ]] || miss "S9 tick_interval = 10 prints StartInterval 600: $out"
 run "${senv[@]}" -- --schedule --scheduler cron; [[ "$out" == *"*/10 * * * * "* ]] || miss "S9 tick_interval = 10 prints */10: $out"
 fresh; sched_fakes; run -- --entry-role builder; printf '\n[loop]\ntick_interval = 90\n' >>"$prof"; : >"$work/sched.log"
-run "${senv[@]}" -- --schedule --scheduler cron --yes
-{ [[ $rc -eq 1 && "$out" == *"tick_interval"* && "$out" == *"59"* && ! -e "$work/cron.store" ]]; } || miss "S9 cron with tick_interval = 90 is refused naming the 59 minute limit and installs nothing: rc=$rc out=$out"
-
-# S10: a different entry already at the plist path is not overwritten
-fresh; sched_fakes; run -- --entry-role builder; plist="$home/Library/LaunchAgents/com.arcaven.director-tick.plist"
-mkdir -p "$home/Library/LaunchAgents"; printf 'someone else\n' >"$plist"; : >"$work/sched.log"
-run "${senv[@]}" -- --schedule --scheduler launchd --yes
-{ [[ $rc -eq 1 && "$(cat "$plist")" == "someone else" && "$(calls 'launchctl load')" == 0 ]]; } || miss "S10 a different plist at the path is refused and left alone: rc=$rc out=$out"
+run "${senv[@]}" -- --schedule --scheduler cron
+{ [[ $rc -eq 1 && "$out" == *"tick_interval"* && "$out" == *"59"* && ! -e "$work/cron.store" ]]; } || miss "S9 cron with tick_interval = 90 is refused naming the 59 minute limit and writes nothing: rc=$rc out=$out"
 
 # F1: the PATH captured in the entry keeps absolute entries and drops relative ones and scratch directories.
 # The run goes through $pydir/python3 and is compared with the interpreter that same command reports, so the case
@@ -383,43 +376,6 @@ fwant="$(raw_path "$stubs")"; fwant="${fwant:-/usr/bin:/bin}"
 set +e; fout="$(env -i HOME="$home" TMPDIR="$work/tmp" PATH="$stubs:/tmp/a:rel" "$pydir/python3" "$BIN" --schedule --scheduler cron 2>&1 </dev/null)"; frc=$?; set -e
 [[ "$fout" == *"PATH=$fwant "* ]] || miss "F1 a PATH with nothing usable falls back to /usr/bin:/bin: rc=$frc want PATH=$fwant out=$fout"
 
-# F2: the profile edit is checked before anything is installed
-fresh; sched_fakes; run -- --entry-role builder; sed -i.bak 's/^schema_version = 1$/schema_version = 1\nloop.tick_interval = 5/' "$prof"; rm -f "$prof.bak"
-[[ "$(check_profile "$prof")" == "profile ok"* ]] || miss "F2 setup: the dotted-key profile is valid on its own: $(check_profile "$prof")"
-plist="$home/Library/LaunchAgents/com.arcaven.director-tick.plist"; p0="$(sum_of "$prof")"; : >"$work/sched.log"
-run "${senv[@]}" -- --schedule --scheduler launchd --yes
-{ [[ $rc -eq 1 && ! -e "$plist" && "$(calls 'launchctl load')" == 0 && "$(sum_of "$prof")" == "$p0" ]]; } || miss "F2 a profile edit that fails director-profile check installs nothing and leaves the profile alone: rc=$rc out=$out $(tr '\n' ';' <"$work/sched.log")"
-
-# F3: cron with no crontab yet installs; a crontab -l that fails for another reason touches nothing
-fresh; sched_fakes; run -- --entry-role builder; : >"$work/sched.log"
-run "${senv[@]}" -- --schedule --scheduler cron --yes
-{ [[ $rc -eq 0 && "$(grep -c '# director-tick' "$work/cron.store" 2>/dev/null || true)" == 1 ]]; } || miss "F3 with no crontab at all, --yes installs one marked line: rc=$rc out=$out"
-fresh; sched_fakes; run -- --entry-role builder; printf '0 3 * * * /usr/bin/true\n' >"$work/cron.store"; c0="$(sum_of "$work/cron.store")"; p0="$(sum_of "$prof")"; : >"$work/sched.log"
-run "${senv[@]}" CRON_FAIL=1 -- --schedule --scheduler cron --yes
-{ [[ $rc -eq 1 && "$(sum_of "$work/cron.store")" == "$c0" && "$(calls 'crontab -$')" == 0 && "$(sum_of "$prof")" == "$p0" && "$out" == *"permission denied"* ]]; } || miss "F3 a failing crontab -l is refused with its message, writes no crontab and no profile: rc=$rc out=$out"
-
-# a commented-out or renamed user line that merely mentions the mark does not block the install
-fresh; sched_fakes; run -- --entry-role builder; printf '# old note: # director-tick was here\n#*/5 * * * * /x/director-tick # director-tick\n0 3 * * * /usr/bin/true # director-tick-cleanup\n' >"$work/cron.store"
-run "${senv[@]}" -- --schedule --scheduler cron --yes
-{ [[ $rc -eq 0 && "$(grep -c ' # director-tick$' "$work/cron.store")" == 2 && "$(grep -c 'director-tick-cleanup' "$work/cron.store")" == 1 ]]; } || miss "F-open a line that only mentions the mark (commented out, or director-tick-cleanup) does not block the install: rc=$rc out=$out store=$(cat "$work/cron.store")"
-
-# Review 6051212942 (director#755): a failing launchctl removes the plist this run wrote and leaves the profile alone;
-# a differing marked crontab line is refused with the store untouched. Each is a function of $BIN so a mutant can run it.
-case_load_fails() {
-  fresh; sched_fakes; run -- --entry-role builder
-  local pl="$home/Library/LaunchAgents/com.arcaven.director-tick.plist" p0; p0="$(sum_of "$prof")"; : >"$work/sched.log"
-  run "${senv[@]}" LAUNCHCTL_FAIL=1 -- --schedule --scheduler launchd --yes
-  [[ $rc -eq 1 && ! -e "$pl" && "$(sum_of "$prof")" == "$p0" && "$(calls 'launchctl load')" == 1 && "$out" == *"load failed"* ]]
-}
-case_differing_line() {
-  fresh; sched_fakes; run -- --entry-role builder
-  printf '0 3 * * * /usr/bin/true\n*/5 * * * * /other/tick # director-tick\n' >"$work/cron.store"
-  local c0 p0; c0="$(sum_of "$work/cron.store")"; p0="$(sum_of "$prof")"; : >"$work/sched.log"
-  run "${senv[@]}" -- --schedule --scheduler cron --yes
-  [[ $rc -eq 1 && "$(sum_of "$work/cron.store")" == "$c0" && "$(calls 'crontab -$')" == 0 && "$(sum_of "$prof")" == "$p0" && "$out" == *"differs"* ]]
-}
-case_load_fails && : || miss "R1 a failing launchctl load exits 1, removes the plist this run wrote, leaves the profile unchanged and says so: rc=$rc out=$out"
-case_differing_line && : || miss "R2 a differing marked crontab line is refused (rc 1), the store and the profile stay as they were, and crontab - is not called: rc=$rc out=$out"
 init_mutant() {  # name old new: a copy of director-init with one fault, beside the scripts it needs
   local m="$work/imut-$1"; mkdir -p "$m"; cp "$here"/director-profile "$m/" 2>/dev/null || true
   "$PY" -I -c '
@@ -429,11 +385,6 @@ if src.count(sys.argv[2]) != 1: sys.exit(1)
 open(sys.argv[4],"w").write(src.replace(sys.argv[2], sys.argv[3]))' "$BIN" "$2" "$3" "$m/director-init" || { miss "mutant $1: the text to mutate is not in director-init"; return 1; }
   chmod +x "$m/director-init"; printf '%s' "$m/director-init"
 }
-saved_bin="$BIN"
-mpath="$(init_mutant keeps_plist '        os.unlink(path)
-        err("launchctl load -w' '        err("launchctl load -w')" && { BIN="$mpath"; if case_load_fails; then miss "mutant keeps_plist survives: R1 did not catch a plist kept after a failed load"; else echo "ok  mutant keeps_plist is caught by R1"; fi; BIN="$saved_bin"; }
-mpath="$(init_mutant appends_differing '        err("the crontab already has a %s line that differs from this entry; it is left alone" % CRON_MARK)
-        return False' '        pass')" && { BIN="$mpath"; if case_differing_line; then miss "mutant appends_differing survives: R2 did not catch a differing line appended"; else echo "ok  mutant appends_differing is caught by R2"; fi; BIN="$saved_bin"; }
 
 # director ruling 01M88ACQWC on director#755 (a) and (b): the interpreter is resolved with realpath and refused when it is
 # still under a scratch prefix; /private/var/folders joins the scratch prefixes; and the captured PATH entries are
@@ -552,7 +503,7 @@ print(m.captured_path())')"
 [[ "$got" == "/usr/bin:/bin" ]] || miss "R5 (b) a PATH whose entries all resolve into scratch falls back to /usr/bin:/bin: $got"
 
 # R6 (architect, director#755): do_schedule acts on the refusal. With sys.executable set to a scratch path that does not
-# exist (realpath of a missing file returns it, so it stays under /private/tmp), --schedule --yes exits 1, prints no entry,
+# exist (realpath of a missing file returns it, so it stays under /private/tmp), --schedule exits 1, prints no entry,
 # calls no scheduler tool, and leaves the plist, the crontab store and the profile as they were.
 case_scratch_python() {  # <launchd|cron>
   fresh; sched_fakes; run -- --entry-role builder
@@ -564,13 +515,13 @@ loader = importlib.machinery.SourceFileLoader("dinit", sys.argv[1])
 spec = importlib.util.spec_from_loader("dinit", loader); m = importlib.util.module_from_spec(spec); loader.exec_module(m)
 m.check_profile = lambda p: (True, "")  # the real check runs sys.executable, which is faked below
 sys.executable = "/private/tmp/scr4tch/python3"
-sys.exit(m.main(["--schedule", "--scheduler", sys.argv[2], "--yes"]))' "$BIN" "$1" 2>&1 </dev/null)"
+sys.exit(m.main(["--schedule", "--scheduler", sys.argv[2]]))' "$BIN" "$1" 2>&1 </dev/null)"
   rc=$?
   set -e
   [[ $rc -eq 1 && "$out" != *"scheduler:"* && "$out" == *"scr4tch/python3"* && "$out" == *"run director-init with the python the tick should keep"* && "$out" != *"Traceback"* && ! -s "$work/sched.log" && ! -e "$pl" && ! -e "$work/cron.store" && "$(sum_of "$prof")" == "$p0" ]]
 }
-case_scratch_python launchd && : || miss "R6 a scratch interpreter makes --schedule --yes (launchd) refuse with rc 1 and no entry, scheduler call, plist or profile change: rc=$rc out=$out log=$(tr '\n' ';' <"$work/sched.log")"
-case_scratch_python cron && : || miss "R6 a scratch interpreter makes --schedule --yes (cron) refuse with rc 1 and no entry, scheduler call, crontab or profile change: rc=$rc out=$out log=$(tr '\n' ';' <"$work/sched.log")"
+case_scratch_python launchd && : || miss "R6 a scratch interpreter makes --schedule (launchd) refuse with rc 1 and no entry, scheduler call, plist or profile change: rc=$rc out=$out log=$(tr '\n' ';' <"$work/sched.log")"
+case_scratch_python cron && : || miss "R6 a scratch interpreter makes --schedule (cron) refuse with rc 1 and no entry, scheduler call, crontab or profile change: rc=$rc out=$out log=$(tr '\n' ';' <"$work/sched.log")"
 mpath="$(init_mutant ignores_refusal '    if python is None:
         err(why)
         return 1
