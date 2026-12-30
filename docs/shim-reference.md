@@ -208,7 +208,8 @@ broker. It logs in as the other commands do, from `DIRECTOR_NATS_CREDS`, or
 `DIRECTOR_NATS_USER` with `DIRECTOR_NATS_PASS_FILE` or `DIRECTOR_NATS_PASS`, and
 takes the same reply inbox. With none set it sends no login unless `NATS_URL`
 itself carries one; a user or password in the URL also wins over the ones from
-the environment. The login goes to whatever `NATS_URL` names, so check that
+the environment. It dials only the servers `NATS_URL` names, not one a broker announces, and does
+not reconnect. The login goes to whatever `NATS_URL` names, so check that
 destination before scheduling a look, and use TLS where the network is not
 trusted: a password sent over a plain connection can be read on the way. A
 credentials file sends its JWT and a signed challenge; a file with no JWT, or
