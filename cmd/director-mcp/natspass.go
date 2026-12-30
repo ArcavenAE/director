@@ -79,7 +79,11 @@ var credsJWT = regexp.MustCompile(`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-
 func readCreds(path string) (jwt, seed string, ok bool) {
 	path = os.ExpandEnv(path)
 	if strings.HasPrefix(path, "~") {
-		path = filepath.Join(os.Getenv("HOME"), path[1:])
+		home := os.Getenv("HOME")
+		if home == "" {
+			return "", "", false // the library refuses this too
+		}
+		path = filepath.Join(home, path[1:])
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {

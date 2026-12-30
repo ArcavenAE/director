@@ -213,7 +213,7 @@ func lookPasswordWithoutUser() bool {
 func lookConnect(rawURL string) (*nats.Conn, string) {
 	passFileFailed := false
 	opts := []nats.Option{
-		nats.Timeout(5 * time.Second), nats.MaxReconnects(0),
+		nats.Timeout(5 * time.Second), nats.NoReconnect(),
 		nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {
 			fmt.Fprintln(os.Stderr, "director-mcp look: the broker reported an error on the connection")
 		}),
