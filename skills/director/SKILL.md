@@ -649,13 +649,18 @@ That borrowed safety is an artifact of the substrate, not a property of the
 fleet, and it is one of the reasons director must not be built on the feature:
 `../../sim/specs/vendor-injected-receiver-policy.md`.
 
-**Times shown to the operator are local.** Every time you show the operator is local, with
-the zone written, never a bare UTC stamp. Read the zone from the standing hook's first line (the
-`now` line), not from the host clock; the renderers (`board-html`, `dws digest`, the board-state block)
-already show local times. Records, logs, ledgers and bus text stay UTC, because other seats and scripts
-parse them; convert only at the moment the operator reads. Authored text in `board.md` is yours to write
-local from now on; the renderers do not rewrite stamps inside it. `DIRECTOR_TZ` is a test-only override
-of the zone, honored only with `DWS_TEST_CLOCK=1`. `verify-local-times.sh` proves it.
+**Times shown to the operator are local.** Every time you show the operator is local, with the zone
+written, never a bare UTC stamp. Read the zone from the standing hook's first line (the `now` line),
+not from the host clock. With no `now` line, or one that says UTC, take the zone from the rules text or
+the profile if one is named there; ask the operator only when neither names one, and until then show
+the time marked as UTC. The `now` line gives the zone's abbreviation for now; a time on the other side
+of a clock change takes the offset of its own date. The headings of `board-html`, `dws digest` and the
+board-state block already show local times; convert the times in their rows. Records, logs, ledgers and
+bus text stay UTC, because other seats and scripts parse them; convert only at the moment the operator
+reads. Authored text in `board.md` is yours to write local from now on; the renderers do not rewrite
+stamps inside it. `DIRECTOR_TZ` is a test-only override of the zone, honored only with
+`DWS_TEST_CLOCK=1`. `verify-local-times.sh` proves the hook's line, the renderers' headings and the
+stored UTC, not the rows.
 
 A correction or addendum to an order already sent names that order as
 "FRAGO to <message id>" (`reference/relay-template.md`).

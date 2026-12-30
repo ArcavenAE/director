@@ -73,7 +73,8 @@ done
 
 # --- the rule --------------------------------------------------------------------------------------
 sec="$(sed -n '/^## Relaying/,/^## Capture triggers/p' "$SKILL")"
-printf '%s\n' "$sec" | tr '\n' ' ' | grep -Eiq 'every time you show the operator is local, with the zone written' && ok "SKILL.md states the local-time rule under Relaying" || bad "SKILL.md states the local-time rule under Relaying"
+printf '%s\n' "$sec" | tr '\n' ' ' | tr -s '[:space:]' ' ' | grep -Eiq 'every time you show the operator is local, with the zone written' && ok "SKILL.md states the local-time rule under Relaying" || bad "SKILL.md states the local-time rule under Relaying"
+printf '%s\n' "$sec" | tr '\n' ' ' | tr -s '[:space:]' ' ' | grep -Fiq 'with no `now` line, or one that says UTC, take the zone from the rules text or the profile if one is named there; ask the operator only when neither names one, and until then show the time marked as UTC' && ok "SKILL.md says what to do with no zone" || bad "SKILL.md says what to do with no zone"
 printf '%s\n' "$sec" | tr '\n' ' ' | grep -Eiq 'records, logs, ledgers and bus text stay UTC' && ok "SKILL.md keeps records, logs, ledgers and bus text UTC" || bad "SKILL.md keeps stored text UTC"
 tr '\n' ' ' <"$SKILL" | grep -Eiq 'times shown here are local' && ok "the sweep shape points at the local-time rule" || bad "the sweep shape points at the local-time rule"
 
