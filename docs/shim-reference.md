@@ -206,9 +206,14 @@ nothing, and no message body leaves it. `--state` defaults to `~/.director/look`
 and `--seat` to `DIRECTOR_AGENT_ID`, else `MARVEL_SESSION`; `NATS_URL` names the
 broker. It logs in as the other commands do, from `DIRECTOR_NATS_CREDS`, or
 `DIRECTOR_NATS_USER` with `DIRECTOR_NATS_PASS_FILE` or `DIRECTOR_NATS_PASS`, and
-takes the same reply inbox; with none set it connects with no login. The reader
+takes the same reply inbox. With none set it sends no login unless `NATS_URL`
+itself carries one; a user or password in the URL also wins over the ones from
+the environment. The login goes to whatever `NATS_URL` names, so check that
+destination before scheduling a look, and use TLS where the network is not
+trusted: a password sent over a plain connection can be read on the way. A
+credentials file sends its JWT and a signed challenge, not the seed. The reader
 line tells a refused login, an unusable one and an unreachable broker apart, and
-carries no user name, password or file path from those settings. The only broker
+repeats no error text from the server or the client library. The only broker
 requests it sends are `STREAM.INFO`, `CONSUMER.NAMES`,
 `CONSUMER.INFO` and a message get carrying the seat's own filter subject, so
 another seat's mail is not read.

@@ -28,6 +28,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -38,6 +40,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nkeys"
 )
 
 type lookOpts struct {
@@ -187,25 +190,47 @@ func readCleared(dir string) (map[string]lookCleared, string) {
 	return m, ""
 }
 
+// The reader lines for a failed look. They are fixed text: an error from the
+// client library, the server or the credential files can carry a path, a URL,
+// the bus user's name or whatever the server chose to send.
 const (
 	lookLoginRefused  = "the broker refused the login"
-	lookLoginUnusable = "the login is not usable: check the DIRECTOR_NATS_* settings and the file they name (it must be readable, with no group or other permission bits)"
+	lookLoginUnusable = "the login is not usable: check DIRECTOR_NATS_CREDS (a readable credentials file with a usable seed), or DIRECTOR_NATS_USER and DIRECTOR_NATS_PASS_FILE (a regular file with no group or other permission bits)"
 	lookNoReply       = "no reply from the broker before the time limit (the login may not be allowed to subscribe to its reply inbox)"
+	lookNoConnect     = "cannot connect to the broker: "
 )
 
-// lookConnect opens the look's one connection. A failure comes back as the
-// reader line to write: the library's error and natsAuthOption's can carry a
-// path or a URL with a password in it, so neither is passed on where it could.
-func lookConnect(rawURL string) (*nats.Conn, string) {
-	opts := []nats.Option{nats.Timeout(5 * time.Second), nats.MaxReconnects(0)}
-	if creds := os.Getenv("DIRECTOR_NATS_CREDS"); creds != "" {
-		f, err := os.Open(creds)
-		if err != nil {
-			return nil, lookLoginUnusable
-		}
-		f.Close()
+// lookCredsUsable reports whether a credentials file holds a seed that parses.
+// The library would otherwise find out while connecting.
+func lookCredsUsable(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
 	}
-	auth, err := natsAuthOption()
+	kp, err := nkeys.ParseDecoratedNKey(b)
+	if err != nil {
+		return false
+	}
+	kp.Wipe()
+	return true
+}
+
+// lookConnect opens the look's one connection. A failure comes back as the
+// reader line to write. The connection has its own error handler and its own
+// password-file report, because the library's default handler and
+// natsAuthOption write to the process's stderr.
+func lookConnect(rawURL string) (*nats.Conn, string) {
+	passFileFailed := false
+	opts := []nats.Option{
+		nats.Timeout(5 * time.Second), nats.MaxReconnects(0),
+		nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {
+			fmt.Fprintln(os.Stderr, "director-mcp look: the broker reported an error on the connection")
+		}),
+	}
+	if creds := os.Getenv("DIRECTOR_NATS_CREDS"); creds != "" && !lookCredsUsable(creds) {
+		return nil, lookLoginUnusable
+	}
+	auth, err := natsAuthOptionReport(func(error) { passFileFailed = true })
 	if err != nil {
 		return nil, lookLoginUnusable
 	}
@@ -216,16 +241,65 @@ func lookConnect(rawURL string) (*nats.Conn, string) {
 		opts = append(opts, nats.CustomInboxPrefix(prefix))
 	}
 	nc, err := nats.Connect(rawURL, opts...)
-	var badURL *url.Error
 	switch {
 	case err == nil:
 		return nc, ""
-	case refusedCredential(err):
-		return nil, lookLoginRefused
-	case errors.As(err, &badURL):
-		return nil, "cannot connect to the broker: the broker URL does not parse"
+	case passFileFailed:
+		return nil, lookLoginUnusable
 	default:
-		return nil, "cannot connect to the broker: " + err.Error()
+		return nil, lookConnectFailure(err)
+	}
+}
+
+// lookConnectFailure puts a connect error in one of a fixed set of lines.
+func lookConnectFailure(err error) string {
+	var badURL *url.Error
+	var badFile *fs.PathError
+	var netErr net.Error
+	switch {
+	case refusedCredential(err):
+		return lookLoginRefused
+	// A credentials file that stopped being readable or usable after the check.
+	case errors.As(err, &badFile), strings.HasPrefix(err.Error(), "error signing nonce"):
+		return lookLoginUnusable
+	// Before net.Error, which *url.Error also satisfies.
+	case errors.As(err, &badURL):
+		return lookNoConnect + "the broker URL does not parse"
+	case errors.Is(err, nats.ErrTLS), errors.Is(err, nats.ErrSecureConnRequired), errors.Is(err, nats.ErrSecureConnWanted):
+		return lookNoConnect + "TLS failed"
+	case errors.Is(err, nats.ErrNoServers), errors.Is(err, nats.ErrTimeout), errors.As(err, &netErr):
+		return lookNoConnect + "unreachable"
+	default:
+		return lookNoConnect + "other error (" + errorType(err) + ")"
+	}
+}
+
+// errorType names the innermost error's type, never its message.
+func errorType(err error) string {
+	for next := errors.Unwrap(err); next != nil; next = errors.Unwrap(err) {
+		err = next
+	}
+	return fmt.Sprintf("%T", err)
+}
+
+// lookTimedOut reports a request that got no reply in time.
+func lookTimedOut(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout)
+}
+
+// lookFailure is the text for a failed read, on the same terms as a failed
+// connect.
+func lookFailure(err error) string {
+	var api *jetstream.APIError
+	switch {
+	case lookTimedOut(err):
+		return lookNoReply
+	case errors.Is(err, nats.ErrNoResponders), errors.Is(err, jetstream.ErrNoStreamResponse):
+		return "nothing on the broker answered the request"
+	case errors.As(err, &api):
+		return fmt.Sprintf("the broker returned error code %d", api.ErrorCode)
+	default:
+		return "failed (" + errorType(err) + ")"
 	}
 }
 
@@ -240,16 +314,12 @@ func lookFetch(ctx context.Context, o lookOpts, now time.Time) lookRead {
 	defer nc.Close()
 	js, err := jetstream.New(nc)
 	if err != nil {
-		r.reader = "jetstream: " + err.Error()
+		r.reader = "jetstream: " + lookFailure(err)
 		return r
 	}
 	stream, err := js.Stream(ctx, lookStream)
 	if err != nil {
-		why := err.Error()
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout) {
-			why = lookNoReply
-		}
-		r.reader = "stream " + lookStream + ": " + why
+		r.reader = "stream " + lookStream + ": " + lookFailure(err)
 		return r
 	}
 	prefix := "mcp_" + o.Seat + "_"
@@ -266,16 +336,24 @@ func lookFetch(ctx context.Context, o lookOpts, now time.Time) lookRead {
 		}
 		c, err := stream.Consumer(ctx, name)
 		if err != nil {
+			if lookTimedOut(err) {
+				r.reader = "opening a consumer: " + lookNoReply
+				return r
+			}
 			continue // gone between the listing and the read
 		}
 		info, err := c.Info(ctx)
 		if err != nil {
+			if lookTimedOut(err) {
+				r.reader = "reading a consumer: " + lookNoReply
+				return r
+			}
 			continue
 		}
 		keeps = append(keeps, kept{name: name, created: info.Created, info: info})
 	}
 	if err := names.Err(); err != nil {
-		r.reader = "listing consumers: " + err.Error()
+		r.reader = "listing consumers: " + lookFailure(err)
 		return r
 	}
 	if len(keeps) == 0 {
@@ -300,7 +378,7 @@ func lookFetch(ctx context.Context, o lookOpts, now time.Time) lookRead {
 			m, err := stream.GetMsg(ctx, seq, jetstream.WithGetMsgSubject(subj))
 			if err != nil {
 				if !errors.Is(err, jetstream.ErrMsgNotFound) {
-					r.reader = fmt.Sprintf("reading %s: %v", subj, err)
+					r.reader = "reading the inbox: " + lookFailure(err)
 				}
 				break
 			}

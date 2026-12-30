@@ -76,6 +76,12 @@ func readAll(f *os.File) ([]byte, error) {
 //
 // A nil option with a nil error is the anonymous connect.
 func natsAuthOption() (nats.Option, error) {
+	return natsAuthOptionReport(func(err error) { fmt.Fprintf(os.Stderr, "director-mcp: %v\n", err) })
+}
+
+// natsAuthOptionReport is natsAuthOption with the caller deciding what happens
+// to a password-file error met while connecting. That error names the file.
+func natsAuthOptionReport(report func(error)) (nats.Option, error) {
 	if creds := os.Getenv("DIRECTOR_NATS_CREDS"); creds != "" {
 		return nats.UserCredentials(creds), nil
 	}
@@ -100,7 +106,7 @@ func natsAuthOption() (nats.Option, error) {
 			// The handler cannot return an error. An empty password makes the
 			// broker refuse the connect, which is the loud outcome; the env
 			// value is not tried.
-			fmt.Fprintf(os.Stderr, "director-mcp: %v\n", err)
+			report(err)
 			return user, ""
 		}
 		return user, pass
