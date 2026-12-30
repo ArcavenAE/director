@@ -149,6 +149,8 @@ preflight	JetStream.KeyValue	1	bucket AGENT_STATE
 preflight	JetStream.Stream	1	AGENT_INBOX
 preflightGlobal	JetStream.KeyValue	1	bucket GLOBAL_PRESENCE
 preflightGlobal	JetStream.Stream	1	GLOBAL_TO_<own>
+preflightGlobalWaiting	Conn.IsConnected	2	no stream (local connection state during the hub wait)
+preflightGlobalWaiting	Conn.StatusChanged	1	no stream (watches for the local connection being lost)
 pullNoWait	Consumer.FetchNoWait	1	AGENT_INBOX, GLOBAL_TO_<own>
 pullNoWait	Msg.DoubleAck	1	AGENT_INBOX, GLOBAL_TO_<own>
 pullNoWait	Msg.Term	1	AGENT_INBOX, GLOBAL_TO_<own>

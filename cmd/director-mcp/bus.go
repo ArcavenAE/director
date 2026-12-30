@@ -333,14 +333,18 @@ func busClosedError(last error) error {
 // unprovisioned or unreachable bus crashes the pane and marvel backs off
 // loudly, rather than the harness starting shimless under --strict-mcp-config
 // with the session reporting running and no presence (finding-166, candidate
-// R-93).
+// R-93). The one thing it waits for is a hub that does not answer yet
+// (preflight_hubwait.go).
 // With the global tier configured it also verifies the hub half through the
 // domain: the presence bucket and this session's own inbox stream. That is the
 // same finding-166 argument one tier up. A supervisor cast with global mode on
 // but no leaf link, or against a hub whose streams were never provisioned,
 // would otherwise come up looking healthy and be unreachable from the director.
 func preflight(ctx context.Context, url string, self Sender, gcfg *globalConfig) error {
-	nc, js, err := dial(url, self)
+	// The ring keeps a local publish refusal, which the hub wait must not
+	// mistake for a hub that does not answer.
+	ring := &violationRing{}
+	nc, js, err := dialConn(url, self, ring, false)
 	if err != nil {
 		return fmt.Errorf("broker unreachable at %s: %w", url, err)
 	}
@@ -354,7 +358,7 @@ func preflight(ctx context.Context, url string, self Sender, gcfg *globalConfig)
 	if gcfg == nil {
 		return nil
 	}
-	return preflightGlobal(ctx, nc, *gcfg)
+	return preflightGlobalWaiting(ctx, nc, *gcfg, ring)
 }
 
 // instanceEntropy is the entropy behind the per-session instance id. It mirrors

@@ -1290,10 +1290,15 @@ func preflightGlobal(ctx context.Context, nc *nats.Conn, cfg globalConfig) error
 	if err != nil {
 		return fmt.Errorf("global JetStream domain %q: %w", cfg.Domain, err)
 	}
-	if _, err := js.KeyValue(ctx, globalPresenceBucket); err != nil {
+	// Each read has its own time, and never more than what ctx has left.
+	kvCtx, kvDone := context.WithTimeout(ctx, preflightHubRequestMax)
+	defer kvDone()
+	if _, err := js.KeyValue(kvCtx, globalPresenceBucket); err != nil {
 		return fmt.Errorf("presence bucket %s missing in domain %q: %w (%s)", globalPresenceBucket, cfg.Domain, err, hubHint(cfg))
 	}
-	if _, err := js.Stream(ctx, cfg.streamName()); err != nil {
+	streamCtx, streamDone := context.WithTimeout(ctx, preflightHubRequestMax)
+	defer streamDone()
+	if _, err := js.Stream(streamCtx, cfg.streamName()); err != nil {
 		return fmt.Errorf("stream %s missing in domain %q: %w (%s)", cfg.streamName(), cfg.Domain, err, hubHint(cfg))
 	}
 	return nil
