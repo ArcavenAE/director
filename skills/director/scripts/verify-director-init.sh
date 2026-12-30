@@ -281,10 +281,10 @@ run_path="$stubs:$pydir:/usr/bin:/bin"
 py_abs="$(env -i PATH="$pydir" python3 -c 'import sys; print(sys.executable)')"   # as given, never its realpath (director ruling 01M88ACQWC, revised)
 sched_fakes() {
   : >"$work/sched.log"; rm -f "$work/cron.store"
-  printf '%s\n' '#!/bin/sh' 'echo "launchctl $*" >>"$SCHED_LOG"' '[ -n "$LAUNCHCTL_FAIL" ] && { echo "launchctl: load failed" >&2; exit 1; }' 'exit 0' >"$stubs/launchctl"
+  printf '%s\n' '#!/bin/sh' 'echo "launchctl $*" >>"$SCHED_LOG"' 'exit 0' >"$stubs/launchctl"
   printf '%s\n' '#!/bin/sh' 'echo "systemctl $*" >>"$SCHED_LOG"' 'exit 0' >"$stubs/systemctl"
   printf '%s\n' '#!/bin/sh' 'echo "crontab $*" >>"$SCHED_LOG"' 'case "$1" in' \
-    '  -l) if [ -n "$CRON_FAIL" ]; then echo "crontab: permission denied" >&2; exit 1; elif [ -f "$CRON_STORE" ]; then cat "$CRON_STORE"; else echo "no crontab for user" >&2; exit 1; fi ;;' \
+    '  -l) if [ -f "$CRON_STORE" ]; then cat "$CRON_STORE"; else echo "no crontab for user" >&2; exit 1; fi ;;' \
     '  -) cat >"$CRON_STORE" ;;' '  *) exit 2 ;;' 'esac' >"$stubs/crontab"
   chmod +x "$stubs/launchctl" "$stubs/systemctl" "$stubs/crontab"
 }
@@ -319,6 +319,11 @@ if [[ "$(uname -s)" == Darwin ]]; then want=com.arcaven.director-tick; else want
 
 # N1: director-init installs no launchd agent and no crontab entry, --yes or not; scheduled work is a marvel
 # scheduled role (.claude/rules/no-launchd-or-cron.md in the orchestrator).
+# says_older_entries OUT: the advice names both older entries, unloads the agent before deleting its plist,
+# and claims neither is there.
+says_older_entries() {
+  [[ "$1" == *"if an older version installed"*'launchctl bootout gui/$(id -u)/com.arcaven.director-tick'*"delete"*"com.arcaven.director-tick.plist"* && "$1" == *"crontab line marked # director-tick"* ]]
+}
 for kind in launchd cron; do
   fresh; sched_fakes; run -- --entry-role builder; printf '0 3 * * * /usr/bin/true\n' >"$work/cron.store"; : >"$work/sched.log"
   c0="$(sum_of "$work/cron.store")"; p0="$(sum_of "$prof")"
@@ -328,13 +333,16 @@ for kind in launchd cron; do
   [[ "$out" == *"marvel scheduled role"* ]] || miss "N1 the $kind refusal names a marvel scheduled role as the way to schedule it: $out"
   run "${senv[@]}" -- --schedule --scheduler "$kind"
   [[ $rc -eq 0 && "$out" != *"pass --yes"* ]] || miss "N2 the printed $kind entry does not offer --yes: rc=$rc out=$out"
-  if [[ "$kind" == launchd ]]; then old_entry=com.arcaven.director-tick.plist; else old_entry='# director-tick'; fi
-  [[ "$out" == *"older version stays active"*"remove it"*"$old_entry"* ]] \
-    || miss "N3 the printed $kind result says an older install stays active and must be removed: $out"
+  says_older_entries "$out" || miss "N3 the printed $kind result says how to remove an older launchd or cron entry, unload before delete: $out"
   run "${senv[@]}" -- --schedule --scheduler "$kind" --yes
-  [[ "$out" == *"older version stays active"*"remove it"*"$old_entry"* ]] \
-    || miss "N3 the $kind refusal says an older install stays active and must be removed: $out"
+  says_older_entries "$out" || miss "N3 the $kind refusal says how to remove an older launchd or cron entry, unload before delete: $out"
 done
+
+# N4: a mistyped --scheduler with --yes is refused and gets no advice for one kind only
+fresh; sched_fakes; run -- --entry-role builder; : >"$work/sched.log"
+run "${senv[@]}" -- --schedule --scheduler systemd --yes
+{ [[ $rc -eq 1 && ! -s "$work/sched.log" && ! -d "$home/Library" ]] && says_older_entries "$out"; } \
+  || miss "N4 an invalid --scheduler with --yes is refused and names both older entries: rc=$rc out=$out"
 
 # S7: a plain init, with or without --yes, never touches a scheduler and leaves scheduler at none
 fresh; sched_fakes; run "${senv[@]}" -- --entry-role builder --yes
