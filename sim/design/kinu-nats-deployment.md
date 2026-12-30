@@ -1,5 +1,7 @@
 # I-510: how hub-host runs, supervises and observes its two NATS servers
 
+In this document, hub-host runs the global hub; leaf-a and leaf-b are hosts that link to it.
+
 Status: design and plan for review, 2026-11-16. Docs only. Nothing here
 changes a live server. Every live change on hub-host waits for the operator's
 approval of a cutover window (section 7, phase 3). Candidate requirements are

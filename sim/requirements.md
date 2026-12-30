@@ -1575,19 +1575,20 @@ check, and the two are kept separate for now; they are not always the same.
 Operator ruling 2026-09-26. Reviews run cross-account (arcavenai on
 arcaven-authored PRs and the reverse) even when the review cannot enable a merge.
 When an approval will not count on GitHub (the reviewer's identity authored the
-PR, or the repo requires a code owner or team the reviewer is not in, as a pull
-request in another organization's repository did), the verdict line says so ("PAPER APPROVAL: merge recommended, not
-counting") and director hands it to the operator instead of attempting a merge.
-*Earned by: a pull request in another organization's repository blocked REVIEW_REQUIRED under an
-arcavenai approval;
+PR, or the repo requires a code owner or team the reviewer is not in, as happened
+with one pull request), the verdict line says so ("PAPER APPROVAL: merge
+recommended, not counting") and director hands it to the operator instead of attempting a merge.
+*Earned by: a pull request blocked REVIEW_REQUIRED under an arcavenai approval;
 director#89/#90 arcavenai-authored.*
 *Amendment: operator ruling 2026-10-05, item 5: GitHub's approval to merge and a recommendation to merge are separate, and they are not always the same. There is always a second reviewer, even when the same GitHub identity is involved, and the reviewer role does not write the code. Multi-model review is planned. For now, the fleet's review and recommendation (including approving in GitHub when possible) are kept apart from GitHub's requirements to merge.*
 *Source: RULED. Cross-refs R-02 (authority is explicit).*
 
 **R-148 (RULED) · director never merges on a draft GATE, and keeps a drafts lane.**
 (Amended, RULED 2026-10-06 and 2026-11-19.) "Non-author" in R-147 means a reviewer role that did
-not write the change, and the same GitHub identity qualifies; the merge guard's non-author approval is from a GitHub identity other than the author's. Operator ruling 2026-09-26, adopting the draft-first PR flow for another
-organization's shared repositories. Builders open drafts; the GATE line carries a stage (draft or
+not write the change, and the same GitHub identity qualifies; the merge guard's non-author approval is from a GitHub identity other than the author's.
+Operator ruling 2026-09-26, adopting the draft-first PR flow for the shared
+repositories that ruling names. Builders open drafts; the GATE line carries a
+stage (draft or
 ready); the author marks ready once an arcaven or arcavenai review, from a
 reviewer or architect seat, has passed or recommended the PR at its current
 head; a passing COMMENT counts, and a non-author GitHub approval is not
@@ -1648,11 +1649,12 @@ it never downgrades to a skip.
 *Source: OBSERVED. Cross-refs R-148.*
 
 **R-153 (RULED) · operator merge exclusions are enforced before any merge.**
-Operator ruling 2026-09-26: no pull request in one named repository of
-another organization that carries a component-updater label
-is merged, by director or by any seat, whatever its review or CI state.
-Director holds operator-declared exclusions (by repo and label) as data,
-checks them before every merge, and restates them in any brief that could lead
+Operator ruling 2026-09-26: no pull request that carries a component-updater
+label, in the repository that ruling names, is merged, by director or by any
+seat, whatever its review or CI state.
+Director holds operator-declared exclusions (by repo and label) as data, where
+that repository is identified, checks them before every merge, and restates
+them in any brief that could lead
 a seat to merge there.
 *Earned by: the operator's ruling; relayed to every supervisor on both
 clusters and acknowledged.*
@@ -1924,8 +1926,8 @@ a view the operator never saw.
 
 **R-176 (OBSERVED) · director's own text bound for a public repo passes the same
 token scan as a seat's.** Director routed the token scan requirement to
-every seat, then twice composed text for a public destination without running
-that scan; a supervisor caught the second. Text director composes for a public
+every seat, and a supervisor then caught a draft of director's own that the
+scan would have stopped. Text director composes for a public
 destination runs through the same scan before it is sent or published.
 *Earned by: O-30q, O-31i.*
 *Source: OBSERVED. Cross-refs R-131.*
@@ -1990,7 +1992,7 @@ operator's own hand. Director needs a way to turn a ruling into a scoped,
 verifiable grant at the receiver: a signed envelope, a permission rule the
 operator issues, or a documented hand-off to the operator's pane. Director
 must not word a relay so that it passes a classifier (no-control-bypass).
-*Amendment, operator ruling 2026-11-12: the retry and reword clauses above are withdrawn; this requirement no longer says anything about retrying after a denial.*
+*Amendment, operator ruling 2026-11-12: the retry and reword clauses above are withdrawn; this requirement no longer says anything about retrying or rewording after a denial.*
 R-184 (RULED 2026-10-05) records what director may do when a relayed grant is
 refused at the target seat.
 *Earned by: O 2026-10-04e, O 2026-10-05f.*
@@ -2029,10 +2031,10 @@ majordomo adjudication and authorization of the request. One plain retry is
 allowed only after a named transient cause (rate limit, timeout); after a policy
 denial, any retry is a bypass. R-181's rule
 stands: director must not word a relay so that it passes a classifier.
-*Amendment, operator ruling 2026-11-12: the retry and reword clauses above, and the item 8 allowance to re-send a refused grant as an inject, are withdrawn; this requirement no longer says anything about retrying after a denial.*
+*Amendment, operator ruling 2026-11-12: the retry and reword clauses above, and the item 8 allowance to re-send a refused grant as an inject, are withdrawn; this requirement no longer says anything about retrying or rewording after a denial.*
 *Amendment: operator ruling 2026-10-05, item 8: option 8 (a) 1, amended so that director may attempt or request the relayed grant as a marvel inject that carries it to the target seat when it is first refused. The inject includes a reference to the nonrepudiation message from director, which can be verified; marvel may require that reference in the future (future majordomo adjudication and authorization of the request).*
 *The retry sentence is clause 1 of option 8a (a) as put to the operator: one plain retry is allowed only after a named transient cause (rate limit, timeout). Clause 2 of that option (after a policy denial, any retry is a bypass) is recorded on the operator's later answer, 2026-10-06, to Q2, which agreed to go ahead. Reading that answer as accepting clause 2 is director's mapping, not the operator's words.*
-*Ruling, 2026-10-06, on item 8b (who may issue an act-worthy emergency verdict): the supervisor within its scope of authority, the majordomo (a future cluster feature), and the director seat; not human only. This corrects the earlier reading of "the director (C)" that mokuzai flagged.*
+*Ruling, 2026-10-06, on item 8b (who may issue an act-worthy emergency verdict): the supervisor within its scope of authority, the majordomo (a future cluster feature), and the director seat; not human only. This corrects the earlier reading of "the director (option C)" that mokuzai flagged.*
 *Earned by: the four relayed rulings denied at the receiving seat (R-181).*
 *Source: RULED 2026-10-05. Cross-refs R-181, R-05, R-95.*
 
@@ -2130,10 +2132,9 @@ director writes is stamped by the clock when it is written.
 
 **R-193 (OBSERVED) · an operator step arrives as one runnable script whose
 author has already run its check.** Director forwarded a path to an 89-line
-prose runbook of about 30 commands with checks to compare by eye. It
-could not be run as given, and the operator had already ruled out typing
-commands by hand. The scripts that replaced
-prose then failed in three ways. One was sourced instead of executed and exited
+prose runbook of about 30 commands with checks to compare by eye. The operator
+asked how to run it, and had said earlier that night that they would not type
+commands by hand. The scripts that replaced prose then failed in three ways. One was sourced instead of executed and exited
 the operator's shell. One edited a YAML file, showed a diff, never parsed the
 result, and committed an invalid file. One reached the operator without its
 author running its read-only check, and stopped at a pre-check that misread a
@@ -2432,7 +2433,7 @@ ticket's owner), and a second actor sees the claim instead of repeating the act.
 *Source: OBSERVED. Cross-refs R-54, R-140 (multi-instance study).*
 
 **R-215 (OBSERVED) · the operator's answer closes the question.** The operator
-stated a fact (a setting was already in place); a tool that could not
+stated a fact about an account's setup; a tool that could not
 read the console came back UNKNOWN, and director turned that back into an
 operator ask in two statuses. Separately, director repeated a seat's premise
 flag twice after the operator had asked for the ticket, so the operator had to
@@ -2795,7 +2796,7 @@ had a license; the operator's purpose was to pilot the process itself, so the
 recommendation served the wrong objective, and director relayed it and the
 operator's quick pick before that was caught. Later, director presented a design
 idea's month-old open question (whether a notice and policy existed) as a
-precondition for the work. They existed, and the operator ruled that the
+precondition for the work. They existed, and the operator corrected that: the
 question should not have held the work. Before director names something as a blocker or recommends
 skipping a step, it restates the purpose the requester gave and shows the
 recommendation still serves it, and it treats a question copied from a document
@@ -3101,8 +3102,8 @@ item is promoted on two or more recorded instances, or on an operator ruling.
     observation (O-2087). finding-director-a53a (standing duties have no cue)
     names the mechanism.
   - R-115 and R-195: asked "who is not busy?", director answered from presence
-    flags and CPU; the operator ruled that the
-    work queue is the source for that. No machine-readable queue exists; 4 of 6 supervisors
+    flags and CPU; the operator pointed to the
+    work queue as the source for that. No machine-readable queue exists; 4 of 6 supervisors
     answered a QUERY within 3 minutes (O-2084, 2026-10-16).
   - R-194 and R-195: the research-supervisor sat on the harness "Teach auto
     mode" menu from about 18:5xZ; doorbells landed above it and its cue fired 7

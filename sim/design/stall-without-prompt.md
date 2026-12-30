@@ -42,7 +42,7 @@ this repo, so the case is restated here). Four failures, one plan:
    hours passed in silence until the operator asked. A second instance
    happened the same day: 01M9SBMWZS was resent as 01M9TF3Z3X FOR the
    successor seat.
-3. **External waits held only in prose.** Two PRs in another organization's repository
+3. **External waits held only in prose.** Two PRs outside this repo
    passed review at head and then waited on a human merge. The only record
    of the wait was a seat handoff note, so they never reached the operator's
    list, and director later reported them as unreviewed.
@@ -71,6 +71,8 @@ Under all four: nothing works a follow-up unless a human prompts.
 
 One command each, run 2026-12-14 between 14:32Z and 14:45Z on kinu, read-only.
 Director code read at `240729f`.
+
+In this table `<n1>` and `<n2>` are the numbers of the two PRs.
 
 | # | claim | command | result |
 |---|---|---|---|

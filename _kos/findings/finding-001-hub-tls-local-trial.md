@@ -1,6 +1,6 @@
 # finding-001: server TLS on the global hub, proven on a scratch hub; the live cutover is one hub restart plus one leaf reload
 
-Host names, addresses and key file paths in this record are example values; the measurements are unchanged.
+In this record, hub-host is the host that runs the hub, leaf-a is a host that links to it, and 192.0.2.10 is the hub's address. Names are examples, and angle brackets mark a value to fill in. The measurements are as taken.
 
 - **Date:** 2026-09-15
 - **Probe:** bd `aae-orc-4vx98` (bring TLS forward onto the interim hub); the instrument is `probe/nats-global-tier/verify-global-tls.sh`
@@ -53,14 +53,14 @@ Hub, both listeners. The paths are absolute on purpose: nats-server substitutes 
 ```
 tls {
   cert_file: "/Users/<operator>/.director/nats-global/tls/hub.pem"
-  key_file:  "<the key file>"
+  key_file:  "<absolute path to the hub TLS key file>"
   timeout: 2
 }
 leafnodes {
   listen: 0.0.0.0:7442
   tls {
     cert_file: "/Users/<operator>/.director/nats-global/tls/hub.pem"
-    key_file:  "<the key file>"
+    key_file:  "<absolute path to the hub TLS key file>"
     timeout: 2
   }
 }
@@ -161,7 +161,7 @@ Superseded on 2026-09-16 by finding-002 section 3: the CA and the hub certificat
  http: 127.0.0.1:8242
 +tls {
 +  cert_file: "<H>/.director/nats-global/tls/hub.pem"
-+  key_file: "<the key file>"
++  key_file: "<absolute path to the hub TLS key file>"
 +  timeout: 2
 +}
  jetstream {
@@ -171,7 +171,7 @@ Superseded on 2026-09-16 by finding-002 section 3: the CA and the hub certificat
    listen: 0.0.0.0:7442
 +  tls {
 +    cert_file: "<H>/.director/nats-global/tls/hub.pem"
-+    key_file: "<the key file>"
++    key_file: "<absolute path to the hub TLS key file>"
 +    timeout: 2
 +  }
 ```
@@ -186,7 +186,7 @@ The live file is also behind the repo template on the `STREAM.MSG.DELETE` grants
 4. Verify, in this order:
    - `curl -s 127.0.0.1:8242/varz | jq '{tls_required, leaf: .leaf.tls_required}'` shows both `true`.
    - `curl -s 127.0.0.1:8242/leafz | jq '.leafs[].name'` lists `leaf-a` within a second or two of leaf-a's side being done.
-   - `nats -s tls://127.0.0.1:4242 --tlsca ~/.director/nats-global/tls/ca.pem --nkey <the key file> stream ls` shows the three streams with their message counts as before.
+   - `nats -s tls://127.0.0.1:4242 --tlsca ~/.director/nats-global/tls/ca.pem --nkey "<hub admin NKey file>" stream ls` shows the three streams with their message counts as before.
    - `curl -s '127.0.0.1:8242/connz?state=closed' | jq '.connections[-1].tls_version'` shows `1.3` for that CLI connection.
 5. From leaf-a, the leaf-a operator runs `HUB_CA=~/.director/nats/hub-ca.pem probe/nats-global-tier/verify-global-shim.sh`; 14 of 14 as before the change.
 

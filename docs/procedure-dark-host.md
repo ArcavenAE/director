@@ -1,5 +1,7 @@
 # When a host's seats go dark on the director bus
 
+In this procedure, leaf-a is a host that links to the global hub.
+
 On 2026-11-28 leaf-a's seats dropped off the director bus and stayed off after the bus came back. Recovery was worked out by hand, one seat at a time. This procedure gives the next outage an order to check things in and a rule for which recovery to use on each seat. It also separates the steps that belong in code from the steps a runbook can carry, so the code fixes can retire runbook steps one at a time.
 
 Line numbers: director's are at 5354503 (main when this was written) and marvel's at 6bcedac2; nats.go's are at v1.55.0. They drift as those files change, so read them at the named revision.

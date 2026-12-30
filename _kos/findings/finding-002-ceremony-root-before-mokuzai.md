@@ -1,6 +1,6 @@
 # finding-002: the trial root does not ship; a ceremony root replaces it before the leaf-a cutover
 
-Host names, addresses and key file paths in this record are example values; the measurements are unchanged.
+In this record, hub-host is the host that runs the hub, leaf-a is a host that links to it, and 192.0.2.10 is the hub's address. Names are examples, and angle brackets mark a value to fill in. The measurements are as taken.
 
 - **Date:** 2026-09-16
 - **Probe:** the marvel CA party (`_bmad-output/party-mode/marvel-ca-shape-2026-09-16/report.md`, section 6, part 1 items 1 and 2), commissioned after director#42 merged; bd `aae-orc-4vx98` REMAINING. Instruments: `hub/ca-ceremony.sh` in rehearsal mode and `verify-global-tls.sh` with `TLS_DIR`.
@@ -45,7 +45,7 @@ Nothing below has been applied. The operator gates the ceremony and the flip; th
 
 **Preconditions (replace finding-001 6.2)**
 
-1. On hub-host: `probe/nats-global-tier/hub/hub-csr.sh`. Writes the key file (0600, stays) and `hub.csr`. Check the SAN it prints carries `IP Address:192.0.2.10`.
+1. On hub-host: `probe/nats-global-tier/hub/hub-csr.sh`. Writes `<hub TLS key file>` (0600, stays) and `hub.csr`. Check the SAN it prints carries `IP Address:192.0.2.10`.
 2. The operator, at a terminal, with the two labelled volumes mounted: `ca-ceremony.sh init --csr ~/.director/nats-global/tls/hub.csr --copy /Volumes/<one> --copy /Volumes/<two>` (CEREMONY.md). Passphrase typed twice. Eject and put the volumes away.
 3. Check what the ceremony left on hub-host, once, for the record:
    ```sh
@@ -56,7 +56,7 @@ Nothing below has been applied. The operator gates the ceremony and the flip; th
    ```
    The issuer is `CN=director fleet root 2026`, not `TRIAL` and not `REHEARSAL`; the expiry is about 825 days out; the SAN carries the LAN IP.
 4. Ship `ca.pem` to leaf-a (public material; any channel), to `~/.director/nats/hub-ca.pem`. The leaf-a operator runs `shasum -a 256 ~/.director/nats/hub-ca.pem` and the digest matches step 3. A mismatch stops here.
-5. On leaf-a, the broker conf must already have a durable home. Measured 2026-09-16: the running broker is started with `-c <an ephemeral per-session directory>/nats-leaf-a.conf`, and `store_dir` and `logfile` point into the same directory, so there is no file for step 6 to back up and nothing for the 6.6 rollback to restore. The leaf-a operator relocates conf, store and log under `~/.director/nats/` and restarts the broker once, before the window, not inside it. The leaf seed is already durable in the key file and still reaches the broker only as `$DIRECTOR_LEAF_NKEY`.
+5. On leaf-a, the broker conf must already have a durable home. Measured 2026-09-16: the running broker is started with `-c <an ephemeral per-session directory>/nats-leaf-a.conf`, and `store_dir` and `logfile` point into the same directory, so there is no file for step 6 to back up and nothing for the 6.6 rollback to restore. The leaf-a operator relocates conf, store and log under `~/.director/nats/` and restarts the broker once, before the window, not inside it. The leaf seed is already durable in `<leaf NKey seed file>` and still reaches the broker only as `$DIRECTOR_LEAF_NKEY`.
 6. Backups: `cp ~/.director/nats-global/nats-server.conf ~/.director/nats-global/nats-server.conf.pre-tls` on hub-host; the same for leaf-a's broker conf, which step 5 has made possible.
 7. Agree the time and the 5-minute backout deadline (finding-001 6.2).
 
@@ -73,7 +73,7 @@ Nothing below has been applied. The operator gates the ceremony and the flip; th
  http: 127.0.0.1:8242
 +tls {
 +  cert_file: "<H>/.director/nats-global/tls/hub.pem"
-+  key_file: "<the key file>"
++  key_file: "<absolute path to the hub TLS key file>"
 +  timeout: 2
 +}
  jetstream {
@@ -83,7 +83,7 @@ Nothing below has been applied. The operator gates the ceremony and the flip; th
    listen: 0.0.0.0:7442
 +  tls {
 +    cert_file: "<H>/.director/nats-global/tls/hub.pem"
-+    key_file: "<the key file>"
++    key_file: "<absolute path to the hub TLS key file>"
 +    timeout: 2
 +  }
 ```
@@ -104,9 +104,9 @@ Nothing below has been applied. The operator gates the ceremony and the flip; th
 curl -s 127.0.0.1:8242/varz | jq '{tls_required, leaf: .leaf.tls_required}'     # both true
 curl -s 127.0.0.1:8242/leafz | jq '.leafs[].name'                                  # "leaf-a"
 nats -s tls://127.0.0.1:4242 --tlsca ~/.director/nats-global/tls/ca.pem \
-  --nkey <the key file> stream ls                          # the three streams, counts as before
+  --nkey "<hub admin NKey file>" stream ls                          # the three streams, counts as before
 nats -s tls://127.0.0.1:4242 --tlsca <any other CA, e.g. a tls-mint.sh trial> \
-  --nkey <the key file> account info                       # refused: the hub serves the ceremony root, nothing else
+  --nkey "<hub admin NKey file>" account info                       # refused: the hub serves the ceremony root, nothing else
 grep -c ' sign ' ~/.director/nats-global/tls/ceremony.log                          # 1: the served hub.pem is the logged signature
 ```
 

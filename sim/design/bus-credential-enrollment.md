@@ -46,7 +46,7 @@ party.
 ## 3. The flow
 
 **E0. Mint (hub operator, hub-host).** `nats auth nkey gen user` for the NKey user
-`leaf-<cluster>` (the cluster label), staging the seed in the key file at the standard
+`leaf-<cluster>` (the cluster label), staging the seed in `leaf-<cluster>.nk` at the standard
 operator-side path, mode 0600.
 The operator ruled on where leaf seeds rest (I-511, V6, relayed by director, correction
 entry R-6586): keeping the credential file on disk is allowed for now, with a bd ticket
@@ -68,12 +68,12 @@ Symmetric consent: the owner can `marvel keys revoke <fp>` at any time.
 Nothing secret moves in this step.
 
 **E2. Push (operator, hub-host).**
-`marvel --cluster <cluster> credential put bus/leaf --kind nats-nkey-seed --stdin < <the key file>`.
+`marvel --cluster <cluster> credential put bus/leaf --kind nats-nkey-seed --stdin < "<leaf NKey seed file>"`.
 The seed travels inside the SSH session, lands in the remote daemon's Store
 as a `Credential` with `Persist: false`, and is acknowledged with its
 metadata only. The daemon emits `credential.put` on the events ring with the
 caller's key fingerprint and the credential name, never the value. Once the push is
-acknowledged, the staged key file is removable: the
+acknowledged, the staged `leaf-<cluster>.nk` is removable: the
 daemon holds no seed path, and the Store value read into `DIRECTOR_LEAF_NKEY` at
 broker start is the whole story.
 
