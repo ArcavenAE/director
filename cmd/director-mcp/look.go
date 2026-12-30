@@ -196,7 +196,7 @@ func readCleared(dir string) (map[string]lookCleared, string) {
 const (
 	lookLoginRefused  = "the broker refused the login"
 	lookLoginUnusable = "the login is not usable: check DIRECTOR_NATS_CREDS (a readable credentials file with a usable seed), or DIRECTOR_NATS_USER and DIRECTOR_NATS_PASS_FILE (a regular file with no group or other permission bits)"
-	lookNoReply       = "no reply from the broker before the time limit (the login may not be allowed to subscribe to its reply inbox)"
+	lookNoReply       = "no reply from the broker before the time limit (the login may not be allowed to send the request or to hear the reply)"
 	lookNoConnect     = "cannot connect to the broker: "
 )
 

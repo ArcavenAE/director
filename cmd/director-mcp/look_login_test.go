@@ -346,26 +346,33 @@ func fakeBroker(t *testing.T, onAccept func(), serverErr string) string {
 	return "nats://" + l.Addr().String()
 }
 
-// A credentials file that opens but holds no seed is an unusable login. The
-// library's error for it names the file.
+// A credentials file that opens but holds no seed is an unusable login, and so
+// is a directory named as one. The library's error for the first names the file.
 func TestLookKeepsAMalformedCredentialsPathOutOfTheDigest(t *testing.T) {
-	noLoginEnv(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	url, _ := startLoginBroker(t, ctx)
-	creds := filepath.Join(t.TempDir(), "zz-malformed.creds")
-	if err := os.WriteFile(creds, []byte("not a credentials file\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("DIRECTOR_NATS_CREDS", creds)
-	var code int
-	var d, errb string
-	stderr := processStderr(t, func() { code, d, errb = lookAt(t, ctx, url) })
-	if line := readerLine(d); code != 1 || !strings.Contains(line, "the login is not usable") {
-		t.Errorf("exit %d, reader line %q; want exit 1 and an unusable login", code, line)
-	}
-	if out := d + errb + stderr; strings.Contains(out, "zz-malformed") {
-		t.Errorf("the output carries the path: %q", out)
+	for name, make := range map[string]func(path string) error{
+		"no seed":   func(p string) error { return os.WriteFile(p, []byte("not a credentials file\n"), 0o600) },
+		"directory": func(p string) error { return os.Mkdir(p, 0o700) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			noLoginEnv(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			url, _ := startLoginBroker(t, ctx)
+			creds := filepath.Join(t.TempDir(), "zz-malformed.creds")
+			if err := make(creds); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("DIRECTOR_NATS_CREDS", creds)
+			var code int
+			var d, errb string
+			stderr := processStderr(t, func() { code, d, errb = lookAt(t, ctx, url) })
+			if line := readerLine(d); code != 1 || !strings.Contains(line, "the login is not usable") {
+				t.Errorf("exit %d, reader line %q; want exit 1 and an unusable login", code, line)
+			}
+			if out := d + errb + stderr; strings.Contains(out, "zz-malformed") {
+				t.Errorf("the output carries the path: %q", out)
+			}
+		})
 	}
 }
 
