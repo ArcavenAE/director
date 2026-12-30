@@ -1,0 +1,94 @@
+# kos validate on every pull request and each push to main.
+#
+# The knowledge graph under _kos/ can be malformed (schema, edge types,
+# confidence directories) with no check noticing. `kos validate` is a structural
+# check, so it may gate; it reads no health or velocity number. Whether this
+# becomes a required check is a repository setting, and this file does not make
+# it one.
+#
+# kos is built from source at a pinned commit with the 1.89 toolchain and
+# `--locked`, because a release asset pinned here would later be pruned. A bump
+# changes the checkout ref and the cache key beside it.
+name: kos validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  kos-validate:
+    name: kos validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The built binary is cached under the kos commit plus the compiler, so a hit
+      # skips the kos checkout, the toolchain install and the build. The key holds
+      # the kos-bin prefix so the earlier entry (a target directory built under a
+      # different key) is never restored.
+      - name: Restore the built kos binary
+        id: kos-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/kos-bin
+          key: kos-bin-${{ runner.os }}-${{ runner.arch }}-69d7b010a968c1a509060a2ed3bc182895fb25dc-rust-1.89.0
+
+      - name: Checkout kos at the pinned commit
+        if: steps.kos-cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ArcavenAE/kos
+          ref: 69d7b010a968c1a509060a2ed3bc182895fb25dc
+          path: kos-src
+          persist-credentials: false
+
+      # The StepSecurity-maintained Rust actions need a subscription on a private
+      # repository, so the toolchain comes from the rustup on the runner image.
+      - name: Install the Rust toolchain
+        if: steps.kos-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.89.0 --profile minimal
+          rustup default 1.89.0
+          rustc --version
+
+      - name: Build kos
+        if: steps.kos-cache.outputs.cache-hit != 'true'
+        working-directory: kos-src
+        env:
+          # kos-src carries a rust-toolchain.toml that says "stable", and rustup
+          # reads it before the default toolchain; this variable outranks it.
+          RUSTUP_TOOLCHAIN: 1.89.0
+        run: |
+          set -euo pipefail
+          rustc --version
+          cargo build --release --locked
+          mkdir -p "${RUNNER_TEMP}/kos-bin"
+          cp target/release/kos "${RUNNER_TEMP}/kos-bin/kos"
+
+      - name: Put kos on the path
+        run: |
+          set -euo pipefail
+          echo "${RUNNER_TEMP}/kos-bin" >> "${GITHUB_PATH}"
+          "${RUNNER_TEMP}/kos-bin/kos" --version
+
+      - name: Validate the knowledge graph
+        run: kos validate
