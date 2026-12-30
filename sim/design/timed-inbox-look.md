@@ -142,8 +142,9 @@ What changes with the move:
   failed run is enough. Both are marvel events, not notifications.
 - **What a run leaves behind.** marvel reclaims the pane of a finished
   headless run, so its output is gone. A failed read is explained in the
-  digest. A bad argument, a failed write or a missing `look.sb` leaves only
-  the exit status, and an old digest.
+  digest. A bad argument or a missing `look.sb` leaves the old files. A
+  failed write leaves the files written before it new and the rest old.
+  Either way only the exit status tells marvel.
 - **What it depends on.** A stopped daemon stops the look. After a reboot
   nothing runs until the daemon does.
 
