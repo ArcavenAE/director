@@ -25,12 +25,15 @@ mkdir -p "$DIRECTOR_PHASE0_STORE" "$DIRECTOR_PHASE0_HOME/log"
 # whose include is missing. Where there is none, create it empty (never over an
 # existing file or link). An empty file is said on every start, so a host that
 # lost its file does not come back unlinked in silence.
+# Only for the checked-in config: a host with its own is not touched.
 leaf="$here/leaf-kinu.conf"
-if [[ ! -e "$leaf" && ! -L "$leaf" ]]; then
-  ( umask 077; : > "$leaf" )
-fi
-if [[ -f "$leaf" && ! -s "$leaf" ]]; then
-  echo "start.sh: $leaf is empty, so the broker starts with no hub link" >&2
+if [[ -z "${DIRECTOR_PHASE0_CONF:-}" ]]; then
+  if [[ ! -e "$leaf" && ! -L "$leaf" ]]; then
+    ( umask 077; : > "$leaf" )
+  fi
+  if [[ -f "$leaf" && ! -s "$leaf" ]]; then
+    echo "start.sh: $leaf is empty, so the broker starts with no hub link" >&2
+  fi
 fi
 
 # Provision the inbox stream once the server answers, so a restart applies the
