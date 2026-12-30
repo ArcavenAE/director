@@ -431,11 +431,56 @@ elif [[ -z "${DIRECTOR_CUE+x}" && "$GROLE" == supervisor ]]; then
   done
   [[ -z "$cue_headless" ]] && cue_how="default for supervisor casts"
 fi
+# A cue seat starts at the development-channels prompt (below), and only dismiss-devch can
+# answer it. Where the helper cannot be armed (no helper beside this launcher, no tmux pane,
+# no tmux), the seat would wait for a person (I-1059), so it starts with the cue off instead.
+# That is a degraded seat, never a quiet one: the spawn line says so and one countable line
+# goes to the spawn log, so a sweep finds it without reading panes.
+devch_arm=""
+devch_degraded=""
+devch_why=""
+if [[ -n "$cue_how" ]]; then
+  # An installed launcher is a symlink into lib/cast-launch/<sha>/, where the helper sits beside it.
+  devch_src="${BASH_SOURCE[0]}"
+  while [[ -L "$devch_src" ]]; do
+    devch_t="$(readlink "$devch_src")"
+    if [[ "$devch_t" == /* ]]; then devch_src="$devch_t"; else devch_src="$(dirname "$devch_src")/$devch_t"; fi
+  done
+  devch="$(cd "$(dirname "$devch_src")" && pwd)/dismiss-devch"
+  if [[ -x "$devch" && -n "${TMUX_PANE:-}" && -n "${TMUX:-}" ]] && command -v tmux >/dev/null 2>&1; then
+    devch_log="$(dirname "$spawn_log")/devch-$DIRECTOR_AGENT_ID.log"
+    devch_failed="$(dirname "$spawn_log")/devch-failed.log"
+    mkdir -p "$(dirname "$devch_log")" 2>/dev/null || true
+    # Armed means devch-failed.log exists, empty until a helper gives up, so a missing file means no launcher writing to
+    # this directory has armed (director#864). The file is shared, so its presence says only that some launcher
+    # here armed; the launch banner's note says whether this launch did. An append open creates it and never
+    # truncates the lines already there. The helper starts only if both opens succeed: its own log, opened
+    # once on descriptor 8 and handed to the helper, so no second open of the path can fail after the banner
+    # says armed; it is checked first so a failure creates no devch-failed.log. Then the shared file.
+    if ! { exec 8>>"$devch_log"; } 2>/dev/null; then
+      devch_why="helper log not opened"
+    elif : >>"$devch_failed" 2>/dev/null; then
+      devch_arm=1
+    else
+      devch_why="failed log not created"
+      exec 8>&-
+    fi
+  else
+    devch_why="it needs dismiss-devch beside this launcher, a tmux pane and tmux on PATH"
+  fi
+  if [[ -z "$devch_arm" ]]; then
+    devch_degraded="$cue_how"
+    cue_how=""
+  fi
+fi
 if [[ -n "$cue_how" ]]; then
   cue_env=',"DIRECTOR_CUE":"1"'
   cue_args=(--dangerously-load-development-channels server:director)
   cue_note=", channel cue ON ($cue_how)"
 else
+  if [[ -n "$devch_degraded" ]]; then
+    cue_note=", channel cue OFF (asked for by $devch_degraded; started without it so no startup prompt waits)"
+  fi
   # The shim turns the cue on when DIRECTOR_CUE is unset, so a seat launched
   # without the channel must be told 0 outright, or it is cued on a channel it
   # never bound (director#719). The launcher decides once; the shim follows.
@@ -556,6 +601,37 @@ set -- ${passthrough[@]+"${passthrough[@]}"}
 TWIN_CWD="${TWIN_CWD:?cast-launch: set TWIN_CWD to a directory the harness trusts on THIS host; there is no default, so a wrong same-named path cannot launch a session in the wrong place silently}"
 cd "$TWIN_CWD" || { refuse "cast-launch: cannot cd to $TWIN_CWD (set TWIN_CWD to a trusted workspace)"; }
 
+# A folder the host has not trusted stops the seat at claude's "Is this a project you created
+# or one you trust?" dialog until a person answers (I-1059). This launcher neither answers it
+# nor writes trust: trusting a folder is the operator's call. Where the host's own record
+# (CLAUDE_CONFIG_DIR/.claude.json, else HOME/.claude.json) exists and shows no accepted trust for this folder or a parent, refuse
+# with a plain error. No readable record is unknown, so the launch goes on as before.
+trust_note=""
+trust_rec="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+if [[ -z "${CR_DIR:-}" && ! -r "$trust_rec" ]]; then
+  trust_note=", trust not checked: no host record"
+fi
+if [[ -z "${CR_DIR:-}" && -r "$trust_rec" ]]; then
+  if ! python3 -I - "$trust_rec" "$(pwd -P)" <<'PY'
+import json, os, sys
+try:
+    projects = json.load(open(sys.argv[1])).get("projects", {})
+except Exception:
+    sys.exit(0)   # unreadable record: unknown, not untrusted
+p = sys.argv[2]
+while True:
+    if isinstance(projects.get(p), dict) and projects[p].get("hasTrustDialogAccepted") is True:
+        sys.exit(0)
+    if p == os.path.dirname(p):
+        sys.exit(1)
+    p = os.path.dirname(p)
+PY
+  then
+    twin_real="$(pwd -P)"
+    refuse "cast-launch: $twin_real is not trusted on this host (no accepted trust for it or a parent in the host's claude record); not starting the harness, because the seat would wait at the trust dialog. Trusting a folder is the operator's call. To trust it, run: cd $(printf %q "$twin_real") && claude, choose \"Yes, I trust this folder\", then exit claude and cast again."
+  fi
+fi
+
 # Pre-flight the bus before the harness starts (finding-166, candidate R-93):
 # the shim as an MCP server exits nonzero on an unreachable or unprovisioned
 # broker, but --strict-mcp-config lets claude start without it, and the session
@@ -669,39 +745,18 @@ fi
 # codes the helper documents and are not written. Exit 1 also covers a trust or login screen. A seat with no cue starts no
 # helper, and its launch and spawn lines are unchanged.
 devch_note=""
-if [[ -n "$cue_how" ]]; then
-  # An installed launcher is a symlink into lib/cast-launch/<sha>/, where the helper sits beside it.
-  devch_src="${BASH_SOURCE[0]}"
-  while [[ -L "$devch_src" ]]; do
-    devch_t="$(readlink "$devch_src")"
-    if [[ "$devch_t" == /* ]]; then devch_src="$devch_t"; else devch_src="$(dirname "$devch_src")/$devch_t"; fi
-  done
-  devch="$(cd "$(dirname "$devch_src")" && pwd)/dismiss-devch"
-  if [[ -x "$devch" && -n "${TMUX_PANE:-}" && -n "${TMUX:-}" ]] && command -v tmux >/dev/null 2>&1; then
-    devch_log="$(dirname "$spawn_log")/devch-$DIRECTOR_AGENT_ID.log"
-    devch_failed="$(dirname "$spawn_log")/devch-failed.log"
-    mkdir -p "$(dirname "$devch_log")" 2>/dev/null || true
-    # Armed means the file exists, empty until a helper gives up, so a missing file means no launcher writing to
-    # this directory has armed (director#864). The file is shared, so its presence says only that some launcher
-    # here armed; the launch banner's note says whether this launch did. An append open creates it and never
-    # truncates the lines already there. The helper starts only if both opens succeed: its own log, opened
-    # once on descriptor 8 and handed to the helper, so no second open of the path can fail after the banner
-    # says armed; it is checked first so a failure creates no devch-failed.log. Then the shared file.
-    if ! { exec 8>>"$devch_log"; } 2>/dev/null; then
-      devch_note=", devch helper not armed, helper log not opened"
-    elif : >>"$devch_failed" 2>/dev/null; then
-      ( "$devch" --pane "$TMUX_PANE" --tmux-arg=-S "--tmux-arg=${TMUX%%,*}" \
+devch_arm="${devch_arm:-}"; devch_degraded="${devch_degraded:-}"
+if [[ -n "$devch_arm" ]]; then
+  ( "$devch" --pane "$TMUX_PANE" --tmux-arg=-S "--tmux-arg=${TMUX%%,*}" \
           --failed-file "$devch_failed" --seat "${MARVEL_SESSION:-$DIRECTOR_AGENT_ID}" \
           >&8 2>&1 </dev/null 8>&- & )
-      devch_note=", devch helper armed"
-    else
-      devch_note=", devch helper not armed, failed log not created"
-    fi
-    # The parent's copy of the helper's log descriptor is closed here, so the exec below does not pass it on.
-    exec 8>&-
-  else
-    devch_note=", devch helper not armed (it needs dismiss-devch beside this launcher, a tmux pane and tmux on PATH)"
-  fi
+  devch_note=", devch helper armed"
+  # The parent's copy of the helper's log descriptor is closed here, so the exec below does not pass it on.
+  exec 8>&-
+elif [[ -n "$devch_degraded" ]]; then
+  devch_note=", devch helper not armed, $devch_why"
+  mkdir -p "$(dirname "$spawn_log")" 2>/dev/null || true
+  printf 'seat=%s %s degraded=cue-off reason=devch-helper-not-armed\n' "$MARVEL_SESSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$spawn_log" 2>/dev/null || true
 fi
 
 # These two banners are the last line this script prints before the exec, and dismiss-devch
@@ -712,7 +767,7 @@ if [[ -n "$CR_DIR" ]]; then
 else
 # The banner reaches the pane, and so any stored pane tail: name the broker as host:port, never the URL.
 banner_hp="${NATS_URL#*://}"; banner_hp="${banner_hp##*@}"; banner_hp="${banner_hp%%/*}"
-echo "cast-launch: $MARVEL_SESSION -> role/$WROLE identity=${IDENTITY:-none} as agent://$DIRECTOR_TEAM/$DIRECTOR_AGENT_ID${GLOBAL_ADDR:+ and $GLOBAL_ADDR} on $banner_hp, cwd $TWIN_CWD$cue_note$devch_note$bedrock_note" >&2
+echo "cast-launch: $MARVEL_SESSION -> role/$WROLE identity=${IDENTITY:-none} as agent://$DIRECTOR_TEAM/$DIRECTOR_AGENT_ID${GLOBAL_ADDR:+ and $GLOBAL_ADDR} on $banner_hp, cwd $TWIN_CWD$cue_note$devch_note$trust_note$bedrock_note" >&2
 fi
 # The role mark (aae-orc-20062): this pid survives the exec, so it is the
 # shim's parent pid; the shim holds a director identity only with it.
