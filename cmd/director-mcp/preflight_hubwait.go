@@ -18,6 +18,8 @@ const (
 	preflightHubWaitTotal = 10 * time.Minute
 	preflightHubWaitFirst = time.Second
 	preflightHubWaitCap   = 15 * time.Second
+	// preflightHubRequestMax is one request's time, the client's own default.
+	preflightHubRequestMax = 5 * time.Second
 )
 
 // preflightHubWaitEnv overrides the bound, as a Go duration. "0" is no wait. An
@@ -53,13 +55,27 @@ func hubNotAnswering(err error, ring *violationRing, since time.Time) bool {
 }
 
 // preflightGlobalWaiting is preflightGlobal, repeated while the hub does not
-// answer, until the bound is spent or ctx ends.
+// answer, until the bound is spent or ctx ends. The bound covers the requests as
+// well as the pauses between them. A local broker lost during the wait ends it.
 func preflightGlobalWaiting(ctx context.Context, nc *nats.Conn, cfg globalConfig, ring *violationRing) error {
 	total := preflightHubWaitBound()
 	start := time.Now()
 	delay := preflightHubWaitFirst
+	attemptCtx := ctx
+	if total > 0 {
+		var cancel context.CancelFunc
+		attemptCtx, cancel = context.WithDeadline(ctx, start.Add(total))
+		defer cancel()
+	}
+	lost := nc.StatusChanged(nats.RECONNECTING, nats.CLOSED)
+	localLost := func(err error) error {
+		return fmt.Errorf("the local broker connection was lost while waiting for the hub in domain %q: %w", cfg.Domain, err)
+	}
+	gaveUp := func(err error) error {
+		return fmt.Errorf("waited %s for the hub in domain %q and gave up: %w", time.Since(start).Round(time.Second), cfg.Domain, err)
+	}
 	for attempt := 1; ; attempt++ {
-		err := preflightGlobal(ctx, nc, cfg)
+		err := preflightGlobal(attemptCtx, nc, cfg)
 		spent := time.Since(start)
 		if err == nil {
 			if attempt > 1 {
@@ -67,19 +83,35 @@ func preflightGlobalWaiting(ctx context.Context, nc *nats.Conn, cfg globalConfig
 			}
 			return nil
 		}
-		if total == 0 || ctx.Err() != nil || !hubNotAnswering(err, ring, start) {
+		if total == 0 || ctx.Err() != nil {
+			return err
+		}
+		// Requests on a lost connection are buffered and time out as an
+		// unreachable hub's do, so look before reading the error that way.
+		if !nc.IsConnected() {
+			return localLost(err)
+		}
+		if !hubNotAnswering(err, ring, start) {
 			return err
 		}
 		if spent >= total {
-			return fmt.Errorf("waited %s for the hub in domain %q and gave up: %w", spent.Round(time.Second), cfg.Domain, err)
+			return gaveUp(err)
 		}
 		pause := min(delay, total-spent)
 		fmt.Fprintf(os.Stderr, "director-mcp preflight: waiting for the hub, %s of %s spent, next try in %s: %v\n",
 			spent.Round(time.Second), total, pause.Round(time.Millisecond), err)
 		select {
 		case <-time.After(pause):
+		case <-lost:
+			return localLost(err)
 		case <-ctx.Done():
 			return err
+		}
+		if !nc.IsConnected() {
+			return localLost(err)
+		}
+		if time.Since(start) >= total {
+			return gaveUp(err)
 		}
 		delay = min(delay*2, preflightHubWaitCap)
 	}
