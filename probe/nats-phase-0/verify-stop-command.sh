@@ -48,8 +48,8 @@ start_broker() {
   (cd "$cwd" && exec env HOME="$work" DIRECTOR_PHASE0_HOME="$dir" DIRECTOR_PHASE0_PROVISION=/usr/bin/true \
     DIRECTOR_PHASE0_CONF="$work/conf/$port.conf" bash "$here/start.sh") >"$work/$port.out" 2>&1 &
   BROKER=$!; pids+=("$BROKER")
-  local i
-  for i in $(seq 1 50); do
+  local _
+  for _ in $(seq 1 50); do
     (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && return 0
     sleep 0.2
   done
