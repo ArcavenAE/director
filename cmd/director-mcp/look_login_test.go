@@ -625,3 +625,93 @@ func TestLookDoesNotRepeatTheServersErrorText(t *testing.T) {
 		t.Errorf("the output repeats the server's text: %q", out)
 	}
 }
+
+// A dropped connection ends the look: a server the broker announced is not
+// dialled, so the login is not carried on to it.
+func TestLookDoesNotReconnectToAnAnnouncedServer(t *testing.T) {
+	noLoginEnv(t)
+	listen := func() net.Listener {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { l.Close() })
+		return l
+	}
+	first, second := listen(), listen()
+	dialled := make(chan struct{}, 1)
+	go func() {
+		c, err := second.Accept()
+		if err != nil {
+			return
+		}
+		c.Close()
+		dialled <- struct{}{}
+	}()
+	dropped := make(chan struct{}, 1)
+	go func() {
+		c, err := first.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+		fmt.Fprintf(c, `INFO {"server_id":"fake","version":"2.14.0","proto":1,"headers":true,"max_payload":1048576,"connect_urls":[%q]}`+"\r\n", second.Addr().String())
+		in := bufio.NewScanner(c)
+		established := false
+		for in.Scan() {
+			switch line := strings.TrimSpace(in.Text()); {
+			case line == "PING" && !established:
+				established = true
+				fmt.Fprint(c, "PONG\r\n")
+			case established && strings.Contains(line, "STREAM.INFO"):
+				dropped <- struct{}{} // the look's first request: drop it here
+				return
+			}
+		}
+	}()
+	// Longer than the client's 2 s reconnect wait.
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	code, d, _ := lookAt(t, ctx, "nats://"+first.Addr().String())
+	select {
+	case <-dropped:
+	default:
+		t.Fatalf("the look never got as far as its first request: %q", readerLine(d))
+	}
+	select {
+	case <-dialled:
+		t.Error("the look connected to the announced server")
+	default:
+	}
+	if code != 1 {
+		t.Errorf("exit %d, reader line %q; want exit 1", code, readerLine(d))
+	}
+}
+
+// With HOME unset a path under ~ cannot be resolved, as for the library, and
+// no other file is read in its place.
+func TestLookRefusesAHomePathWithNoHome(t *testing.T) {
+	noLoginEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	url, got := recordingBroker(t, func() {}, "-ERR 'Authorization Violation'")
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "zz-rel"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := "-----BEGIN NATS USER JWT-----\n" + testJWT + "\n------END NATS USER JWT------\n\n" + seedBlock(testSeed(t))
+	if err := os.WriteFile(filepath.Join(dir, "zz-rel", "user.creds"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	t.Setenv("HOME", "")
+	t.Setenv("DIRECTOR_NATS_CREDS", "~zz-rel/user.creds")
+	code, d, _ := lookAt(t, ctx, url)
+	if line := readerLine(d); code != 1 || !strings.Contains(line, "the login is not usable") {
+		t.Errorf("exit %d, reader line %q; want exit 1 and an unusable login", code, line)
+	}
+	if got() != "" {
+		t.Error("the look connected with a file from somewhere else")
+	}
+}
