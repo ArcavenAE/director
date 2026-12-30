@@ -20,6 +20,19 @@ export DIRECTOR_PHASE0_HOME="${DIRECTOR_PHASE0_HOME:-$HOME/.director/nats}"
 export DIRECTOR_PHASE0_STORE="$DIRECTOR_PHASE0_HOME/store"
 mkdir -p "$DIRECTOR_PHASE0_STORE" "$DIRECTOR_PHASE0_HOME/log"
 
+# nats-server.conf includes leaf-kinu.conf, one host's link to the global hub. It
+# is gitignored because it carries a credential, and nats-server refuses a config
+# whose include is missing. Where there is none, create it empty (never over an
+# existing file or link). An empty file is said on every start, so a host that
+# lost its file does not come back unlinked in silence.
+leaf="$here/leaf-kinu.conf"
+if [[ ! -e "$leaf" && ! -L "$leaf" ]]; then
+  ( umask 077; : > "$leaf" )
+fi
+if [[ -f "$leaf" && ! -s "$leaf" ]]; then
+  echo "start.sh: $leaf is empty, so the broker starts with no hub link" >&2
+fi
+
 # Provision the inbox stream once the server answers, so a restart applies the
 # declared retention (168h inbox, local durables a day above it) with no
 # operator step. provision.sh only raises. It runs in the background, started

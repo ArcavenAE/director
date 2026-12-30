@@ -15,6 +15,7 @@
 #     cmd/director-mcp. The two hub provisioning verifiers are the exception:
 #     the hub-verifiers job runs probe/nats-global-tier/hub/verify-provision-raise.sh
 #     and verify-start-provision.sh, each against a loopback nats-server of its own.
+#     It also runs probe/nats-phase-0/verify-start-leaf.sh, which starts no broker.
 #   - anything that needs a live marvel or a macOS host, and a real terminal
 #     pane.
 # The runner's egress policy is audit: it records outbound calls and blocks
@@ -292,11 +293,11 @@ jobs:
           "${RUNNER_TEMP}/nats-bin/nats" --version
 
       - name: Run each hub verifier with bash
-        # All three, one at a time, even after a failure, so one run shows every miss.
+        # All four, one at a time, even after a failure, so one run shows every miss.
         run: |
           set -uo pipefail
           failed=()
-          for f in probe/nats-global-tier/hub/verify-provision-raise.sh probe/nats-global-tier/hub/verify-start-provision.sh scripts/verify-director-tape-bus.sh; do
+          for f in probe/nats-global-tier/hub/verify-provision-raise.sh probe/nats-global-tier/hub/verify-start-provision.sh scripts/verify-director-tape-bus.sh probe/nats-phase-0/verify-start-leaf.sh; do
             echo "::group::${f}"
             if bash "$f"; then echo "ok ${f}"; else echo "::error file=${f}::${f} failed"; failed+=("$f"); fi
             echo "::endgroup::"
