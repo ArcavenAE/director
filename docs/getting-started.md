@@ -73,19 +73,26 @@ curl -s http://127.0.0.1:8222/varz | head -3     # it answers
 
 The broker is reversible: stop it and remove `~/.director/nats`. To stop a
 broker you started by hand with this script (sessions on it lose the bus until
-one answers again):
+one answers again), first look at the process its PID file names:
 
 ```sh
 f="${DIRECTOR_PHASE0_HOME:-$HOME/.director/nats}/nats-server.pid"
 pid="$(cat "$f")"
-[[ "$f" == /* ]] && ps -ww -o command= -p "$pid" | grep -qF -- "--pid $f" && kill "$pid"
+[[ "$f" == /* ]] && ps -ww -o pid=,command= -p "$pid" | grep -F -- "--pid $f"
 ```
 
-The PID file stays behind after a stop or a crash, so the last line kills only
-a process that was started with this file as its `--pid`, and only when the path
-is absolute. If it does nothing, check with the `curl` command above. If that
-still answers, another broker is running, or this one was started with another
-home, or its PID file was replaced by a second `start.sh`.
+If that prints a `nats-server` started with this file, stop it, in the same
+shell:
+
+```sh
+kill "$pid"
+```
+
+If it prints nothing or something else, do not. The PID file stays behind after
+a stop or a crash, and nothing prints when `DIRECTOR_PHASE0_HOME` is relative.
+If it prints nothing, check with the `curl` command above. If that still
+answers, another broker is running, or this one was started with another home,
+or its PID file was replaced by a second `start.sh`.
 
 ### After a reboot
 
