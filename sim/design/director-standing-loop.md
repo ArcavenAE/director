@@ -193,8 +193,8 @@ the profile today and no hook wiring). This design adds to it:
 - One profile table, `[loop]`, a closed set of optional keys: `state_dir`,
   `ticket_pattern` (a regex) and `workspace` are strings, `idea_roots` is a list
   of strings, `tick_interval` is whole minutes, `digest_max_age` is whole hours,
-  and `scheduler` is `"none"`, `"launchd"` or `"cron"` (slice 16; `director init
-  --schedule --yes` writes it). `watch_authors`, `watch_repos` and
+  and `scheduler` is `"none"`, `"launchd"` or `"cron"` (slice 16; nothing writes it
+  now, since `--schedule --yes` is refused). `watch_authors`, `watch_repos` and
   `reviewer_identities` are lists of one-line strings for the tick's
   `reviewed_unmerged` step, and a `watch_repos` entry needs a `/` or a wildcard.
   `intakes_since` and `roster_since` are UTC times, such as
@@ -399,7 +399,7 @@ Each red test is named here and written in its slice's PR; none exists yet.
 | 13 | Desk outbox, additive (director 01M7R3ECP4): `card-ingest parse` also appends each log line to `desk/cards.jsonl` with a `batch` field, and `check` appends `{at, slug, batch, result, data_sha256}` per slug to `desk/applied.jsonl` (result PASS, MISMATCH or MISSING, for a batch `cards.jsonl` names); `card-ingest.jsonl` keeps every line it has. A read-only `card-ingest reconcile` prints NOT-APPLIED, NO-CARD and CONFLICT lines, repairs nothing and exits 0 on findings (a diagnostic; a gate on it needs its own written ruling). The hook's batches-parsed-and-never-checked clause (moved here from slice 6): batches in `cards.jsonl` that `applied.jsonl` does not name, gated on `desk/cards.jsonl` existing, silent at 0, `UNKNOWN (<reason>)` when either file cannot be read, the oldest named by batch file | `verify-card-ingest.sh parse-appends-cards-jsonl`, `refused_parse_adds_nothing_to_cards_jsonl`, `check_appends_applied_jsonl`, `check_records_a_mismatch_as_mismatch`; four `reconcile_*` cases beyond this row's list (director ruling 3); `verify-standing-hook.sh batch_parsed_not_checked_is_waiting` and four sibling cases (no outbox files, no subcommand, no clause) | none |
 | 14 | Answer mirror: `desk-snapshot write --answers` appends the answers it read to `$DIRECTOR_STATE/desk/answers.jsonl` (director rulings A1 to A5): each row is the Desk's record verbatim plus `read_at` and `card`, an answer with no choice still a row; a row is appended only when its (card, choice, note, at) is new, decided under `desk/answers.lock`, so a repeat read adds nothing and a changed answer adds one row; written only with `--answers`, after the snapshot, and a refused write appends none; a failed append exits nonzero naming the file and keeps the snapshot. `desk-snapshot.json` and `desk-reads.jsonl` are unchanged | `verify-desk-snapshot.sh answers_persisted_with_choice` (choices are dropped), the `answers_row_*`, `answers_dedup_*`, `answers_a_changed_*` and `answers_a_failed_append_*` cases, and the guards `answers_no_write_*`, `answers_a_refused_write_*` and `answers_guard_snapshot_and_desk_reads_stay_byte_identical` | none |
 | 15 | RULING (store): `director answer` and reconcile make the local log the record | `answer_without_artifact_reaches_snapshot`, `conflict_reported_not_repaired` | 13, 14 |
-| 16 | RULING (finding a53a, fix 3): `director init --schedule` prints the entry and installs it only on `--yes` | `verify-director-init.sh no-install-without-yes` | 5 |
+| 16 | RULING (finding a53a, fix 3): `director init --schedule` prints the entry and installs nothing; `--yes` is refused (this replaces the earlier install on `--yes`) | `verify-director-init.sh`, cases S1, S2 and N1 | 5 |
 | 17 | RULING (digest): the tick writes the digest | `verify-dws-digest.sh runs-with-no-session` | 5 |
 | 18 | `verify-cue-live.sh`, host-run against a real client, a release check and not CI | the script itself (absent) | 3 |
 | 19 | SKILL.md: each standing step names its runner (session, tick, hook) and where its output lands | a doc check that steps 1 to 7 each name a runner (all are the session's today) | 5, 6 |
@@ -428,7 +428,9 @@ Three rulings are needed, each with the panel's recommendation:
    tick is reminding. One line in the skill changes.
 2. **Installing a schedule (slice 16).** The ruling finding a53a already asks
    for. Recommended: allow it as opt-in per install (`--yes`, scheduler `none`
-   by default), with the tick's never-list as its terms.
+   by default), with the tick's never-list as its terms. Replaced: the 2026-11-23
+   rule bars the install, so `--schedule` only prints the entry and `--yes` is
+   refused.
 3. **The local log as the record of answers (slice 15).** Recommended: yes,
    after slices 13 and 14 have run for a while and reconcile shows how often the
    two stores disagree. It is what gives a user without Claude Code a Desk.

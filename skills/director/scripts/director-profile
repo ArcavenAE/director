@@ -17,7 +17,7 @@ value, written as in the file. Every key is optional: state_dir, ticket_pattern 
 workspace, intakes_since and roster_since are strings, idea_roots, watch_authors, watch_repos and reviewer_identities lists of
 strings, tick_interval whole minutes,
 digest_max_age whole hours, scheduler one of "none", "launchd" or "cron" (nothing writes it now;
-director-init --schedule installs nothing). director-init reads scheduler; director-tick reads tick_interval, digest_max_age and the
+director-init --schedule installs nothing). scheduler is only checked and printed; director-tick reads tick_interval, digest_max_age and the
 three watch lists, intakes_since and roster_since.
 
 Paths in handoff, rules_text, doc_domain and write_domain expand ~ and
