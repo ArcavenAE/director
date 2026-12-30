@@ -68,6 +68,22 @@ func (r *violationRing) since(subject string, start time.Time) (string, bool) {
 	return "", false
 }
 
+// any reports whether a publish violation was noted at or after start, on any
+// subject.
+func (r *violationRing) any(start time.Time) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, v := range r.items {
+		if !v.at.Before(start) {
+			return true
+		}
+	}
+	return false
+}
+
 // publishViolationError carries the original publish error and the broker's
 // stated reason. It unwraps to the original, so errors.Is on the deadline
 // still holds.
