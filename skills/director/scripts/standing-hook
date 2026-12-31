@@ -842,11 +842,12 @@ def followup_lines():
     $DIRECTOR_STATE/followups.jsonl, which `dws followup` writes. No file, or nothing overdue, prints nothing;
     a file or a line that cannot be read is said, once."""
     try:
-        rows, bad = profile_followups()
+        found, closed, bad = followup_records(os.path.join(state_dir(), "followups.jsonl"))
     except FileNotFoundError:
         return []
     except (OSError, UnicodeDecodeError) as err:
         return [f"follow-ups: UNKNOWN (followups.jsonl unreadable: {getattr(err, 'strerror', None) or type(err).__name__})"]
+    rows = open_overdue(found, closed, now())
     out = []
     if bad:
         out.append(f"follow-ups: UNKNOWN ({bad} unreadable line(s) in followups.jsonl)")
@@ -861,28 +862,31 @@ def followup_lines():
     return out
 
 
-def profile_followups():
-    """(overdue rows as (due, record), count of unreadable lines). A date is due at the end of that day in the
-    profile's zone."""
-    with open(os.path.join(state_dir(), "followups.jsonl"), encoding="utf-8") as f:
+def followup_records(path):
+    """(open and closed rows by id as (due, record), close events by id, count of unreadable lines) from a
+    followups.jsonl. `dws followup` reads the record through this too, so there is one parser."""
+    with open(path, encoding="utf-8") as f:
         lines = f.read().splitlines()
-    found, closed, bad = {}, set(), 0
+    found, closed, bad = {}, {}, 0
     for raw in lines:
         if not raw.strip():
             continue
         try:
             r = json.loads(raw)
             if r["event"] == "close":
-                closed.add(r["id"])
+                closed[r["id"]] = r
             elif r["event"] == "add" and all(isinstance(r[k], str) for k in ("id", "what", "owner", "due")):
                 found[r["id"]] = (due_time(r["due"]), r)
             else:
                 bad += 1
         except (ValueError, KeyError, TypeError, OverflowError):
             bad += 1
-    t_now = now()
+    return found, closed, bad
+
+
+def open_overdue(found, closed, t_now):
     rows = [v for k, v in found.items() if k not in closed and v[0] < t_now]
-    return sorted(rows, key=lambda v: (v[0], v[1]["id"])), bad
+    return sorted(rows, key=lambda v: (v[0], v[1]["id"]))
 
 
 def due_time(raw):
