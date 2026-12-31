@@ -41,6 +41,11 @@ no timeout: marvel's default and ceiling apply), a `cue` parameter, and a
 `DIRECTOR_GLOBAL_ROLE`. `DIRECTOR_CLUSTER` is not unset: marvel constructs it and the
 shim ignores it when no domain is set.
 
+Its one system prompt is the definitions library's `templates/cast.txt`, then the role
+text (`prompt = ["template:cast", "definition"]`), and it declares `scope`, which every
+role using it sets. cast-launch's clean-room line and its startup note have no
+equivalent here.
+
 It carries no `when.global.holder` block and no env that names `DIRECTOR_GLOBAL_DOMAIN`,
 so a holder's domain has one source, its role environment. It carries no
 `DIRECTOR_BUS_REQUIRED`, no Bedrock command, no bus credential name and no

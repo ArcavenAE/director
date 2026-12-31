@@ -8,9 +8,16 @@
 schema = 1
 adapter = "claude"
 args = ["-n", "{session}"]
+# The library's cast line, then the role text: the first text cast-launch gives.
+prompt = ["template:cast", "definition"]
 
 [params.cue]
 type = "bool"
+
+# The cast line says the seat's scope, so every role using this recipe sets one.
+[params.scope]
+type = "string"
+required = true
 
 [env]
 DIRECTOR_ROLE = "{role}"

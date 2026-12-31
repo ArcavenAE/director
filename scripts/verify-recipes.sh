@@ -52,9 +52,14 @@ TOML
 schema = 1
 adapter = "claude"
 args = ["-n", "{session}"]
+prompt = ["template:cast", "definition"]
 
 [params.cue]
 type = "bool"
+
+[params.scope]
+type = "string"
+required = true
 
 [env]
 DIRECTOR_ROLE = "{role}"
