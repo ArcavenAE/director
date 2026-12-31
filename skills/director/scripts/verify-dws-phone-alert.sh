@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Prove the phone alert line of `dws status-page`: it shows only with a setting in the operating
+# profile, reads a scheduled role from a stand-in marvel, and never copies what marvel said.
+# All names are made up.
+#
+# Usage: skills/director/scripts/verify-dws-phone-alert.sh   Exit nonzero on any miss.
+set -euo pipefail
+export DIRECTOR_PAGE_NAMESPACE_TEST=1 GH=/usr/bin/false DWS_TEST_CLOCK=1 DWS_NO_RERENDER=1 PYTHONDONTWRITEBYTECODE=1
+unset DIRECTOR_PROFILE DIRECTOR_TZ
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DWS="${DWS:-$here/dws}"
+pass=0; fail=0
+ok()  { echo "PASS $1"; pass=$((pass+1)); }
+bad() { echo "FAIL $1${2:+ -- $2}"; fail=$((fail+1)); }
+has()  { if grep -qF -- "$2" "$3"; then ok "$1"; else bad "$1" "no line with: $2"; fi; }
+hasnt() { if [[ -s "$3" ]] && ! grep -qF -- "$2" "$3"; then ok "$1"; else bad "$1" "empty page, or it holds: $2"; fi; }
+line() { { grep -nF -- "$1" "$2" || true; } | head -1 | cut -d: -f1; }
+before() { local a b; a="$(line "$2" "$4")"; b="$(line "$3" "$4")"
+  if [[ -n "$a" && -n "$b" && $a -lt $b ]]; then ok "$1"; else bad "$1" "'$2' at ${a:-none}, '$3' at ${b:-none}"; fi; }
+
+root="$(mktemp -d)"
+trap 'rm -rf "$root"' EXIT
+export HOME="$root/home"; mkdir -p "$HOME"
+NOW=2026-11-12T12:00:00Z
+at() { local t=$1; shift; DWS_NOW="$t" "$@"; }
+# A fake director-mcp: prints $DIRECTOR_STATE/fake-questions.json, or fails when there is none.
+cat >"$root/director-mcp" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == "questions list --json" && -f "$DIRECTOR_STATE/fake-questions.json" ]] || { echo "usage" >&2; exit 2; }
+cat "$DIRECTOR_STATE/fake-questions.json"
+EOF
+chmod +x "$root/director-mcp"
+export DIRECTOR_MCP="$root/director-mcp"
+questions() { printf '{"waiting_on_operator":%s,"imported_not_checked":%s,"unreadable_lines":0}\n' "$1" "$2" >"$DIRECTOR_STATE/fake-questions.json"; : >>"$DIRECTOR_STATE/questions.jsonl"; }
+render() { local out=$1; at "$NOW" "$DWS" status-page >"$out" 2>"$out.err" || true; }
+fresh() { export DIRECTOR_STATE="$root/$1"; mkdir -p "$DIRECTOR_STATE/desk" "$DIRECTOR_STATE/card-ingest"
+  printf '%s\n' 'schema_version = 1' 'time_zone = "Europe/Paris"' >"$DIRECTOR_STATE/operating-profile.toml"; }
+
+# card ID QUESTION: one card as card-ingest leaves it (a cards.jsonl line naming a batch that holds the text).
+card() {
+  python3 - "$DIRECTOR_STATE" "$1" "$2" <<'EOF'
+import json, sys
+state, cid, q = sys.argv[1:]
+data = {"title": q, "question": q, "rec": "Take Option 1, the small one.", "expiry": "2026-11-20", "opened": "2026-11-10T08:00:00Z"}
+json.dump({"writes": [{"op": "set", "doc_id": cid, "data": data}]}, open(f"{state}/card-ingest/{cid}.json", "w"))
+open(f"{state}/desk/cards.jsonl", "a").write(json.dumps({"at": "2026-11-10T08:00:00Z", "slug": cid, "op": "set", "batch": f"{cid}.json"}) + "\n")
+EOF
+}
+snapshot() { printf '{"read_at":"%s","open":%s}\n' "$1" "$2" >"$DIRECTOR_STATE/desk-snapshot.json"; }
+
+# whole NAME LINE PAGE: LINE is a line of the page by itself. clean NAME LINE PAGE: the page has the
+# alert line and nothing marvel said that could be secret.
+whole() { if grep -qxF -- "$2" "$3"; then ok "$1"; else bad "$1" "no whole line: $2"; fi; }
+clean() { if grep -qF -- "$2" "$3" && ! grep -qF -- "secret-topic-value" "$3"; then ok "$1"; else bad "$1" "no alert line, or a copied value"; fi; }
+# --- the phone alert line: only with a setting, read from marvel on another cluster -------------
+mkdir -p "$root/bin"
+cat >"$root/bin/marvel" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$DIRECTOR_STATE/marvel.calls"
+[[ -f "$DIRECTOR_STATE/marvel.out" ]] || { echo "dial tcp: no route to host secret-topic-value" >&2; exit 1; }
+cat "$DIRECTOR_STATE/marvel.out"
+EOF
+chmod +x "$root/bin/marvel"
+PATH="$root/bin:$PATH"
+alert_state() { fresh "$1"; snapshot 2026-11-12T11:00:00Z '[]'; questions '[]' '[]'; }
+alert_set() { printf '\n[phone_alert]\ncluster = "east"\nteam = "home/night"\nrole = "pager"\n' >>"$DIRECTOR_STATE/operating-profile.toml"; }
+# answer STALE LAST_SUCCESS "outcome@ended" ... (newest first)
+answer() { python3 - "$DIRECTOR_STATE/marvel.out" "$@" <<'EOF'
+import json, sys
+out, stale, last, *runs = sys.argv[1:]
+entry = {"role": "pager", "stale": stale == "stale", "runs": [
+    {"outcome": r.split("@")[0], "due_at": r.split("@")[1], "ended_at": r.split("@")[1],
+     "result": "secret-topic-value"} for r in runs]}
+if last:
+    entry["last_succeeded_at"] = last
+body = json.dumps({"Admission": {}, "Schedules": [{"role": "other", "stale": True, "runs": []}, entry]}, indent=2)
+open(out, "w").write("team home/night\n" + body + "\ntrailing text\n")
+EOF
+}
+
+alert_state alert-none
+P="$root/alert-none.md"; render "$P"
+hasnt "no setting, no phone alert line" "Phone alert" "$P"
+if [[ -e "$DIRECTOR_STATE/marvel.calls" ]]; then bad "no setting, no marvel call" "marvel was called"; else ok "no setting, no marvel call"; fi
+
+alert_state alert-ok; alert_set
+answer fine 2026-11-12T11:55:00Z succeeded@2026-11-12T11:55:00Z
+P="$root/alert-ok.md"; render "$P"
+whole "a good run reads as working" "Phone alert: working, last checked 2026-11-12 12:55 CET" "$P"
+has "the call names the cluster and team" "--cluster east describe team home/night" "$DIRECTOR_STATE/marvel.calls"
+clean "nothing from a good answer is copied" "Phone alert: working" "$P"
+
+alert_state alert-failing; alert_set
+answer stale 2026-11-12T11:40:00Z failed@2026-11-12T11:55:00Z failed@2026-11-12T11:50:00Z succeeded@2026-11-12T11:40:00Z
+P="$root/alert-failing.md"; render "$P"
+whole "a failed last run reads as failing since the first of the failures" "Phone alert: failing since 2026-11-12 12:50 CET" "$P"
+clean "nothing from a failing answer is copied" "Phone alert: failing" "$P"
+
+alert_state alert-long; alert_set
+answer fine "" failed@2026-11-12T11:55:00Z failed@2026-11-12T11:50:00Z
+P="$root/alert-long.md"; render "$P"
+whole "when every listed run failed the start may be earlier" "Phone alert: failing since 2026-11-12 12:50 CET or earlier" "$P"
+
+alert_state alert-stale; alert_set
+answer stale 2026-11-12T08:00:00Z succeeded@2026-11-12T08:00:00Z
+P="$root/alert-stale.md"; render "$P"
+whole "marvel's stale reads as stale" "Phone alert: stale, last good run 2026-11-12 09:00 CET" "$P"
+clean "nothing from a stale answer is copied" "Phone alert: stale" "$P"
+
+alert_state alert-gone; alert_set
+P="$root/alert-gone.md"; render "$P"
+has "an unreachable cluster reads as not known" "Phone alert: not known" "$P"
+hasnt "an unreachable cluster is never failing" "failing" "$P"
+clean "the error text is not copied" "Phone alert: not known" "$P"
+has "the page is still whole" "## Features" "$P"
+
+alert_state alert-junk; alert_set
+printf 'team home/night\n"Schedules": [ {broken secret-topic-value\n' >"$DIRECTOR_STATE/marvel.out"
+P="$root/alert-junk.md"; render "$P"
+has "an answer that cannot be read is not known" "Phone alert: not known" "$P"
+clean "nothing from an unreadable answer is copied" "Phone alert: not known" "$P"
+
+alert_state alert-check; alert_set
+if "$here/director-profile" check "$DIRECTOR_STATE/operating-profile.toml" >"$root/check.out" 2>&1; then ok "the profile check accepts the setting"; else bad "the profile check accepts the setting" "$(head -3 "$root/check.out")"; fi
+
+echo "dws phone alert: $pass passed, $fail failed"
+[[ "$fail" -eq 0 ]]

@@ -647,7 +647,10 @@ class WatchCase(unittest.TestCase):
         time.sleep(0.2)
         self.assertEqual(len(seen), 1, "one test on the first run and none in the next ten minutes")
         self.assertEqual(self.pushed(), [])
-        self.tick(24 * 60)
+        self.tick(23 * 60)
+        time.sleep(0.2)
+        self.assertEqual(len(seen), 1, "23 hours later it is not yet tested again")
+        self.tick(60)
         time.sleep(0.2)
         self.assertEqual(len(seen), 2, "a day later the path is tested again")
 
@@ -685,7 +688,9 @@ class WatchCase(unittest.TestCase):
         self.assertEqual(len(self.probe_failures()), 1)
         self.assertIn("healthy", [r["observation"] for r in self.readings()])
 
-    def test_the_test_is_a_tls_handshake_that_sends_nothing(self):
+    def tls_server(self, connections):
+        """A TLS listener with a self-signed certificate. Returns the certificate's path, what each
+        connection sent after its handshake, and the thread."""
         cert, key = os.path.join(self.dir, "c.pem"), os.path.join(self.dir, "k.pem")
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
                         "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
@@ -695,28 +700,40 @@ class WatchCase(unittest.TestCase):
         listener = socket.socket()
         self.addCleanup(listener.close)
         listener.bind(("127.0.0.1", 0))
-        listener.listen(1)
+        listener.listen(connections)
         listener.settimeout(30)
         got = []
 
         def serve():
-            try:
-                raw, _ = listener.accept()
-                raw.settimeout(10)
-                with context.wrap_socket(raw, server_side=True) as tls:
-                    got.append(tls.recv(4096))
-            except OSError as e:
-                got.append(type(e).__name__)
+            for _ in range(connections):
+                try:
+                    raw, _ = listener.accept()
+                    raw.settimeout(10)
+                    with context.wrap_socket(raw, server_side=True) as tls:
+                        got.append(tls.recv(4096))
+                except OSError as e:
+                    got.append(type(e).__name__)
 
         thread = threading.Thread(target=serve, daemon=True)
         thread.start()
         self.env["DIRECTOR_WATCH_SERVER"] = "https://127.0.0.1:%d" % listener.getsockname()[1]
+        return cert, got, thread
+
+    def test_the_test_is_a_tls_handshake_that_sends_nothing(self):
+        cert, got, thread = self.tls_server(1)
         self.env["SSL_CERT_FILE"] = cert
         self.bus("live")
         self.assertEqual(self.tick().returncode, 0)
         thread.join(30)
         self.assertEqual(got, [b""], "a handshake, then a close with no request")
         self.assertEqual(self.probe_failures(), [])
+
+    def test_a_certificate_that_is_not_trusted_fails_the_test(self):
+        self.tls_server(3)
+        self.bus("live")
+        codes = [self.tick().returncode for _ in range(3)]
+        self.assertEqual(codes, [0, 0, 1])
+        self.assertEqual(len(self.probe_failures()), 3)
 
 if __name__ == "__main__":
     unittest.main()
