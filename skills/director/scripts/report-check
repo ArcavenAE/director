@@ -25,9 +25,11 @@ words, or brackets with two or more words follow it, or the heading or lead line
 feature.
 
 It warns and never blocks: a report that was read exits 0 whatever it holds, and an unreadable one
-exits 1. As a Stop hook it always exits 0, shows warnings as a systemMessage, which neither blocks nor
-starts a turn, and appends one line {time, sections, flagged} to $DIRECTOR_STATE/report-check.jsonl, never
-any reply text. It installs nothing. It reads its sources and writes only that log.
+exits 1, as does a usage error: never 2, which Claude Code reads from a Stop hook as "do not stop". With
+--stop-hook as its only argument it exits 0, shows warnings as a systemMessage, which neither blocks nor
+starts a turn, and appends one line {time, sections, flagged, names_checked} to
+$DIRECTOR_STATE/report-check.jsonl, never any reply text. It installs nothing. It reads its sources and
+writes only that log.
 """
 import datetime
 import json
@@ -60,7 +62,12 @@ def read_names():
         with open(path, "rb") as fh:
             import tomllib  # python 3.11; an older one says so below and checks what it can
             for f in tomllib.load(fh).get("feature", []):
-                own = [f.get("name")] + list(f.get("also", []))
+                also = f.get("also", [])
+                if not isinstance(also, list):  # one string would be read as single letters
+                    note = "not read: also in %s (not a list)" % path
+                    notes += [] if note in notes else [note]
+                    also = []
+                own = [f.get("name")] + also
                 features += [n for n in own if isinstance(n, str) and n.strip()]
                 if isinstance(f.get("project"), str) and f["project"].strip():
                     every.append(f["project"])
@@ -221,7 +228,8 @@ def stop_hook():
         every, features, notes = read_names()
         count, warnings = check(reply, every, features)
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        row = {"time": stamp, "sections": count, "flagged": len({w["section"] for w in warnings})}
+        row = {"time": stamp, "sections": count, "flagged": len({w["section"] for w in warnings}),
+               "names_checked": bool(every)}
         try:
             with open(state("report-check.jsonl"), "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(row) + "\n")
@@ -241,7 +249,7 @@ def main(argv):
     rest = [a for a in argv if a != "--json"]
     if len(rest) > 1 or (rest and rest[0].startswith("--")):
         sys.stderr.write("report-check: usage: report-check [--json] [FILE] | --stop-hook\n")
-        return 2
+        return 1
     path = rest[0] if rest else "-"
     try:
         if path == "-":
