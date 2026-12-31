@@ -194,10 +194,15 @@ func (b *Bus) view(ctx context.Context) (busView, error) {
 	var v busView
 	kctx, kcancel := callCtx(ctx)
 	v.keys, v.keysErr = b.kv.Keys(kctx)
-	kcancel()
 	if errors.Is(v.keysErr, jetstream.ErrNoKeysFound) {
 		v.keysErr = nil
 	}
+	// The client library ends a listing quietly when its time is up, with part
+	// of the keys or none, so that is a failed read too.
+	if err := kctx.Err(); err != nil {
+		v.keysErr = err
+	}
+	kcancel()
 	sctx, scancel := callCtx(ctx)
 	defer scancel()
 	st, err := b.js.Stream(sctx, "AGENT_INBOX")
@@ -663,12 +668,16 @@ func (b *Bus) adoptTick(ctx context.Context, logf func(string, ...any)) {
 	}
 	last := ticks == adoptTicks-1
 	v, err := b.view(ctx)
+	if err == nil {
+		// Without presence nobody can be told apart from a seat that is back.
+		err = v.keysErr
+	}
 	if err != nil {
 		if logf != nil {
 			logf("adopt: reading the bus failed: %v", err)
 		}
 		if last {
-			b.noteNotTaken([]string{"any inbox, since the bus could not be read"})
+			b.noteNotTaken([]string{"any inbox, since presence or the durables could not be read"})
 		}
 		return
 	}
@@ -759,8 +768,12 @@ func (b *Bus) adoptTick(ctx context.Context, logf func(string, ...any)) {
 			continue
 		}
 		b.adopt.empties[subject]++
-		if !b.adopt.done[subject] && b.adopt.empties[subject] >= lineageEmptyReads && len(due) < adoptPerBeat {
-			add(subject, id, 0)
+		if !b.adopt.done[subject] && b.adopt.empties[subject] >= lineageEmptyReads {
+			if len(due) < adoptPerBeat {
+				add(subject, id, 0)
+			} else if last {
+				unplanned = append(unplanned, id)
+			}
 		}
 	}
 	// The cap is shared newest first, so nothing is taken until every inbox due
