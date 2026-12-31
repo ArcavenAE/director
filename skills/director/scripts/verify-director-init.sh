@@ -133,6 +133,11 @@ printf 'schema_version = 1\ntime_zone = "Europe/Paris"\n' >"$prof"
 run -- --entry-role supervisor --yes
 [[ $rc -eq 0 ]] && grep -qsx 'time_zone = "Europe/Paris"' "$prof" || miss "I9 time_zone must be carried over: rc=$rc out=$out profile=$(cat "$prof")"
 
+fresh
+printf 'schema_version = 1\ntime_zone = 7\n' >"$prof"
+run -- --entry-role supervisor --yes
+[[ $rc -eq 0 && "$out" == *"time_zone is not a string, so it is not carried over"* ]] || miss "I10 a dropped time_zone must be said: rc=$rc out=$out"
+
 # ---- I5 and I6: atomic write, summary printed ----
 fresh
 run -- --entry-role supervisor

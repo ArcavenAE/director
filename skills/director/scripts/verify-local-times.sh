@@ -142,6 +142,50 @@ rm -f "$profile"
 got="$(TZ=America/New_York old_hook "$root/nobin")"
 [[ "$got" == "now 14:44 EST" ]] && ok "an old python3 with no profile shows the host's zone" || bad "old python3, no profile" "$got"
 
+# --- what must not pass silently --------------------------------------------------------------------
+first_is() { # <label> <expected first line> [env...]
+  local label="$1" want="$2" got; shift 2
+  got="$(env "$@" DWS_TEST_CLOCK=1 DWS_NOW="$WIN" "$H" 2>/dev/null | sed -n 1p)" || true
+  [[ "$got" == "$want" ]] && ok "$label" || bad "$label" "$got"
+}
+why="(time_zone not used: it is under a table in $profile, and belongs above the first one)"
+for t in '[settings]' '[loop]' '[[team]]'; do
+  setzone "$t" 'time_zone = "Europe/Paris"'
+  first_is "a time_zone under $t is said" "now 19:44 UTC $why"
+done
+rm -f "$profile"
+first_is "a host TZ that is no zone is said" 'now 19:44 UTC (the host zone TZ="Mars/Olympus" is not a time zone this host knows)' TZ=Mars/Olympus
+first_is "a host TZ written as a POSIX rule is used" "now 14:44 EST" TZ=EST5EDT,M3.2.0,M11.1.0
+first_is "a host TZ with a leading colon is used" "now 14:44 EST" TZ=:America/New_York
+first_is "an empty host TZ is UTC" "now 19:44 UTC" TZ=
+setzone
+first_is "a profile with no key and a host TZ that is no zone" 'now 19:44 UTC (the host zone TZ="Mars/Olympus" is not a time zone this host knows)' TZ=Mars/Olympus
+
+setzone 'time_zone = "Europe/Paris"'
+mkdir -p "$root/slowbin"
+for m in 11 12 13 14 15; do printf '#!/bin/sh\nexec /bin/sleep 30\n' >"$root/slowbin/python3.$m"; chmod +x "$root/slowbin/python3.$m"; done
+began=$SECONDS; got="$(old_hook "$root/slowbin")"; took=$((SECONDS - began))
+[[ "$got" == "now 19:44 UTC (time_zone not read: no newer python3 answered in time)" && $took -le 6 ]] && ok "newer pythons that hang cost one short wait" || bad "newer pythons that hang" "${took}s: $got"
+
+why="(time_zone not read: the profile $profile could not be read)"
+chmod 000 "$profile"
+first_is "a profile without read permission is said" "now 19:44 UTC $why"
+chmod 644 "$profile"; chmod 000 "$DIRECTOR_STATE"
+first_is "a state folder that cannot be searched is not 'no profile'" "now 19:44 UTC $why"
+chmod 755 "$DIRECTOR_STATE"
+
+# --- the install layouts, built in scratch: links as in ~/.director/bin, and the plugin's copies ------
+mkdir -p "$root/linked" "$root/plugin/scripts"
+for f in standing-hook board-html dws; do ln -s "$here/$f" "$root/linked/$f"; done
+list="$(sed -n 's/^PLUGIN_LOOP_SCRIPTS="\(.*\)"$/\1/p' "$here/../../../scripts/director-install/director-install")"
+for f in $list; do cp "$here/$f" "$root/plugin/scripts/$f"; done
+was_h="$H" was_b="$BOARD_HTML" was_d="$DWS"
+for layout in linked plugin/scripts; do
+  H="$root/$layout/standing-hook" BOARD_HTML="$root/$layout/board-html" DWS="$root/$layout/dws"
+  shows "from the $layout layout" "$WIN" "20:44 CET" "$WIN_L"
+done
+H="$was_h" BOARD_HTML="$was_b" DWS="$was_d"
+
 # --- the rule --------------------------------------------------------------------------------------
 sec="$(sed -n '/^## Relaying/,/^## Capture triggers/p' "$SKILL")"
 printf '%s\n' "$sec" | tr '\n' ' ' | tr -s '[:space:]' ' ' | grep -Eiq 'every time you show the operator is local, with the zone written' && ok "SKILL.md states the local-time rule under Relaying" || bad "SKILL.md states the local-time rule under Relaying"
