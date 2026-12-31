@@ -79,6 +79,9 @@ type qEvent struct {
 	Ask          string   `json:"ask,omitempty"`
 	Card         string   `json:"card,omitempty"`
 	WaitsOn      string   `json:"waits_on,omitempty"`
+	Project      string   `json:"project,omitempty"`
+	Feature      string   `json:"feature,omitempty"`
+	IfNothing    string   `json:"if_nothing,omitempty"`
 	Decision     int      `json:"decision,omitempty"`
 	As           string   `json:"as,omitempty"`
 	Reason       string   `json:"reason,omitempty"`
@@ -92,14 +95,20 @@ type qEvent struct {
 
 // qRow is one question after the fold.
 type qRow struct {
-	Q        string   `json:"q,omitempty"`
-	Key      string   `json:"key,omitempty"`
-	State    string   `json:"state"`
-	As       string   `json:"as,omitempty"`
-	Text     string   `json:"text,omitempty"`
-	Options  []string `json:"options,omitempty"`
-	Sender   *qSender `json:"sender,omitempty"`
-	RaisedBy []string `json:"raised_by,omitempty"`
+	Q       string   `json:"q,omitempty"`
+	Key     string   `json:"key,omitempty"`
+	State   string   `json:"state"`
+	As      string   `json:"as,omitempty"`
+	Text    string   `json:"text,omitempty"`
+	Options []string `json:"options,omitempty"`
+	// What a reader needs to take the question cold.
+	Recommend  string   `json:"recommend,omitempty"`
+	ValidUntil string   `json:"valid_until,omitempty"`
+	Project    string   `json:"project,omitempty"`
+	Feature    string   `json:"feature,omitempty"`
+	IfNothing  string   `json:"if_nothing,omitempty"`
+	Sender     *qSender `json:"sender,omitempty"`
+	RaisedBy   []string `json:"raised_by,omitempty"`
 	// Unchecked is an imported open question nobody has looked at since.
 	Unchecked bool                       `json:"unchecked,omitempty"`
 	Extra     map[string]json.RawMessage `json:"extra,omitempty"`
@@ -282,7 +291,8 @@ func foldRow(evs []qLine) *qRow {
 		case "open", "record":
 			if r == nil {
 				r = &qRow{Q: e.Q, Key: e.Key, Sender: e.Sender, Options: e.Options, RaisedBy: e.RaisedBy,
-					Text: cmp.Or(e.Text, e.Question, e.Line), Unchecked: e.Unchecked}
+					Text: cmp.Or(e.Text, e.Question, e.Line), Unchecked: e.Unchecked, Recommend: e.Recommend,
+					ValidUntil: e.ValidUntil, Project: e.Project, Feature: e.Feature, IfNothing: e.IfNothing}
 			}
 		case "close", "reopen":
 			current = &sorted[i]
@@ -302,6 +312,11 @@ func foldRow(evs []qLine) *qRow {
 		case "revise":
 			r.Unchecked = false
 			r.Text = cmp.Or(e.Text, r.Text)
+			r.Recommend = cmp.Or(e.Recommend, r.Recommend)
+			r.ValidUntil = cmp.Or(e.ValidUntil, r.ValidUntil)
+			r.Project = cmp.Or(e.Project, r.Project)
+			r.Feature = cmp.Or(e.Feature, r.Feature)
+			r.IfNothing = cmp.Or(e.IfNothing, r.IfNothing)
 			if e.Options != nil {
 				r.Options = e.Options
 			}
@@ -372,6 +387,9 @@ type recordInput struct {
 	Ask        string   `json:"ask"`
 	Card       string   `json:"card"`
 	WaitsOn    string   `json:"waits_on"`
+	Project    string   `json:"project"`
+	Feature    string   `json:"feature"`
+	IfNothing  string   `json:"if_nothing"`
 }
 
 type closeInput struct {
@@ -639,14 +657,16 @@ func (s *qStore) record(in recordInput) (qResult, error) {
 			}
 			same := e.Text == in.Text && slices.Equal(e.Options, in.Options) && slices.Equal(e.RaisedBy, in.RaisedBy) &&
 				e.Recommend == in.Recommend && e.ValidUntil == in.ValidUntil && e.ReplyBy == in.ReplyBy &&
-				e.Ask == in.Ask && e.Card == in.Card && e.WaitsOn == in.WaitsOn
+				e.Ask == in.Ask && e.Card == in.Card && e.WaitsOn == in.WaitsOn &&
+				e.Project == in.Project && e.Feature == in.Feature && e.IfNothing == in.IfNothing
 			if !same || (in.Q == "" && e.Event != "record") || (in.Q != "" && (e.Event != "revise" || in.Q != e.Q)) {
 				return qResult{}, fmt.Errorf("op %s is already used by another write", op)
 			}
 			return qResult{Op: op, Q: e.Q}, s.syncExisting()
 		}
 		ev := qEvent{Event: "record", Op: op, Text: in.Text, Options: in.Options, Recommend: in.Recommend, ValidUntil: in.ValidUntil,
-			ReplyBy: in.ReplyBy, RaisedBy: in.RaisedBy, Ask: in.Ask, Card: in.Card, WaitsOn: in.WaitsOn}
+			ReplyBy: in.ReplyBy, RaisedBy: in.RaisedBy, Ask: in.Ask, Card: in.Card, WaitsOn: in.WaitsOn,
+			Project: in.Project, Feature: in.Feature, IfNothing: in.IfNothing}
 		if in.Q != "" {
 			if foldQuestions(old).row(in.Q) == nil {
 				return qResult{}, fmt.Errorf("%s is not recorded here", in.Q)
