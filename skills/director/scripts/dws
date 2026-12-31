@@ -3921,11 +3921,26 @@ def read_followups():
         return {}, {}, 0
 
 
+def highest_followup():
+    """The highest n of any F-n standing anywhere in the file, in a readable row or not, so no id is reused."""
+    try:
+        with open(followups_path(), "rb") as f:
+            return max((int(n) for n in re.findall(rb"F-([0-9]+)", f.read())), default=0)
+    except FileNotFoundError:
+        return 0
+
+
 def cmd_followup(a):
     """add, close and list over $DIRECTOR_STATE/followups.jsonl. The ids are minted and checked under one lock,
     and a refusal writes nothing."""
+    def read():
+        try:
+            return read_followups()
+        except (OSError, UnicodeDecodeError) as err:
+            why = getattr(err, "strerror", None) or "not UTF-8"
+            raise Refused(f"{followups_path()} cannot be read ({why}); nothing written")
     if a.followup_cmd == "list":
-        found, closed, bad = read_followups()
+        found, closed, bad = read()
         rows = sorted((v for k, v in found.items() if a.all or k not in closed), key=lambda v: (v[0], v[1]["id"]))
         out = [dict({k: r[k] for k in ("id", "at", "what", "owner", "due") if k in r},
                     **({"closed": closed[r["id"]].get("at"), "note": closed[r["id"]].get("note")} if r["id"] in closed else {}))
@@ -3951,9 +3966,9 @@ def cmd_followup(a):
     fd = os.open(followups_path() + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        found, closed, _ = read_followups()
+        found, closed, _ = read()
         if a.followup_cmd == "add":
-            n = 1 + max((int(k[2:]) for k in found if re.fullmatch(r"F-[0-9]+", k)), default=0)
+            n = 1 + highest_followup()
             row = {"event": "add", "id": f"F-{n}", "at": now(), "what": what, "owner": owner, "due": due}
         else:
             if a.id not in found:
@@ -3980,8 +3995,9 @@ def status_followups(t_now):
     blocks = []
     if rows:
         blocks.append(["## Overdue follow-ups"])
-        blocks.append([f"- {md(r['id'])} ({md(r['owner'])}, due {local_time(due, '%d %b %H:%M')}) {md(' '.join(r['what'].split()))}"
-                       for due, r in rows])
+        # one block each: status-publish withholds a whole block, and one withheld name must not hide the rest
+        blocks += [[f"- {md(r['id'])} ({md(r['owner'])}, due {hook['due_shown'](due, r['due'])}) {md(' '.join(r['what'].split()))}"]
+                   for due, r in rows]
     if bad:
         blocks.append([f"not read: followups.jsonl has {bad} unreadable line{'' if bad == 1 else 's'}"])
     return blocks

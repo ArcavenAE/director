@@ -333,7 +333,7 @@ def whole(path):
     return d
 
 
-def waiting_line(desk=True):
+def waiting_line(desk=True, loop=True):
     reads, read_age, why_reads = None, None, None
     if desk:
         reads, read_age, why_reads = read_input("desk-reads.jsonl", "read_at", last_row)
@@ -366,7 +366,8 @@ def waiting_line(desk=True):
             except (KeyError, TypeError, ValueError):
                 pass
         clauses.append(f"{len(waiting_prs)} approved PRs not merged (oldest {age_text(max(ages)) if ages else 'unknown'})")
-    clauses.extend(loop_waiting_clauses(t_now))
+    if loop:
+        clauses.extend(loop_waiting_clauses(t_now))
     if not clauses:
         return None
     if desk:
@@ -856,7 +857,7 @@ def followup_lines():
     out.append(f"follow-ups overdue: {len(rows)}")
     for due, r in rows[:FOLLOWUP_ROWS]:
         text = " ".join(r["what"].split())[:FOLLOWUP_TEXT]
-        out.append(f"  {r['id']} ({' '.join(r['owner'].split())}, due {local_time(due, '%d %b %H:%M')}) {text}")
+        out.append(f"  {r['id']} ({' '.join(r['owner'].split())}, due {due_shown(due, r['due'])}) {text}")
     if len(rows) > FOLLOWUP_ROWS:
         out.append(f"  +{len(rows) - FOLLOWUP_ROWS} more: dws followup list")
     return out
@@ -887,6 +888,13 @@ def followup_records(path):
 def open_overdue(found, closed, t_now):
     rows = [v for k, v in found.items() if k not in closed and v[0] < t_now]
     return sorted(rows, key=lambda v: (v[0], v[1]["id"]))
+
+
+def due_shown(due, raw):
+    """How a due is printed: a date as that date, though it counts as overdue only when the day ends."""
+    if len(raw) == 10:
+        return datetime.date.fromisoformat(raw).strftime("%d %b")
+    return local_time(due, "%d %b %H:%M")
 
 
 def due_time(raw):
@@ -1058,7 +1066,7 @@ def main():
         print(line)
     for line in followup_lines():
         print(line)
-    line = waiting_line("desk" not in unused)
+    line = waiting_line("desk" not in unused, "loop" not in unused)
     if line:
         print(line)
 

@@ -749,5 +749,12 @@ quiet "nothing overdue, no line; a date is due at the end of its day" 'follow-up
 fstate bad; echo 'not json' >"$F"; out="$(hook)"
 says "an unreadable line is said" '^follow-ups: UNKNOWN \('
 
+fstate dated; fadd 1 "dated" ann 2026-11-01; out="$(hook)"
+says "a date shows as that date" '^  F-1 \(ann, due 01 Nov\) dated$'
+oldfiles() { : >"$DIRECTOR_STATE/digest.md"; : >"$DIRECTOR_STATE/workstreams.jsonl"; touch -t 202001010000 "$DIRECTOR_STATE/digest.md" "$DIRECTOR_STATE/workstreams.jsonl"; }
+loopstate age-used 'unused = ["desk"]'; oldfiles; out="$(hook)"; says "loop used: an old digest and ledger are said" 'digest .* old; ledger .* old'
+loopstate age-unused 'unused = ["desk", "loop"]'; oldfiles; out="$(hook)"; quiet "loop unused: no digest or ledger age" 'digest |ledger '
+: >"$RELAY_LOG"
+
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

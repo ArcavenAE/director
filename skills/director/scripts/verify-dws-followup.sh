@@ -59,5 +59,23 @@ is "and the page is whole" has "## Features"
 fresh broken; echo 'not json' >"$F"; page
 is "an unreadable file is named as not read" has "not read: followups.jsonl"
 
+# an id is never handed out twice, whatever state the line that holds it is in
+reuse() { fresh "$1"; fu add --what a --owner o --due 2026-11-01; fu add --what b --owner o --due 2026-11-01; }
+reuse badline; sed -i.orig '/"F-2"/s/"due":"2026-11-01"/"due":"tomorrow"/' "$F"
+fu add --what c --owner o --due 2026-11-01; is "an unreadable row keeps its id" has F-3
+reuse torn; printf '{"event":"add","id":"F-7","at":"2026' >>"$F"
+fu add --what c --owner o --due 2026-11-01; is "a torn last line keeps its id" has F-8
+two() { fresh blocks; fu add --what "first one" --owner o --due 2026-11-01; fu add --what "second one" --owner o --due 2026-11-02; page; }
+two
+apart() { python3 -c 'import sys; b=open(sys.argv[1]).read().split("\n\n"); assert [sum("first one" in x or "second one" in x for x in b), sum("first one" in x and "second one" in x for x in b)]==[2,0]' "$root/page.md" 2>/dev/null; }
+is "each follow-up is a block of its own" apart
+is "a date shows as that date on the page" has "due 01 Nov)"
+fresh notutf; printf '\377\376\n' >"$F"; cp "$F" "$root/notutf.bytes"
+for args in "add --what x --owner y --due 2026-11-01" "list" "close F-1"; do
+  fu $args
+  oneline() { [[ $rc -ne 0 && "$out" != *Traceback* && "$out" != *$'\n'* && "$out" == *followups.jsonl*"nothing written"* ]] && cmp -s "$F" "$root/notutf.bytes"; }
+  is "a file that is not UTF-8 is refused in one line: ${args%% *}" oneline
+done
+
 echo "dws followup: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]
