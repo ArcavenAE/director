@@ -70,12 +70,54 @@ two
 apart() { python3 -c 'import sys; b=open(sys.argv[1]).read().split("\n\n"); assert [sum("first one" in x or "second one" in x for x in b), sum("first one" in x and "second one" in x for x in b)]==[2,0]' "$root/page.md" 2>/dev/null; }
 is "each follow-up is a block of its own" apart
 is "a date shows as that date on the page" has "due 01 Nov)"
-fresh notutf; printf '\377\376\n' >"$F"; cp "$F" "$root/notutf.bytes"
-for args in "add --what x --owner y --due 2026-11-01" "list" "close F-1"; do
-  fu $args
-  oneline() { [[ $rc -ne 0 && "$out" != *Traceback* && "$out" != *$'\n'* && "$out" == *followups.jsonl*"nothing written"* ]] && cmp -s "$F" "$root/notutf.bytes"; }
-  is "a file that is not UTF-8 is refused in one line: ${args%% *}" oneline
-done
+fresh notutf; printf '\377\376\n' >"$F"
+fu add --what x --owner y --due 2026-11-01; is "a line that is not UTF-8 does not stop add" has F-1
+fu list; is "nor list, which counts it" has "1 unreadable line"
+
+
+# review round: nothing accepted is lost, and a bad row costs only itself
+hook() { set +e; out="$(DIRECTOR_HOOK_SESSION=1 STANDING_HOOK_MCP=/nonexistent "$here/standing-hook" 2>&1)"; rc=$?; set -e; }
+ls_=$'\342\200\250' ps_=$'\342\200\251' nel=$'\302\205'
+fresh seps
+fu add --what "one${ls_}two${ps_}three" --owner "a${nel}b" --due 2026-01-01
+fu close F-9; fu add --what other --owner o --due 2026-01-01
+fu close F-2 --note "n${ls_}m"; fu list
+is "text with line separators is listed" has F-1
+is "and a close note with one still closes" lacks F-2
+hook; is "and it comes due" has "follow-ups overdue: 1"
+is "with nothing unreadable" lacks "follow-ups: UNKNOWN"
+fu close F-1; is "and it can be closed" test "$rc" -eq 0
+fresh cut; fu add --what kept --owner o --due 2026-01-01; printf '{"event":"add","id":"F-2","what":"\303' >>"$F"
+hook; is "a line torn inside a character leaves the rest showing" has "follow-ups overdue: 1"
+fu add --what after --owner o --due 2026-01-01; is "and add works" has F-3
+fresh edge; fu add --what x --owner o --due "0001-01-01T00:00:00+01:00"; refusedx() { [[ $rc -ne 0 && "$out" != *Traceback* && ! -s "$F" ]]; }
+is "a due that cannot be shown is refused at add" refusedx
+fu add --what good --owner o --due 2026-01-01
+printf '{"event":"add","id":"F-8","at":"x","what":"w","owner":"o","due":"0001-01-01T00:00:00+01:00"}\n{"event":"add","id":"F-9","at":"x","what":"\\ud800","owner":"o","due":"2026-01-01"}\n' >>"$F"
+hook; bad2() { [[ $rc -eq 0 && "$out" == *"follow-ups: UNKNOWN (2 unreadable"* && "$out" == *"follow-ups overdue: 1"* && "$out" == *"waiting:"* ]]; }
+is "a bad row costs only itself in the hook, and is counted" bad2
+page; is "and the page is still made" has "## Features"
+fresh zone; printf '%s\n' 'schema_version = 1' 'time_zone = "Mars/Olympus"' >"$DIRECTOR_STATE/operating-profile.toml"
+fu add --what tonight --owner o --due 2026-11-12
+out="$(TZ=Etc/GMT-5 DWS_NOW=2026-11-12T23:30:00Z "$DWS" status-page 2>/dev/null)"; rc=0
+is "with no readable zone a date ends in UTC, as the times show" lacks tonight
+fresh esc; printf '{"event":"add","id":"F\\u002d9","at":"x","what":"w","owner":"o","due":"2026-01-01"}\n' >"$F"
+fu add --what y --owner o --due 2026-01-01; is "an id written with an escape counts" has F-10
+fresh word; fu add --what "read PDF-2026 and IF-9$(printf '9%.0s' $(seq 6000))" --owner o --due 2026-01-01
+fu add --what y --owner o --due 2026-01-01; is "a word ending in F-n is no id" has F-2
+fresh ctl; printf '{"event":"add","id":"F-1","at":"x","what":"a\\u001b[31mred","owner":"%s\\u0007","due":"2026-01-01"}\n' "$(printf 'o%.0s' $(seq 200))" >"$F"
+hook; clean() { [[ "$out" == *"F-1 ("* && "$out" != *$'\033'* && "$out" != *$'\007'* && "$out" != *"$(printf 'o%.0s' $(seq 41))"* ]]; }
+is "the hook prints no control character and limits the owner" clean
+fresh locked; : >"$F"
+python3 -I -c 'import fcntl,sys,time; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX); time.sleep(12)' "$F.lock" & holder=$!
+sleep 1; began=$SECONDS; fu add --what x --owner o --due 2026-01-01
+gaveup() { [[ $rc -ne 0 && "$out" == *"nothing written"* && "$out" != *Traceback* && $((SECONDS - began)) -le 8 ]]; }
+is "a held lock is given up on with a message" gaveup
+kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true
+fresh ro; : >"$F"; chmod 400 "$F"; fu add --what x --owner o --due 2026-01-01
+nowrite() { [[ $rc -ne 0 && "$out" == *"nothing written"* && "$out" != *Traceback* ]]; }
+is "a failed write is a message" nowrite
+chmod 600 "$F"
 
 echo "dws followup: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

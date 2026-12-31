@@ -10,8 +10,8 @@
   director-profile launch-env [FILE]          print key=value for the launch settings the
                                               profile sets, for director-session
   director-profile time-zone                  print the zone to show times in as a JSON pair
-  director-profile unused                     print the profile's unused sources as a JSON list
                                               [name or null, reason or null]; exit 0
+  director-profile settings                   print that pair and the unused list as one JSON object
 
 The first build (aae-orc-d2sol, sim/design/director-bootstrap.md section 2.3): a
 profile is a pointer, not the model. It checks structure only. What the first
@@ -323,7 +323,7 @@ def zone_named(name, what):
 
 
 NEWER_WAIT = 2.0  # seconds in all for newer pythons; this runs inside a hook on every turn
-_SPENT = [0.0]  # of NEWER_WAIT already used: every question to a newer python shares the one wait
+_ASKED = []  # a newer python's one answer for the zone and the unused list, so they share one call and one wait
 # A TZ value written as a POSIX rule, such as EST5EDT,M3.2.0,M11.1.0, names no file.
 POSIX_TZ = re.compile(r"([A-Za-z]{3,}|<[A-Za-z0-9+-]{3,}>)[+-]?\d{1,2}(:\d\d){0,2}"
                       r"(([A-Za-z]{3,}|<[A-Za-z0-9+-]{3,}>)([+-]?\d{1,2}(:\d\d){0,2})?(,[^,]+,[^,]+)?)?")
@@ -358,39 +358,38 @@ def host_zone():
     return None, None
 
 
-def ask_newer(verb):
-    """(what a newer python printed for this file's verb, whether the wait ran out). All calls share NEWER_WAIT."""
-    began = time.monotonic()
-    end = began + NEWER_WAIT - _SPENT[0]
-    late = False
-    try:
-        for minor in range(15, MIN[1] - 1, -1):
-            found = shutil.which("python3.%d" % minor)
-            if not found:
-                continue
-            left = end - time.monotonic()
-            if left <= 0:
-                late = True
-                break
-            try:
-                run = subprocess.run([found, os.path.abspath(__file__), verb],
-                                     capture_output=True, text=True, timeout=left)
-                return json.loads(run.stdout), False
-            except subprocess.TimeoutExpired:
-                late = True
-                continue
-            except (OSError, ValueError, subprocess.SubprocessError):
-                continue
-        return None, late
-    finally:
-        _SPENT[0] += time.monotonic() - began
+def ask_newer():
+    """(what a newer python printed for `settings`, or None; whether the wait ran out). Asked once per run."""
+    if _ASKED:
+        return _ASKED[0]
+    end = time.monotonic() + NEWER_WAIT
+    answer, late = None, False
+    for minor in range(15, MIN[1] - 1, -1):
+        found = shutil.which("python3.%d" % minor)
+        if not found:
+            continue
+        left = end - time.monotonic()
+        if left <= 0:
+            late = True
+            break
+        try:
+            run = subprocess.run([found, os.path.abspath(__file__), "settings"],
+                                 capture_output=True, text=True, timeout=left)
+            answer = json.loads(run.stdout)
+            break
+        except subprocess.TimeoutExpired:
+            late = True
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+    _ASKED.append((answer, late))
+    return _ASKED[0]
 
 
 def zone_from_newer():
     """display_zone() for a python without tomllib: ask a newer one, which runs this file."""
-    answer, late = ask_newer("time-zone")
+    answer, late = ask_newer()
     if answer is not None:
-        name, reason = answer
+        name, reason = answer["zone"]
         return (zoneinfo.ZoneInfo(name) if name else None), reason
     if late:
         return None, "time_zone not read: no newer python3 answered in time"
@@ -639,8 +638,8 @@ def unused_sources():
     if tuple(sys.version_info[:2]) < MIN:
         if find_file(None)[0] is None:
             return []
-        answer = ask_newer("unused")[0]
-        return [n for n in answer if n in UNUSED_NAMES] if isinstance(answer, list) else []
+        answer = ask_newer()[0]
+        return [n for n in answer["unused"] if n in UNUSED_NAMES] if answer is not None else []
     data = load(None)[0]
     listed = data.get("unused") if data else None
     return [n for n in listed if n in UNUSED_NAMES] if isinstance(listed, list) else []
@@ -651,8 +650,9 @@ def main(argv):
         return cmd_check(argv[1] if len(argv) == 2 else None)
     if argv == ["time-zone"]:
         return cmd_time_zone()
-    if argv == ["unused"]:
-        print(json.dumps(unused_sources()))
+    if argv == ["settings"]:
+        zone, reason = display_zone()
+        print(json.dumps({"zone": [zone.key if zone else None, reason], "unused": unused_sources()}))
         return 0
     if len(argv) >= 1 and argv[0] == "launch-env" and len(argv) <= 2:
         return cmd_launch_env(argv[1] if len(argv) == 2 else None)

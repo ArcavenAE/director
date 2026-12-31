@@ -3922,12 +3922,22 @@ def read_followups():
 
 
 def highest_followup():
-    """The highest n of any F-n standing anywhere in the file, in a readable row or not, so no id is reused."""
+    """The highest n of any F-n standing anywhere in the file, in a readable row or not, so no id is reused. A
+    word that only ends in F-n (PDF-2026) is not one; an id written with a JSON escape is read parsed."""
     try:
         with open(followups_path(), "rb") as f:
-            return max((int(n) for n in re.findall(rb"F-([0-9]+)", f.read())), default=0)
+            data = f.read()
     except FileNotFoundError:
         return 0
+    seen = [int(n) for n in re.findall(rb"(?<![A-Za-z0-9])F-([0-9]{1,12})", data)]
+    for raw in data.split(b"\n"):
+        try:
+            m = re.fullmatch(r"F-([0-9]{1,12})", json.loads(raw.decode("utf-8"))["id"])
+        except Exception:
+            continue
+        if m:
+            seen.append(int(m.group(1)))
+    return max(seen, default=0)
 
 
 def cmd_followup(a):
@@ -3936,9 +3946,8 @@ def cmd_followup(a):
     def read():
         try:
             return read_followups()
-        except (OSError, UnicodeDecodeError) as err:
-            why = getattr(err, "strerror", None) or "not UTF-8"
-            raise Refused(f"{followups_path()} cannot be read ({why}); nothing written")
+        except OSError as err:
+            raise Refused(f"{followups_path()} cannot be read ({err.strerror or err}); nothing written")
     if a.followup_cmd == "list":
         found, closed, bad = read()
         rows = sorted((v for k, v in found.items() if a.all or k not in closed), key=lambda v: (v[0], v[1]["id"]))
@@ -3958,29 +3967,28 @@ def cmd_followup(a):
         if not what or not owner:
             raise Refused("--what and --owner must not be empty; nothing written")
         try:
-            hook_names()["due_time"](due)
+            hook_names()["due_shown"](hook_names()["due_time"](due), due)
         except (ValueError, OverflowError):
             raise Refused(f"--due {due!r} cannot be read; use YYYY-MM-DD, or a time such as 2026-12-31T12:47Z "
                           "(seconds optional, Z or an offset required); nothing written")
-    os.makedirs(STATE, exist_ok=True)
-    fd = os.open(followups_path() + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        found, closed, _ = read()
-        if a.followup_cmd == "add":
-            n = 1 + highest_followup()
-            row = {"event": "add", "id": f"F-{n}", "at": now(), "what": what, "owner": owner, "due": due}
-        else:
-            if a.id not in found:
-                raise Refused(f"{a.id} is not a follow-up; nothing written")
-            if a.id in closed:
-                raise Refused(f"{a.id} is already closed; nothing written")
-            row = {"event": "close", "id": a.id, "at": now()}
-            if a.note:
-                row["note"] = a.note
-        append(row, followups_path())
-    finally:
-        os.close(fd)
+        os.makedirs(STATE, exist_ok=True)
+        with Locked(followups_path() + ".lock"):
+            found, closed, _ = read()
+            if a.followup_cmd == "add":
+                n = 1 + highest_followup()
+                row = {"event": "add", "id": f"F-{n}", "at": now(), "what": what, "owner": owner, "due": due}
+            else:
+                if a.id not in found:
+                    raise Refused(f"{a.id} is not a follow-up; nothing written")
+                if a.id in closed:
+                    raise Refused(f"{a.id} is already closed; nothing written")
+                row = {"event": "close", "id": a.id, "at": now()}
+                if a.note:
+                    row["note"] = a.note
+            append(row, followups_path())
+    except OSError as err:
+        raise Refused(f"{followups_path()} cannot be written ({err.strerror or err}); nothing written")
     print(row["id"] if a.followup_cmd == "add" else f"{a.id} closed")
 
 
@@ -3988,7 +3996,7 @@ def status_followups(t_now):
     """The page's blocks for overdue follow-ups: nothing when none is overdue."""
     try:
         found, closed, bad = read_followups()
-    except (OSError, UnicodeDecodeError):
+    except OSError:
         return [["not read: followups.jsonl"]]
     hook = hook_names()
     rows = hook["open_overdue"](found, closed, instant(t_now))

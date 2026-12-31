@@ -437,9 +437,10 @@ questions crowds them out. Three scripts in `scripts/` give them one.
   and page-pick part out of the first checklist line, the card lines and the Desk half of `due:` and
   `waiting:`; `DIRECTOR_DESK=0` counts as `desk`. A listed `loop` silences the loop lines, and the Desk and
   dashboard are then judged from their own files. A source that is not listed still says when it is broken.
+  A profile that fails its own check still silences the source names it knows.
   Install this version before the key goes into a profile: an older `director-profile` refuses it.
 - The hook also prints overdue follow-ups from `$DIRECTOR_STATE/followups.jsonl`: a count, the three oldest
-  and the number of the rest. `dws followup add --what --owner --due`, `close F-n` and `list` write and read
+  and the number of the rest; the status page lists them all under their own heading. `dws followup add --what --owner --due`, `close F-n` and `list` write and read
   that record; `due` is a date (due when the day ends) or a time with `Z` or an offset.
 - `reference/relay-template.md` is the form to fill before a relay.
 - `${DIRECTOR_HOME:-$HOME/.director}/bin/composer-check` looks at a pane before an inject that ends in Enter. It

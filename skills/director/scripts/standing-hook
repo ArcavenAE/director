@@ -836,6 +836,12 @@ def bound_env(name, default):
 
 FOLLOWUP_ROWS = 3
 FOLLOWUP_TEXT = 80
+FOLLOWUP_OWNER = 40
+
+
+def printable(text, limit):
+    """One line with no control characters, cut to limit."""
+    return "".join(c for c in " ".join(text.split()) if c.isprintable())[:limit]
 
 
 def followup_lines():
@@ -846,7 +852,7 @@ def followup_lines():
         found, closed, bad = followup_records(os.path.join(state_dir(), "followups.jsonl"))
     except FileNotFoundError:
         return []
-    except (OSError, UnicodeDecodeError) as err:
+    except OSError as err:
         return [f"follow-ups: UNKNOWN (followups.jsonl unreadable: {getattr(err, 'strerror', None) or type(err).__name__})"]
     rows = open_overdue(found, closed, now())
     out = []
@@ -856,8 +862,8 @@ def followup_lines():
         return out
     out.append(f"follow-ups overdue: {len(rows)}")
     for due, r in rows[:FOLLOWUP_ROWS]:
-        text = " ".join(r["what"].split())[:FOLLOWUP_TEXT]
-        out.append(f"  {r['id']} ({' '.join(r['owner'].split())}, due {due_shown(due, r['due'])}) {text}")
+        out.append(f"  {printable(r['id'], 16)} ({printable(r['owner'], FOLLOWUP_OWNER)}, due {due_shown(due, r['due'])}) "
+                   f"{printable(r['what'], FOLLOWUP_TEXT)}")
     if len(rows) > FOLLOWUP_ROWS:
         out.append(f"  +{len(rows) - FOLLOWUP_ROWS} more: dws followup list")
     return out
@@ -866,21 +872,24 @@ def followup_lines():
 def followup_records(path):
     """(open and closed rows by id as (due, record), close events by id, count of unreadable lines) from a
     followups.jsonl. `dws followup` reads the record through this too, so there is one parser."""
-    with open(path, encoding="utf-8") as f:
-        lines = f.read().splitlines()
+    with open(path, "rb") as f:
+        lines = f.read().split(b"\n")  # only a newline ends a row; a text may hold U+2028 and its kind
     found, closed, bad = {}, {}, 0
     for raw in lines:
         if not raw.strip():
             continue
-        try:
-            r = json.loads(raw)
+        try:  # each row's own fault costs only that row
+            r = json.loads(raw.decode("utf-8"))
+            json.dumps(r, ensure_ascii=False).encode("utf-8")  # a lone surrogate cannot be printed
             if r["event"] == "close":
                 closed[r["id"]] = r
             elif r["event"] == "add" and all(isinstance(r[k], str) for k in ("id", "what", "owner", "due")):
-                found[r["id"]] = (due_time(r["due"]), r)
+                due = due_time(r["due"])
+                due_shown(due, r["due"])  # a time that cannot be shown is a bad row
+                found[r["id"]] = (due, r)
             else:
                 bad += 1
-        except (ValueError, KeyError, TypeError, OverflowError):
+        except Exception:
             bad += 1
     return found, closed, bad
 
@@ -905,10 +914,13 @@ def due_time(raw):
         try:
             names = profile_names()
             names["local_time"](now(), "%H")  # reads the zone once and keeps it
-            zone = names["_SHOWN"][0][0]
+            zone, reason = names["_SHOWN"][0]
         except Exception:
-            zone = None
-        return day.replace(tzinfo=zone) if zone else day.astimezone()
+            zone, reason = None, "not read"
+        if zone:
+            return day.replace(tzinfo=zone)
+        # no zone and a reason: times show in UTC, so the day ends in UTC too; no reason: the host's own zone
+        return day.replace(tzinfo=datetime.timezone.utc) if reason else day.astimezone()
     t = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
     if t.tzinfo is None:
         raise ValueError("a time needs Z or an offset")
