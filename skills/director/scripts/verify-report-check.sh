@@ -44,13 +44,13 @@ is "bullets under a lead that names nothing are judged one by one" "2 1 2:name" 
 is "a short acknowledgement is not an item" "0 0 " 'Both are under way.'
 
 # --- (b) an id with no plain name beside it ---------------------------------------------------------
-is "a bare id is flagged" "1 2 1:id,1:name" 'Still waiting on you: may the team build I-12 this week?'
+is "a bare id is flagged" "1 1 1:id,1:name" 'Still waiting on you: may the team build I-12 this week?'
 is "an id with its name in brackets after it is clean" "1 0 " 'I-12 (offline upload for the photo app): the design is written.'
 is "an id in brackets after words is clean" "1 0 " 'The new retry queue is merged (acme/kite-server#4).'
 is "a feature name in the same sentence names the id" "1 0 " 'The offline upload design is in review as kite-server#9.'
 is "a repository name alone does not name an id" "1 1 1:id" 'Only kite-server#7 is left of that work for now.'
-is "a ticket id and a message id are ids" "1 2 1:id,1:id" 'For frost warnings, see the answer. Then look at acme-orc-a1b2c and 01ABCDEFGHJKMNPQRSTVWXYZ00 too.'
-is "a heading that names the feature covers an id line" "2 0 " '## Offline upload' '' 'May work start on the queue this week?' '(I-12, I-13)'
+is "a ticket id and a message id are ids" "1 1 1:id,1:id" 'For frost warnings, see the answer. Then look at acme-orc-a1b2c and 01ABCDEFGHJKMNPQRSTVWXYZ00 too.'
+is "a heading that names the feature covers an id line" "1 0 " '## Offline upload' '' 'May work start on the queue this week?' '(I-12, I-13)'
 
 # --- warns, never blocks ----------------------------------------------------------------------------
 check 'The second review came back with three faults to fix, see I-9.'
@@ -75,7 +75,7 @@ hook() { set +e; out="$(printf '%s' "$1" | "$BIN" --stop-hook 2>&1)"; rc=$?; set
 log="$DIRECTOR_STATE/report-check.jsonl"
 hook '{"hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"The second review came back with secretword faults, see I-9."}'
 [[ $rc -eq 0 ]] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert list(d)==["systemMessage"] and "I-9" in d["systemMessage"]' "$out" 2>/dev/null && ok "the hook shows the warning as a systemMessage and nothing that blocks" || bad "hook warning" "rc=$rc $out"
-python3 -c 'import json,sys; d=[json.loads(l) for l in open(sys.argv[1])]; assert len(d)==1 and sorted(d[0])==["flagged","items","time"] and d[0]["items"]==1 and d[0]["flagged"]==2' "$log" 2>/dev/null && ! grep -q secretword "$log" && ok "the hook logs one line of counts and no reply text" || bad "hook log" "$(cat "$log" 2>/dev/null)"
+python3 -c 'import json,sys; d=[json.loads(l) for l in open(sys.argv[1])]; assert len(d)==1 and sorted(d[0])==["flagged","items","time"] and d[0]["items"]==1 and d[0]["flagged"]==1' "$log" 2>/dev/null && ! grep -q secretword "$log" && ok "the hook logs one line of counts and no reply text" || bad "hook log" "$(cat "$log" 2>/dev/null)"
 hook '{"hook_event_name":"Stop","last_assistant_message":"The photo app is ready."}'
 [[ $rc -eq 0 && -z "$out" && "$(wc -l <"$log" | tr -d ' ')" == 2 ]] && ok "a clean reply prints nothing and is counted" || bad "clean reply" "rc=$rc $out"
 hook 'not json'
