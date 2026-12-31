@@ -3805,6 +3805,9 @@ def status_entry(feature, rows, t_now):
         t = max(kept.values(), default=None)
         updated = (local_day(t), 0, t) if t else None
         last = f"Last moved: {local_time(t, '%Y-%m-%d %H:%M %Z') if t else NOT_RECORDED}"
+        own = [kept[r["slug"]] for r in named if r["slug"] in kept]
+        if named and t and (not own or t > max(own)):
+            last += " (linked work)"  # later than anything the named rows, which give State, show
     else:
         updated, last = typed_update(typed, t_now), f"Last moved: {NOT_RECORDED}"
         if updated:

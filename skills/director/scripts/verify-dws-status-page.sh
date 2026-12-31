@@ -450,7 +450,7 @@ moved_is "and its move is not recorded" future-only "$P" "Last moved: not record
 recent "beside a future row, the good row dates the feature" "$P" future-beside
 moved_is "and the good row's time is shown" future-beside "$P" "Last moved: 2026-11-11 10:00 CET"
 
-# --- State, Next and Last moved come from the same row, picked by parsed time ----------------------
+# --- State and Next from a named row if any, Last moved from every carrying row, both by parsed time ----------------------
 entry_is() { local got; got="$(sed -n "/^### p \/ $2\$/,/^Done when/p" "$3" | grep -E '^(State|Next|Last moved):' | tr '\n' '|' || true)"
   if [[ "$got" == "$4" ]]; then ok "$1"; else bad "$1" "$got"; fi; }
 row() { at "$2" "$DWS" open "$1" --title "$1" --owner t --stage "$3" --next "$4" >/dev/null; }
@@ -466,6 +466,25 @@ P="$root/lead.md"; render "$P"
 entry_is "a future row does not lead" future-lead "$P" "State: building|Next: keep going|Last moved: 2026-11-11 10:00 CET|"
 entry_is "rows are ordered by time, not by text" by-time "$P" "State: building|Next: time says later|Last moved: 2026-11-11 21:00 CET|"
 entry_is "an unreadable stamp does not lead" unreadable "$P" "State: building|Next: keep going|Last moved: 2026-11-11 10:00 CET|"
+
+# --- a Last moved later than every named row's time says it is linked work ------------------------
+linked() { at "$2" "$DWS" open "$1" --title "$1" --owner t --stage building --next "$1 next" --link "pr:example/app#$3" >/dev/null; }
+quiet_state linkedwork 2026-11-12T11:00:00Z
+row early 2026-11-09T09:00:00Z building "early next"
+linked later 2026-11-12T09:00:00Z 50
+row blind soon designed "blind next"
+linked today 2026-11-12T09:00:00Z 51
+row lead 2026-11-12T09:00:00Z building "lead next"
+linked older 2026-11-09T09:00:00Z 52
+linked alone 2026-11-12T09:00:00Z 53
+printf '[[feature]]\nproject = "p"\nname = "%s"\nteam = "t"\nfinish = "x"\nlinks = [%s]\n' \
+  named-older '"ws:early","pr:example/app#50"' named-blind '"ws:blind","pr:example/app#51"' \
+  named-latest '"ws:lead","pr:example/app#52"' names-none '"pr:example/app#53"' >"$DIRECTOR_STATE/features.toml"
+P="$root/linked.md"; render "$P"
+moved_is "a linked row later than the named one is marked" named-older "$P" "Last moved: 2026-11-12 10:00 CET (linked work)"
+entry_is "a named row with no readable time keeps state, and the move is marked" named-blind "$P" "State: designed|Next: blind next|Last moved: 2026-11-12 10:00 CET (linked work)|"
+moved_is "a named row that is the latest is not marked" named-latest "$P" "Last moved: 2026-11-12 10:00 CET"
+moved_is "a feature that names no row is not marked" names-none "$P" "Last moved: 2026-11-12 10:00 CET"
 
 echo "dws status-page: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]
