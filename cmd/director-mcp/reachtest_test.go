@@ -1,0 +1,242 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+)
+
+const reachSender = "01BBBBBBBBBBBBBBBBBBBBBBBB"
+
+type reachRig struct {
+	ctx context.Context
+	url string
+	gjs jetstream.JetStream
+}
+
+func newReachRig(t *testing.T) *reachRig {
+	t.Helper()
+	t.Setenv("DIRECTOR_STATE", t.TempDir())
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	t.Cleanup(cancel)
+	url := startScratchServer(t)
+	nc, _ := provision(t, ctx, url)
+	gjs, err := jetstream.NewWithDomain(nc, "global")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gjs.CreateStream(ctx, jetstream.StreamConfig{Name: "GLOBAL_TO_c1", Subjects: []string{clusterSubject}}); err != nil {
+		t.Fatal(err)
+	}
+	kv, err := gjs.KeyValue(ctx, globalPresenceBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup := globalConfig{Domain: "global", Cluster: "c1", Role: roleSupervisor}
+	row, _ := json.Marshal(map[string]any{"cluster": "c1", "role": roleSupervisor, "agent_id": "sup-g1",
+		"instance": reachSender, "state": "live", "ts": time.Now().UTC().Format(time.RFC3339)})
+	if _, err := kv.Put(ctx, sup.presenceKey(reachSender), row); err != nil {
+		t.Fatal(err)
+	}
+	return &reachRig{ctx: ctx, url: url, gjs: gjs}
+}
+
+func (r *reachRig) seat(t *testing.T, role string) *Bus {
+	t.Helper()
+	b, err := connect(r.ctx, r.url, Sender{AgentID: "operator-g1", Workspace: "ws1", Team: "ops"},
+		&globalConfig{Domain: "global", Cluster: "c1", Role: role})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.close)
+	if _, err := b.globalReady(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// send puts one message on the seat's global inbox. extra overrides envelope fields.
+func (r *reachRig) send(t *testing.T, b *Bus, id, perf, instance string, extra map[string]any) {
+	t.Helper()
+	m := map[string]any{"schema_version": 1, "message_id": id, "performative": perf,
+		"sender":    map[string]any{"agent_id": "sup-g1", "workspace": "ws1", "instance": instance},
+		"recipient": map[string]any{"address": "global://director"},
+		"content":   map[string]any{"type": "text", "data": "are you there"},
+		"sent_at":   "2026-01-02T03:04:05Z"}
+	for k, v := range extra {
+		m[k] = v
+	}
+	body, _ := json.Marshal(m)
+	if _, err := r.gjs.Publish(r.ctx, b.global.cfg.inboxSubject(), body); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r *reachRig) answers(t *testing.T) []map[string]any {
+	t.Helper()
+	st, err := r.gjs.Stream(r.ctx, "GLOBAL_TO_c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := st.Info(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []map[string]any
+	for seq := info.State.FirstSeq; seq != 0 && seq <= info.State.LastSeq; seq++ {
+		m, err := st.GetMsg(r.ctx, seq)
+		if err != nil {
+			continue
+		}
+		var e map[string]any
+		if err := json.Unmarshal(m.Data, &e); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func (r *reachRig) read(t *testing.T, b *Bus) string {
+	t.Helper()
+	e, _, _, err := b.global.receive(r.ctx, time.Second, b.self.AgentID, b.instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil {
+		return ""
+	}
+	return e.MessageID
+}
+
+func tick(t *testing.T, r *reachRig, b *Bus) uint64 {
+	t.Helper()
+	n, err := (busCueSource{b}).count(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+var marked = map[string]any{"reach_test": true}
+
+func TestAReachTestIsAnsweredOnTheCueTickAndNeverDelivered(t *testing.T) {
+	r := newReachRig(t)
+	b := r.seat(t, roleDirector)
+	r.send(t, b, "t1", "REQUEST", reachSender, marked)
+	if n := tick(t, r, b); n != 0 {
+		t.Errorf("the tick counts %d waiting, want 0", n)
+	}
+	tick(t, r, b)
+	got := r.answers(t)
+	if len(got) != 1 {
+		t.Fatalf("%d answers, want 1", len(got))
+	}
+	a := got[0]
+	if a["automatic"] != true || a["in_reply_to"] != "t1" || a["performative"] != "INFORM" {
+		t.Errorf("answer = %v, want an automatic INFORM in reply to t1", a)
+	}
+	text, _ := a["content"].(map[string]any)["data"].(string)
+	for _, want := range []string{"FOR sup-g1\n", "not show that a director is reading", "sent_at 2026-01-02T03:04:05Z", "answered_at "} {
+		if !strings.Contains(text, want) {
+			t.Errorf("answer text %q lacks %q", text, want)
+		}
+	}
+	if id := r.read(t, b); id != "" {
+		t.Errorf("the director was handed %q, want nothing", id)
+	}
+}
+
+func TestAWaitBeforeTheTickAnswersTheReachTest(t *testing.T) {
+	r := newReachRig(t)
+	b := r.seat(t, roleDirector)
+	r.send(t, b, "t1", "QUERY", reachSender, marked)
+	if id := r.read(t, b); id != "" {
+		t.Errorf("the director was handed %q, want nothing", id)
+	}
+	if n := len(r.answers(t)); n != 1 {
+		t.Errorf("%d answers, want 1", n)
+	}
+}
+
+func TestAReachTestBehindOrdinaryMailIsAnsweredOnceAndNotCounted(t *testing.T) {
+	r := newReachRig(t)
+	b := r.seat(t, roleDirector)
+	r.send(t, b, "m1", "REQUEST", reachSender, nil)
+	r.send(t, b, "t1", "REQUEST", reachSender, marked)
+	if n := tick(t, r, b); n != 1 {
+		t.Errorf("the tick counts %d waiting, want 1", n)
+	}
+	// The same test stored a second time is answered once.
+	r.send(t, b, "t1", "REQUEST", reachSender, marked)
+	if n := tick(t, r, b); n != 1 {
+		t.Errorf("after the second copy the tick counts %d waiting, want 1", n)
+	}
+	if n := len(r.answers(t)); n != 1 {
+		t.Errorf("%d answers, want 1", n)
+	}
+	if first, second := r.read(t, b), r.read(t, b); first != "m1" || second != "" {
+		t.Errorf("the director read %q then %q, want m1 then nothing", first, second)
+	}
+}
+
+// A guard: it passes without the feature.
+func TestAReachTestThatCannotBeAnsweredIsOrdinaryMail(t *testing.T) {
+	r := newReachRig(t)
+	b := r.seat(t, roleDirector)
+	r.send(t, b, "t1", "REQUEST", "01CCCCCCCCCCCCCCCCCCCCCCCC", marked)
+	if n := tick(t, r, b); n != 1 {
+		t.Errorf("the tick counts %d waiting, want 1", n)
+	}
+	if id := r.read(t, b); id != "t1" {
+		t.Errorf("read %q, want t1", id)
+	}
+}
+
+// A guard: it passes without the feature.
+func TestOnlyAMarkedRequestOrQueryToTheDirectorIsAnswered(t *testing.T) {
+	r := newReachRig(t)
+	b := r.seat(t, roleDirector)
+	for id, c := range map[string]struct {
+		perf  string
+		extra map[string]any
+	}{
+		"unmarked":  {"REQUEST", nil},
+		"inform":    {"INFORM", marked},
+		"automatic": {"REQUEST", map[string]any{"reach_test": true, "automatic": true}},
+	} {
+		r.send(t, b, id, c.perf, reachSender, c.extra)
+		tick(t, r, b)
+		if got := r.read(t, b); got != id {
+			t.Errorf("read %q, want %q", got, id)
+		}
+	}
+	sup := r.seat(t, roleSupervisor)
+	body, _ := json.Marshal(map[string]any{"schema_version": 1, "message_id": "s1", "performative": "REQUEST",
+		"reach_test": true, "sender": map[string]any{"agent_id": "sup-g1", "instance": reachSender},
+		"content": map[string]any{"type": "text", "data": "x"}})
+	if _, err := r.gjs.Publish(r.ctx, clusterSubject, body); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.read(t, sup); got != "s1" {
+		t.Errorf("a supervisor read %q, want s1", got)
+	}
+}
+
+func TestSendMessageMarksOnlyARequestOrQuery(t *testing.T) {
+	self := Sender{AgentID: "a", Workspace: "w", Team: "t"}
+	e, _, err := buildSendEnvelope(self, json.RawMessage(`{"to":"global://director","performative":"QUERY","text":"x","reach_test":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, _ := json.Marshal(e); !strings.Contains(string(body), `"reach_test":true`) {
+		t.Errorf("the envelope carries no mark: %s", body)
+	}
+	if _, _, err := buildSendEnvelope(self, json.RawMessage(`{"to":"global://director","performative":"INFORM","text":"x","reach_test":true}`)); err == nil {
+		t.Error("a marked INFORM was accepted, want a refusal")
+	}
+}
