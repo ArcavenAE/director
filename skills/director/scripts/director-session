@@ -284,6 +284,17 @@ rules_hook_args() {
   rules_args=(--settings "$json")
 }
 
+# The director's bus program publishes when the login expires, so it is told where the check is: a value
+# already set wins, else the login-expiry beside this launcher. Without one the launch goes on without it.
+login_expiry_env() {
+  local cmd="${DIRECTOR_LOGIN_EXPIRY_CMD:-}"
+  if [[ -z "$cmd" ]]; then
+    cmd="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/login-expiry"
+    [[ -x "$cmd" ]] || return 0
+  fi
+  env_json="$(printf '%s' "$env_json" | jq --arg c "$cmd" '. + {DIRECTOR_LOGIN_EXPIRY_CMD:$c}')"
+}
+
 chan_args=()
 announce_channel() {
   echo "director-session: channel flag ON, server:$1. Claude Code will show one prompt at startup to confirm development channels; this launcher does not answer it, you do." >&2
@@ -420,6 +431,7 @@ if [[ $marvel_role -eq 1 ]]; then
     fi
     env_json="$(printf '%s' "$env_json" | jq --arg c "$DIRECTOR_CLUSTER" '. + {DIRECTOR_CLUSTER:$c}')"
   fi
+  login_expiry_env
   brief=()
   if [[ -n "${MARVEL_FIRST_PROMPT:-}" ]]; then brief=("$MARVEL_FIRST_PROMPT"); fi
   if [[ $harness == claude ]]; then
@@ -498,6 +510,7 @@ if [[ -n "$own_id" ]]; then
     chan_args=(--dangerously-load-development-channels server:director)
     announce_channel director
   fi
+  login_expiry_env
   # Pass the config as a JSON STRING (the confirmed --mcp-config form); no temp
   # file, nothing to clean up. --strict-mcp-config loads ONLY this server, so a
   # project-scoped director-mcp (baked DIRECTOR_AGENT_ID=operator) is bypassed.

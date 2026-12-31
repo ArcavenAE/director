@@ -598,6 +598,24 @@ run "$work/plain" "${seat_env[@]}" -- --marvel-role; [[ "$rc" -eq 0 && "$(count 
 run "$work/plain" "${cfgenv[@]}" -- --settings '{}'
 [[ "$rc" -eq 0 && "$(count --settings)" == 1 && "$argv" != *"$want"* && "$out" == *"you passed --settings"* ]] || miss "rules hook: a caller's --settings is kept and the loss is said: rc=$rc argv=$argv out=$out"
 
+# ---- the login expiry check: director's bus program is told where login-expiry is (director-stopped alert) ----
+# Read from the launcher's own MCP config, own-config and marvel-role alike.
+lecmd() { printf '"DIRECTOR_LOGIN_EXPIRY_CMD":"%s"' "$1"; }
+sdir="$(cd "$(dirname "$SESSION")" && pwd)"
+run "$work/plain" -- --own-config director
+[[ "$rc" -eq 0 && "$argv" == *"$(lecmd "$sdir/login-expiry")"* ]] || miss "login expiry: --own-config did not point the bus program at the login-expiry beside the launcher: rc=$rc argv=$argv"
+run "$work/plain" "${seat_env[@]}" -- --marvel-role
+[[ "$rc" -eq 0 && "$argv" == *"$(lecmd "$sdir/login-expiry")"* ]] || miss "login expiry: --marvel-role did not point the bus program at the login-expiry beside the launcher: rc=$rc argv=$argv"
+run "$work/plain" DIRECTOR_LOGIN_EXPIRY_CMD=/opt/my/check -- --own-config director
+[[ "$rc" -eq 0 && "$argv" == *"$(lecmd /opt/my/check)"* ]] || miss "login expiry: a DIRECTOR_LOGIN_EXPIRY_CMD already in the environment must win: rc=$rc argv=$argv"
+# a copy of the launcher with no login-expiry beside it must start, with the variable left out
+mkdir -p "$work/alone"
+cp "$SESSION" "$work/alone/director-session"
+whole="$SESSION"; SESSION="$work/alone/director-session"
+run "$work/plain" -- --own-config director
+[[ "$rc" -eq 0 && -n "$ran" && "$argv" != *DIRECTOR_LOGIN_EXPIRY_CMD* ]] || miss "login expiry: with no login-expiry the launch must start and leave the variable unset: rc=$rc argv=$argv out=$out"
+SESSION="$whole"
+
 # The director's compaction size (DIRECTOR_AUTO_COMPACT_WINDOW).
 base=(-u CLAUDE_CODE_AUTO_COMPACT_WINDOW -u DIRECTOR_AUTO_COMPACT_WINDOW -u DIRECTOR_AUTO_COMPACT_SET)
 run "$work/plain" "${base[@]}" -- ;                                             [[ "$window" == unset ]] || miss "compact window: set with the setting unset (got '$window')"

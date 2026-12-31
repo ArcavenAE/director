@@ -2,6 +2,7 @@
 """login-expiry - warn before a harness login lapses (sim/design/login-expiry.md).
 
   login-expiry [--host NAME] [--home-label LABEL] [--state-dir DIR] [--now TIME] [--warn-hours N]
+  login-expiry --expiry        print only the expiry time (the director shim publishes it); exit 1 if unreadable
 
 Run once a day per host and per HOME. It runs `claude auth status --json` and keeps three keys of the answer:
 loginExpiresAt, loggedIn and subscriptionType. The same command prints an email address and an organization;
@@ -145,7 +146,21 @@ def logged_out_seats():
     return sorted(out), why
 
 
+def expiry_only():
+    """--expiry: print the login expiry time and nothing else. Exit 1, with no output of the answer, when
+    there is none to read. It writes no state."""
+    fields, _ = read_auth()
+    expiry = parse_time(fields["loginExpiresAt"]) if fields and fields["loggedIn"] is not False else None
+    if expiry is None:
+        sys.stderr.write("login-expiry: no readable login expiry\n")
+        return 1
+    print(fmt(expiry))
+    return 0
+
+
 def main(argv):
+    if argv == ["--expiry"]:
+        return expiry_only()
     opts = {"--host": None, "--home-label": None, "--state-dir": None, "--now": None, "--warn-hours": None}
     i = 0
     while i < len(argv):

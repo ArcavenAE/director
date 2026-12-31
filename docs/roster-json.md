@@ -37,6 +37,21 @@ creates no consumer and writes no presence.
   list with `fresh` false and a line in `warnings`; it is never dropped.
 - `warnings`: omitted when empty.
 
+## `roster --global --json`
+
+The same document for the hub's presence rows (`GLOBAL_PRESENCE`), read through
+the local broker in the JetStream domain `DIRECTOR_GLOBAL_DOMAIN` (default
+`global`). Each row also carries `principal`, which is `director` or
+`<cluster>/supervisor`, and may carry `unreadable` (the row is there and its
+record could not be parsed) and `login_expires_at`. `broker` names the local
+broker.
+
+No row is exit status 0 with an empty `rows`. A hub that could not be read is
+exit status 1 with nothing on stdout. With `--global`, exit status 3 means the
+local broker could not be connected for any reason (no server, no answer, an
+unusable password or credentials file), so a fault on this host is not taken for
+an unreachable hub.
+
 ## Exit status
 
 | status | meaning | stdout |
@@ -45,6 +60,10 @@ creates no consumer and writes no presence.
 | 1 | a broker answered and the read failed (no presence bucket, a record error), or the address did not parse | nothing |
 | 2 | the arguments were refused | nothing |
 | 3 | no broker reachable at the address | nothing |
+
+With `--global` two of these mean more: 1 is that the local broker answered and
+the hub's presence rows could not be read, and 3 is that the local broker could
+not be connected for any reason.
 
 A read that failed once a broker answered is still exit status 1, as it was.
 A caller that must say "director is not present" and not "unreadable" tests for
