@@ -133,5 +133,17 @@ maybe() { [[ $rc -ne 0 && "$out" != *Traceback* && "$out" != *"nothing written"*
 fresh sync; nosync add --what x --owner o --due 2026-01-01; is "a failed flush after add says it may be written" maybe F-1
 nosync close F-1; is "and so does one after close" maybe F-1
 
+nounlock() { set +e; out="$(python3 -c 'import fcntl,os,runpy,sys
+real=fcntl.flock
+def flock(fd, op):
+    if op == fcntl.LOCK_UN: raise OSError(5, "Input/output error")
+    return real(fd, op)
+fcntl.flock=flock; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0], run_name="__main__")' "$DWS" followup "$@" 2>&1)"; rc=$?; set -e; }
+fresh unlock; nounlock add --what x --owner o --due 2026-01-01
+written() { maybe F-1 && grep -q '"id":"F-1"' "$F"; }
+is "a failed unlock after the row says it may be written" written
+fresh way; printf 'note F-999999999999\n' >"$F"; fu add --what x --owner o --due 2026-01-01
+is "the limit refusal names the way out" has "change it there by hand"
+
 echo "dws followup: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

@@ -3942,7 +3942,9 @@ def highest_followup():
 
 def cmd_followup(a):
     """add, close and list over $DIRECTOR_STATE/followups.jsonl. The ids are minted and checked under one lock,
-    and a refusal writes nothing."""
+    A refusal before the write
+    begins writes nothing; a fault after it says that the row may have been written."""
+    begun = None  # the id, from the moment its row may reach the file
     def read():
         try:
             return read_followups()
@@ -3978,7 +3980,8 @@ def cmd_followup(a):
             if a.followup_cmd == "add":
                 n = 1 + highest_followup()
                 if len(str(n)) > 12 or f"F-{n}" in found or f"F-{n}" in closed:
-                    raise Refused(f"no id can be given: F-{n} is past 12 digits or already used; nothing written")
+                    raise Refused(f"no id can be given: the next one, F-{n}, is past 12 digits or already used. F-{n - 1} "
+                                  "stands in the text of a row in followups.jsonl; change it there by hand; nothing written")
                 row = {"event": "add", "id": f"F-{n}", "at": now(), "what": what, "owner": owner, "due": due}
             else:
                 if a.id not in found:
@@ -3989,11 +3992,14 @@ def cmd_followup(a):
                 if a.note:
                     row["note"] = a.note
             open(followups_path(), "ab").close()  # a file that will not open is still "nothing written"
-            try:
-                append(row, followups_path())
-            except OSError as err:
-                raise Refused(f"{row['id']} may have been written; check with dws followup list ({err.strerror or err})")
-    except OSError as err:
+            begun = row["id"]
+            append(row, followups_path())
+    except Exception as err:
+        if begun:
+            why = getattr(err, "strerror", None) or type(err).__name__
+            raise Refused(f"{begun} may have been written; check with dws followup list ({why})")
+        if not isinstance(err, OSError):
+            raise
         raise Refused(f"{followups_path()} cannot be written ({err.strerror or err}); nothing written")
     print(row["id"] if a.followup_cmd == "add" else f"{a.id} closed")
 
