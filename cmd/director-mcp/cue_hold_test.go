@@ -347,3 +347,65 @@ func TestAWaitThatTakesOneOfSeveralCuedMessagesDoesNotHideTheRest(t *testing.T) 
 		t.Error("the message the wait left does not read stalled")
 	}
 }
+
+// realHoldRig is a director seat's cue at the numbers it runs with: class-aware
+// and strict, a 1800 s hold, and the self-test answered.
+func realHoldRig(t *testing.T) *classRig {
+	r := newClassRig(t, true)
+	r.c.cfg.Strict, r.c.cfg.Hold = true, 1800*time.Second
+	r.c.ack("nonce1")
+	return r
+}
+
+func (r *classRig) reads(t *testing.T, age time.Duration, want, when string) {
+	t.Helper()
+	if state, reason, _ := r.c.presenceAt(age, true, ""); state != want {
+		t.Errorf("%s: reads %s (%s), want %s", when, state, reason, want)
+	}
+}
+
+func TestRealHoldMailNotYetCuedReadsStalledOnlyAtTwiceTheHold(t *testing.T) {
+	r := realHoldRig(t)
+	r.arrive("INFORM", "held")
+	r.step(10 * time.Second)
+	if n := len(r.mailCues()); n != 0 {
+		t.Fatalf("%d cues for held mail, want none", n)
+	}
+	r.reads(t, 31*time.Minute, cueStateLive, "held mail 31 minutes old")
+	r.reads(t, 59*time.Minute, cueStateLive, "held mail 59 minutes old")
+	r.reads(t, 60*time.Minute, cueStateStalled, "held mail 60 minutes old")
+}
+
+func TestRealHoldMailCuedAtTheHoldsEndAndUnreadReadsStalledTenMinutesLater(t *testing.T) {
+	r := realHoldRig(t)
+	r.arrive("INFORM", "held")
+	cuedAt := 0
+	tickTo := func(seconds int) {
+		for r.since() < seconds {
+			r.step(10 * time.Second)
+			if cuedAt == 0 && len(r.mailCues()) > 0 {
+				cuedAt = r.since()
+			}
+		}
+	}
+	tickTo(39 * 60)
+	if cuedAt < 30*60 || cuedAt > 30*60+10 {
+		t.Fatalf("first cue at %d s, want the hold's end at 1800 s", cuedAt)
+	}
+	r.reads(t, 39*time.Minute, cueStateLive, "cued mail 39 minutes from arrival")
+	tickTo(41 * 60)
+	r.reads(t, 41*time.Minute, cueStateStalled, "cued mail 41 minutes from arrival")
+}
+
+func TestRealHoldIdleSeatWithNoMailReadsLiveForADay(t *testing.T) {
+	r := realHoldRig(t)
+	for minute := 1; minute <= 24*60; minute++ {
+		r.step(time.Minute)
+		if state, reason, _ := r.c.presenceAt(0, true, ""); state != cueStateLive {
+			t.Fatalf("idle at minute %d: reads %s (%s), want live", minute, state, reason)
+		}
+	}
+	if n := len(r.mailCues()); n != 0 {
+		t.Errorf("%d mail cues with no mail", n)
+	}
+}

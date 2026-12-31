@@ -303,6 +303,24 @@ class WatchCase(unittest.TestCase):
         self.assertEqual(self.pushed(), ["director's login expires at 2027-01-17 08:00 UTC"],
                          "a warning already sent was sent again")
 
+    def test_a_day_of_live_readings_pushes_nothing(self):
+        self.env["DIRECTOR_WATCH_INTERVAL"] = "1800"
+        self.bus("live")
+        self.ticks(48, minutes=30)
+        self.assertEqual(self.pushed(), [], "an idle day with director live raised an alert")
+        self.assertEqual([r["observation"] for r in self.readings()], ["healthy"] * 48,
+                         "the day was not read as 48 healthy readings")
+
+    def test_a_stall_from_minute_sixty_pushes_at_minute_ninety_and_not_before(self):
+        self.bus("live")
+        self.ticks(11)  # minutes 5 to 55
+        self.bus("stalled")
+        self.ticks(6)  # minutes 60 to 85
+        self.assertEqual(self.pushed(), [], "pushed before 30 minutes of stalled readings")
+        self.tick()  # minute 90
+        self.assertEqual(len(self.pushed()), 1, "no push at minute 90: %r" % self.pushed())
+        self.assertIn("has not read its mail", self.pushed()[0])
+
     def block_the_log(self):
         path = os.path.join(self.env["DIRECTOR_WATCH_STATE"], "readings.jsonl")
         os.makedirs(path)
