@@ -57,7 +57,7 @@ is "a heading that names the feature covers an id line" "1 0 " '## Offline uploa
 
 # --- ids placed last, under a heading, as the message form asks --------------------------------------
 is "ids on a line of their own at the end of a headed section are clean" "1 1 1:name" '## Other things' '' 'May work start on the queue this week?' '' '(I-12, I-13)'
-is "a Refs line at the end of a headed section is clean" "1 1 1:name" '## Other things' '' 'May work start on the queue this week?' '' 'Refs: I-12, acme/kite-server#4'
+is "a Refs line at the end of a headed section is clean" "1 1 1:name" '## Other things' '' 'May work start on the queue this week?' '' 'Refs: I-12, acme/other-repo#4'
 is "a closing bracket of ids at the end of a headed section is clean" "1 1 1:name" '## Other things' '' 'May work start on the queue this week? (I-12)'
 is "the same line with no heading is flagged" "1 1 1:id,1:name" 'May work start on the queue this week?' '' '(I-12)'
 is "an id line in the middle of a section is flagged" "1 1 1:id,1:name" '## Other things' '' 'Refs: I-12' '' 'May work start on the queue this week?'
