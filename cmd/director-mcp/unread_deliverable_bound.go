@@ -39,6 +39,7 @@ const (
 type selfReport struct {
 	delivLocal, delivGlobal, delivTotal *uint64
 	age                                 *float64
+	hold                                *float64 // the seat's hold_s, when it holds mail longer than the default
 }
 
 func countField(v any) *uint64 {
@@ -52,6 +53,9 @@ func countField(v any) *uint64 {
 
 // readSelfReport fills the report from a decoded presence record.
 func (s *selfReport) readSelfReport(rec map[string]any) {
+	if h, ok := ageSeconds(rec["hold_s"]); ok {
+		s.hold = &h
+	}
 	s.delivLocal = countField(rec["unread_deliverable_local"])
 	s.delivGlobal = countField(rec["unread_deliverable_global"])
 	s.delivTotal = countField(rec["unread_deliverable"])

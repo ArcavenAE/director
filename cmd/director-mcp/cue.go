@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"regexp"
 	"slices"
@@ -55,6 +56,12 @@ type cueConfig struct {
 	// ClassAware turns on the class-aware cue (aae-orc-bykbv): act mail cues
 	// at once, routine mail is held up to Window. Off is today's cue.
 	ClassAware bool
+	// Hold is how long the class-aware cue holds mail before one cue covers it
+	// (DIRECTOR_CUE_HOLD_SECONDS). Window keeps its other jobs.
+	Hold time.Duration
+	// Strict narrows what wakes at once under the class-aware cue (cue_hold.go),
+	// and makes a wait with no max return everything waiting. Off by default.
+	Strict bool
 }
 
 func defaultCueConfig() cueConfig {
@@ -63,6 +70,7 @@ func defaultCueConfig() cueConfig {
 		Poll:            2 * time.Second,
 		Floor:           5 * time.Second,
 		Window:          300 * time.Second,
+		Hold:            300 * time.Second,
 		SelfTestWindow:  120 * time.Second,
 		SelfTestRetries: 3,
 		SelfTestBackoff: 10 * time.Second,
@@ -91,6 +99,8 @@ func loadCueConfig() cueConfig {
 	// it on and any other set value off. Read once, at shim start.
 	class, classSet := os.LookupEnv("DIRECTOR_CUE_CLASS")
 	cfg.ClassAware = class == "1" || (!classSet && os.Getenv("DIRECTOR_GLOBAL_ROLE") == roleDirector)
+	cfg.Hold = holdFromEnv(os.Getenv(envCueHold), cfg.Hold, log.Printf)
+	cfg.Strict = os.Getenv(envCueStrict) == "1"
 	return cfg
 }
 
@@ -431,7 +441,7 @@ func (c *cue) presenceAt(age time.Duration, known bool, unverified string) (stat
 		state = cueStateUnver
 	}
 	reason = joinReason(reason, unverified)
-	if known && unverified == "" && c.active && c.readErr == "" && c.openWaits == 0 && age >= 2*c.cfg.Window {
+	if known && unverified == "" && c.active && c.readErr == "" && c.openWaits == 0 && age >= c.cfg.stalledAfter() {
 		state, stalled = cueStateStalled, true
 	}
 	return state, reason, stalled
@@ -618,6 +628,11 @@ func (c *cue) tick(ctx context.Context) {
 	}
 	if cr != nil {
 		c.fireHeld(now)
+	}
+	// Under the strict rule a seat that is about to be woken for any reason is
+	// told of all its held mail, so none of it earns a wake of its own.
+	if c.fold > 0 && (c.lastCueAt.IsZero() || now.Sub(c.lastCueAt) >= c.cfg.Floor) {
+		c.takeAllHeld()
 	}
 	if c.rearm && c.openWaits == 0 {
 		c.rearm = false

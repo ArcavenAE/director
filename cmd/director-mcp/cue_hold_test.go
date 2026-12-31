@@ -1,0 +1,236 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestHoldFromEnvRefusesABadValueInOneLine(t *testing.T) {
+	const def = 300 * time.Second
+	for _, tc := range []struct {
+		in      string
+		want    time.Duration
+		refused bool
+	}{
+		{"", def, false}, {"3600", time.Hour, false}, {" 30 ", 30 * time.Second, false}, {"86400", 24 * time.Hour, false},
+		{"29", def, true}, {"86401", def, true}, {"-5", def, true}, {"5m", def, true}, {"600.5", def, true}, {"many", def, true},
+	} {
+		var lines []string
+		got := holdFromEnv(tc.in, def, func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) })
+		if got != tc.want || (len(lines) == 1) != tc.refused || len(lines) > 1 {
+			t.Errorf("%q: hold %s with %d lines, want %s, refused %v", tc.in, got, len(lines), tc.want, tc.refused)
+		}
+	}
+}
+
+func TestHoldAndStrictAreOffByDefault(t *testing.T) {
+	t.Setenv(envCueHold, "")
+	t.Setenv(envCueStrict, "")
+	cfg := loadCueConfig()
+	if cfg.Hold != 300*time.Second || cfg.Strict {
+		t.Fatalf("hold %s strict %v, want 300s and false", cfg.Hold, cfg.Strict)
+	}
+	t.Setenv(envCueHold, "3600")
+	t.Setenv(envCueStrict, "1")
+	cfg = loadCueConfig()
+	if cfg.Hold != time.Hour || !cfg.Strict || cfg.Window != 300*time.Second {
+		t.Fatalf("hold %s strict %v window %s, want 1h, true and the window unchanged", cfg.Hold, cfg.Strict, cfg.Window)
+	}
+}
+
+func TestStrictRuleWakesOnlyForItsFourCases(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339) }
+	c := &cue{cfg: cueConfig{Strict: true, Hold: time.Hour}}
+	for _, tc := range []struct {
+		name, perf, replyBy, wake, body string
+		want                            bool
+	}{
+		{name: "wake now", perf: "INFORM", wake: "now", want: true},
+		{name: "failure", perf: "FAILURE", want: true},
+		{name: "query due inside the hold", perf: "QUERY", replyBy: at(30 * time.Minute), want: true},
+		{name: "request already due", perf: "REQUEST", replyBy: at(-time.Minute), want: true},
+		{name: "request due after the hold", perf: "REQUEST", replyBy: at(2 * time.Hour)},
+		{name: "request with no reply_by", perf: "REQUEST"},
+		{name: "query with no reply_by", perf: "QUERY"},
+		{name: "inform due inside the hold", perf: "INFORM", replyBy: at(time.Minute)},
+		{name: "a gate line without wake now", perf: "INFORM", body: "MERGE RECOMMENDED director#1"},
+		{name: "cancel", perf: "CANCEL"},
+		{name: "unreadable reply_by fails open", perf: "INFORM", replyBy: "soon", want: true},
+		{name: "unknown performative fails open", perf: "SHOUT", want: true},
+	} {
+		it := classEnvItem("local", 1, tc.perf, "m")
+		it.Env.ReplyBy, it.Env.Wake = tc.replyBy, tc.wake
+		if tc.body != "" {
+			it.Env.Content.Data = tc.body
+		}
+		if got := c.wakesNow(classAct, it, now); got != tc.want {
+			t.Errorf("%s: wakes %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if !c.wakesNow(classRoutine, summaryItem{Tier: "local", Seq: 1}, now) {
+		t.Error("a message the peek could not decode must fail open")
+	}
+	off := &cue{cfg: cueConfig{Hold: time.Hour}}
+	if !off.wakesNow(classAct, classEnvItem("local", 1, "REQUEST", "m"), now) || off.wakesNow(classRoutine, classEnvItem("local", 1, "INFORM", "m"), now) {
+		t.Error("with the strict rule off the class alone decides")
+	}
+}
+
+func strictRig(t *testing.T) *classRig {
+	r := newClassRig(t, true)
+	r.c.cfg.Strict, r.c.cfg.Hold = true, time.Hour
+	return r
+}
+
+func (r *classRig) since() int { return int(r.now.Sub(r.t0) / time.Second) }
+
+func TestStrictHoldCuesAtItsEndAndNotBefore(t *testing.T) {
+	r := strictRig(t)
+	r.arrive("REQUEST", "a")
+	var at []int
+	r.tickTo(3700, &at)
+	if len(at) != 1 || at[0] < 3600 || at[0] > 3610 {
+		t.Fatalf("cues at %v, want one just after 3600", at)
+	}
+}
+
+func TestAWakeCarriesAllHeldMailAndNoneIsCuedAgain(t *testing.T) {
+	r := strictRig(t)
+	r.arrive("REQUEST", "a")
+	r.arrive("INFORM", "b")
+	r.step(10 * time.Second)
+	if n := len(r.mailCues()); n != 0 {
+		t.Fatalf("%d cues for held mail, want none", n)
+	}
+	r.arrive("FAILURE", "c")
+	r.step(10 * time.Second)
+	cues := r.mailCues()
+	if len(cues) != 1 || cues[0]["meta"].(map[string]any)["count"] != "3" {
+		t.Fatalf("cues %v, want one covering all 3", cues)
+	}
+	if len(r.c.cs.held) != 0 {
+		t.Fatalf("%d still held after the cue", len(r.c.cs.held))
+	}
+}
+
+func TestARestartWithMailHeldCuesIt(t *testing.T) {
+	r := strictRig(t)
+	r.src.floorMap = map[string]uint64{"local": 2} // both were waiting when this shim started
+	r.arrive("INFORM", "a")
+	r.arrive("INFORM", "b")
+	r.step(10 * time.Second)
+	cues := r.mailCues()
+	if len(cues) != 1 || cues[0]["meta"].(map[string]any)["count"] != "2" {
+		t.Fatalf("cues %v, want one at once covering both", cues)
+	}
+}
+
+func TestMailPastThePeekLimitIsNotHeld(t *testing.T) {
+	r := strictRig(t)
+	r.arrive("INFORM", "a")
+	r.src.n = cueWaitingLimit + 3 // more waiting than the peek showed
+	r.step(10 * time.Second)
+	if len(r.mailCues()) != 1 {
+		t.Fatal("arrivals the peek did not show must cue at once")
+	}
+}
+
+func TestAReplyByThatPassesDuringTheHoldIsStillDelivered(t *testing.T) {
+	r := strictRig(t)
+	r.arrive("INFORM", "a")
+	r.src.items[0].Env.ReplyBy = r.now.Add(10 * time.Minute).Format(time.RFC3339)
+	var at []int
+	r.tickTo(3700, &at)
+	if len(at) != 1 || at[0] > 3610 {
+		t.Fatalf("cues at %v, want one by the end of the hold", at)
+	}
+}
+
+func TestAClockSetBackEndsTheHold(t *testing.T) {
+	r := strictRig(t)
+	r.arrive("INFORM", "a")
+	r.step(10 * time.Second)
+	r.step(-2 * time.Hour)
+	r.step(10 * time.Second)
+	if len(r.mailCues()) != 1 {
+		t.Fatalf("%d cues after the clock went back, want 1", len(r.mailCues()))
+	}
+}
+
+func TestALongHoldDoesNotReadAsStalled(t *testing.T) {
+	cfg := defaultCueConfig()
+	cfg.Hold = time.Hour
+	if got := cfg.stalledAfter(); got != 10*time.Minute {
+		t.Errorf("class-aware off: stalled after %s, want 10m", got)
+	}
+	cfg.ClassAware = true
+	if got := cfg.stalledAfter(); got != 2*time.Hour {
+		t.Errorf("class-aware on: stalled after %s, want 2h", got)
+	}
+	hold, huge := 3600.0, 1e12
+	if got := boundFor(&hold, 10*time.Minute); got != 2*time.Hour {
+		t.Errorf("a published hold: bound %s, want 2h", got)
+	}
+	if got := boundFor(&huge, 10*time.Minute); got != 48*time.Hour {
+		t.Errorf("an absurd hold: bound %s, want 48h", got)
+	}
+	if got := boundFor(nil, 10*time.Minute); got != 10*time.Minute {
+		t.Errorf("no hold published: bound %s, want the reader's own", got)
+	}
+	if flags := flagsOfAgeOnly(map[string]any{"oldest_pending_s": 900.0, "hold_s": 3600.0}); len(flags) != 0 {
+		t.Errorf("a holding seat 900 s old is flagged %v", flags)
+	}
+}
+
+func TestBrokerStrictWaitWithNoMaxReturnsEverything(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	t.Setenv("DIRECTOR_STATE", t.TempDir())
+	t.Setenv("RELAY_LOG", filepath.Join(t.TempDir(), "none.md"))
+	url := startScratchServer(t)
+	_, js := provision(t, ctx, url)
+	bus, err := connect(ctx, url, Sender{AgentID: "operator", Workspace: "aae-orc", Team: "ops"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bus.close()
+	mine := "agent.aae-orc.ops.operator.inbox"
+	send := func(prefix string, n int, body string) {
+		for i := range n {
+			pubEnv(t, ctx, js, mine, fmt.Sprintf("%s%d", prefix, i), "INFORM", body)
+		}
+	}
+	send("a", 3, "status: x")
+
+	// Off, a wait with no max keeps returning one message in the single shape.
+	m := drainJSON(t, ctx, bus, `{"timeout_seconds":2}`)
+	if m["message"] == nil || m["messages"] != nil {
+		t.Fatalf("strict off: want the single shape, got %v", m)
+	}
+
+	bus.strictDrain = true
+	bus.classifier().noteHeld(classKey{"local", 2}, time.Now().Add(-time.Minute))
+	m = drainJSON(t, ctx, bus, `{"timeout_seconds":2}`)
+	if got := len(drainMessages(t, m)); got != 2 {
+		t.Fatalf("strict: %d messages, want both that were left", got)
+	}
+	if m["held"] != float64(1) || m["oldest_held_s"].(float64) < 59 {
+		t.Errorf("held %v oldest_held_s %v, want 1 and about 60", m["held"], m["oldest_held_s"])
+	}
+
+	// Large mail stops at the size budget and says what is left.
+	send("b", 8, strings.Repeat("x", 20000))
+	m = drainJSON(t, ctx, bus, `{"timeout_seconds":2}`)
+	got := len(drainMessages(t, m))
+	if got < 1 || got > 4 {
+		t.Fatalf("large mail: %d messages in one result, want the size budget to stop it", got)
+	}
+	if left := m["remaining"].(map[string]any)["local"]; left != float64(8-got) {
+		t.Errorf("remaining %v, want %d", left, 8-got)
+	}
+}
