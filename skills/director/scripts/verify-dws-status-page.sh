@@ -41,10 +41,10 @@ fresh() { export DIRECTOR_STATE="$root/$1"; mkdir -p "$DIRECTOR_STATE/desk" "$DI
 
 # card ID QUESTION: one card as card-ingest leaves it (a cards.jsonl line naming a batch that holds the text).
 card() {
-  python3 - "$DIRECTOR_STATE" "$1" "$2" <<'EOF'
+  python3 - "$DIRECTOR_STATE" "$@" <<'EOF'
 import json, sys
-state, cid, q = sys.argv[1:]
-data = {"title": q, "question": q, "rec": "Take Option 1, the small one.", "expiry": "2026-11-20", "opened": "2026-11-10T08:00:00Z"}
+state, cid, q = sys.argv[1:4]
+data = {"title": q, "question": q, "rec": "Take Option 1, the small one.", "expiry": sys.argv[4] if len(sys.argv) > 4 else "2026-11-13", "opened": "2026-11-10T08:00:00Z"}
 json.dump({"writes": [{"op": "set", "doc_id": cid, "data": data}]}, open(f"{state}/card-ingest/{cid}.json", "w"))
 open(f"{state}/desk/cards.jsonl", "a").write(json.dumps({"at": "2026-11-10T08:00:00Z", "slug": cid, "op": "set", "batch": f"{cid}.json"}) + "\n")
 EOF
@@ -57,7 +57,7 @@ card c-open "Should the upload retry by itself?"
 card c-loose "Which colour for the badge?"
 card c-shut "An old settled question?"
 snapshot 2026-11-12T11:00:00Z '["c-open","c-loose","c-bare"]'
-questions '[{"q":"Q-4","state":"open","text":"Ship the sync on Friday?","options":["ship","wait"],"recommend":"wait","valid_until":"2026-11-15","project":"photo app","feature":"offline upload","if_nothing":"the release waits"},{"q":"Q-5","state":"open","text":"Keep the old icons?"}]' '[{"q":"Q-2","state":"open","text":"An imported one?","unchecked":true}]'
+questions '[{"q":"Q-4","state":"open","text":"Ship the sync on Friday?","options":["ship","wait"],"recommend":"wait","valid_until":"2026-11-14","project":"photo app","feature":"offline upload","if_nothing":"the release waits"},{"q":"Q-5","state":"open","text":"Keep the old icons?","valid_until":"2026-11-12"}]' '[{"q":"Q-2","state":"open","text":"An imported one?","unchecked":true}]'
 at 2026-11-11T09:00:00Z "$DWS" open offline-upload --title 'offline upload' --owner mobile --stage building \
   --next "test on a slow network" --link ask:c-open 'pr:example/app#12' >/dev/null
 at 2026-11-12T10:00:00Z "$DWS" open album-search --title 'album search' --owner web --stage designed --next "write the query" >/dev/null
@@ -112,7 +112,7 @@ before "decisions come before features" "## Waiting for you" "## Features" "$P"
 has "both counts are stated" "Features in progress: 5. Recorded decisions waiting: 6." "$P"
 has "an open card shows its question" "Should the upload retry by itself?" "$P"
 has "an open card shows the recommendation" "Recommendation: Take Option 1, the small one." "$P"
-has "doing nothing is stated" "If you do nothing: nothing happens on its own; the recommendation is to be re-checked by 2026-11-20." "$P"
+has "doing nothing is stated" "If you do nothing: nothing happens on its own; the recommendation is to be re-checked by 2026-11-13." "$P"
 has "an open card says since when, in local time" "Waiting since: 2026-11-10 09:00 CET" "$P"
 has "a card is tied to its feature through the row's ask link" "### photo app / offline upload: Should the upload retry by itself?" "$P"
 has "a card with no feature says so" "### project not recorded: Which colour for the badge?" "$P"
@@ -123,7 +123,7 @@ has "its recommendation is shown" "Recommendation: wait" "$P"
 has "what happens with no answer is shown when recorded" "If you do nothing: the release waits" "$P"
 has "a question without the fields says not recorded" "If you do nothing: not recorded" "$P"
 has "an imported question is marked unchecked" "Q-2, imported and not checked since" "$P"
-before "recorded questions come before Desk cards" "Ship the sync on Friday?" "Should the upload retry by itself?" "$P"
+before "a card due sooner comes before a question due later" "Should the upload retry by itself?" "Ship the sync on Friday?" "$P"
 hasnt "a card that is not open is left out" "An old settled question?" "$P"
 has "state comes from the linked row" "State: building" "$P"
 has "team and host are shown" "Team: mobile on laptop-1" "$P"
@@ -372,7 +372,7 @@ moved_is "with a row, the row's time stays" carried "$P" "Last moved: 2026-11-09
 since_is() { local got; got="$(sed -n "/: ask $2\$/,/^Re-check by/p" "$3" | grep -E -m1 '^(Waiting since|Recorded):' || true)"
   if [[ "$got" == "$4" ]]; then ok "$1"; else bad "$1" "$got"; fi; }
 quiet_state waits 2026-11-12T11:00:00Z
-questions '[{"q":"Q-1","text":"ask 1"},{"q":"Q-5","text":"ask 5"},{"q":"Q-6","text":"ask 6"},{"q":"Q-7","text":"ask 7"},{"q":"Q-8","text":"ask 8"},{"q":"Q-9","text":"ask 9"},{"q":"Q-10","text":"ask 10"},{"q":"Q-11","text":"ask 11"}]' '[{"q":"Q-2","text":"ask 2"},{"q":"Q-3","text":"ask 3"},{"q":"Q-4","text":"ask 4"}]'
+questions '[{"q":"Q-1","text":"ask 1","valid_until":"2026-11-12"},{"q":"Q-5","text":"ask 5","valid_until":"2026-11-12"},{"q":"Q-6","text":"ask 6","valid_until":"2026-11-12"},{"q":"Q-7","text":"ask 7","valid_until":"2026-11-12"},{"q":"Q-8","text":"ask 8","valid_until":"2026-11-12"},{"q":"Q-9","text":"ask 9","valid_until":"2026-11-12"},{"q":"Q-10","text":"ask 10","valid_until":"2026-11-12"},{"q":"Q-11","text":"ask 11","valid_until":"2026-11-12"}]' '[{"q":"Q-2","text":"ask 2","valid_until":"2026-11-12"},{"q":"Q-3","text":"ask 3","valid_until":"2026-11-12"},{"q":"Q-4","text":"ask 4","valid_until":"2026-11-12"}]'
 cat >"$DIRECTOR_STATE/questions.jsonl" <<'EOF'
 {"event":"record","q":"Q-1",
 [1]
@@ -485,6 +485,43 @@ moved_is "a linked row later than the named one is marked" named-older "$P" "Las
 entry_is "a named row with no readable time keeps state, and the move is marked" named-blind "$P" "State: designed|Next: blind next|Last moved: 2026-11-12 10:00 CET (linked work)|"
 moved_is "a named row that is the latest is not marked" named-latest "$P" "Last moved: 2026-11-12 10:00 CET"
 moved_is "a feature that names no row is not marked" names-none "$P" "Last moved: 2026-11-12 10:00 CET"
+
+# --- what is due comes first -----------------------------------------------------------------------
+# Today is 2026-11-12 in Europe/Paris, so "within two days" ends with 2026-11-14 there.
+waiting() { sed -n '/^## Waiting for you$/,/^## Features$/p' "$1" | sed '1d;$d' | grep -v '^$' || true; }
+starts() { waiting "$1" | grep -E '^(\*\*|### )' || true; }
+rest() { waiting "$1" | sed -n '/^\*\*Not due within two days\*\*$/,$p'; }
+same() { if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1" "want: $2 | got: $3"; fi; }
+fresh due; : >"$DIRECTOR_STATE/features.toml"
+card c-far "Far card?" 2026-11-25
+card c-due "Due card?" 2026-11-12
+snapshot 2026-11-12T11:00:00Z '["c-far","c-due"]'
+dq() { printf '{"q":"Q-%s","text":"%s","valid_until":"%s"}' "$1" "$2" "$3"; }
+questions "[$(dq 1 'thirtieth?' 2026-11-30),$(dq 2 'two dates?' 'by 2026-12-05, or sooner 2026-11-13'),$(dq 3 'overdue?' 2026-11-01),$(dq 4 'last minute of day two?' 2026-11-14T22:59:00Z),$(dq 5 'first minute of day three?' 2026-11-14T23:00:00Z),{\"q\":\"Q-6\",\"text\":\"no date?\"},$(dq 7 'bad date?' 'when it lands, or 2026-13-40'),{\"q\":\"Q-8\",\"text\":\"first line?\\nsecond line\",\"valid_until\":\"2026-11-20\",\"project\":\"photo app\",\"feature\":\"sync\"}]" '[]'
+P="$root/due.md"; render "$P"
+same "due entries come first, earliest first, then the rest" "**Due within two days**
+### project not recorded: overdue?
+### project not recorded: Due card?
+### project not recorded: two dates?
+### project not recorded: last minute of day two?
+**Not due within two days**" "$(starts "$P")"
+same "the rest is one line each, earliest first, undated last" "**Not due within two days**
+project not recorded: first minute of day three? (Q-5), re-check by 2026-11-15
+photo app / sync: first line? (Q-8), re-check by 2026-11-20
+project not recorded: Far card? (Desk card c-far), re-check by 2026-11-25
+project not recorded: thirtieth? (Q-1), re-check by 2026-11-30
+project not recorded: no date? (Q-6), no re-check date recorded
+project not recorded: bad date? (Q-7), no readable re-check date (recorded: when it lands, or 2026-13-40)
+A question and its card can both be listed." "$(rest "$P")"
+has "a due question is in full" "Re-check by: by 2026-12-05, or sooner 2026-11-13" "$P"
+has "every decision is still counted" "Recorded decisions waiting: 10." "$P"
+if grep -B1 -F '(Q-8), re-check by' "$P" | head -1 | grep -qx ''; then ok "one-line entries are blank-line blocks"; else bad "one-line entries are blank-line blocks"; fi
+snapshot 2026-11-12T11:00:00Z '[]'; questions '[{"q":"Q-6","text":"no date?"}]' '[]'
+P="$root/nothing-due.md"; render "$P"
+same "with nothing due there is no empty heading" "**Not due within two days**
+project not recorded: no date? (Q-6), no re-check date recorded" "$(waiting "$P")"
+questions '[]' '[]'; P="$root/none-due.md"; render "$P"
+same "with no decision there is no heading at all" "None." "$(waiting "$P")"
 
 echo "dws status-page: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]
