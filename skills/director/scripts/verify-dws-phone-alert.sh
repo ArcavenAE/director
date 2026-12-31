@@ -135,6 +135,17 @@ answer fine 2026-11-12T12:05:01Z succeeded@2026-11-12T12:05:01Z
 P="$root/alert-too-far.md"; render "$P"
 whole "a run more than five minutes ahead is not known" "Phone alert: not known" "$P"
 
+# the order is what the failing and working rules read, so runs out of order are not trusted
+alert_state alert-order; alert_set
+answer fine 2026-11-12T11:55:00Z succeeded@2026-11-12T11:50:00Z failed@2026-11-12T11:55:00Z
+P="$root/alert-order.md"; render "$P"
+whole "runs that are not newest first are not known" "Phone alert: not known" "$P"
+
+alert_state alert-equal; alert_set
+answer fine 2026-11-12T11:55:00Z succeeded@2026-11-12T11:55:00Z succeeded@2026-11-12T11:55:00Z
+P="$root/alert-equal.md"; render "$P"
+whole "two runs that ended at the same time are in order" "Phone alert: working, last run 2026-11-12 12:55 CET" "$P"
+
 # odd NAME JSON: a reply whose Schedules are JSON reads as not known.
 odd() { alert_state "$1"; alert_set
   printf 'team home/night\n{"Schedules": %s}\n' "$2" >"$DIRECTOR_STATE/marvel.out"
@@ -169,9 +180,24 @@ rm -f "$DIRECTOR_STATE/operating-profile.toml"
 P="$root/alert-oldpy-none.md"; old_render "$P"
 hasnt "an old python3 with no profile adds no line" "Phone alert" "$P"
 
-alert_state alert-toml; printf 'schema_version = \n' >"$DIRECTOR_STATE/operating-profile.toml"
+alert_state alert-toml; alert_set; printf 'broken = \n' >>"$DIRECTOR_STATE/operating-profile.toml"
 P="$root/alert-toml.md"; render "$P"
-whole "a profile that is not TOML reads as not known" "Phone alert: not known" "$P"
+whole "a profile with the table that is not TOML reads as not known" "Phone alert: not known" "$P"
+
+alert_state alert-toml-none; printf 'schema_version = \n' >"$DIRECTOR_STATE/operating-profile.toml"
+P="$root/alert-toml-none.md"; render "$P"
+hasnt "a profile with no table that is not TOML adds no line" "Phone alert" "$P"
+
+alert_state alert-oldpy-table-none
+P="$root/alert-oldpy-table-none.md"; old_render "$P"
+hasnt "an old python3 with a profile and no table adds no line" "Phone alert" "$P"
+
+# a profile that may be there and cannot be looked at is not "no profile"
+alert_state alert-shut; alert_set
+mkdir "$root/shut"; cp "$DIRECTOR_STATE/operating-profile.toml" "$root/shut/profile.toml"; chmod 000 "$root/shut"
+P="$root/alert-shut.md"; DIRECTOR_PROFILE="$root/shut/profile.toml" render "$P"
+chmod 700 "$root/shut"
+whole "a profile folder that cannot be read is not known" "Phone alert: not known" "$P"
 
 alert_state alert-stale; alert_set
 answer stale 2026-11-12T08:00:00Z succeeded@2026-11-12T08:00:00Z

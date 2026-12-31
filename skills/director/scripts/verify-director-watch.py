@@ -408,14 +408,14 @@ class WatchCase(unittest.TestCase):
         self.assertEqual(r.returncode, 0, "a bad date stopped the run: " + r.stderr[-200:])
         self.assertEqual(len(self.pushes_about("has not read its mail")), 1, "alerts stopped: %r" % self.pushed())
 
-    def test_a_second_run_at_once_exits_clean_and_says_so(self):
+    def test_a_second_run_at_once_fails_and_says_so(self):
         self.bus("live")
         self.tick()
         import fcntl
         with open(os.path.join(self.env["DIRECTOR_WATCH_STATE"], "lock"), "a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             r = self.tick()
-        self.assertEqual(r.returncode, 0, r.stderr[-200:])
+        self.assertEqual(r.returncode, 1, "a run that tested nothing must not succeed: " + r.stderr[-200:])
         self.assertEqual(self.readings()[-1]["observation"], "locked", "the skipped run was not recorded")
 
     def test_a_reading_two_and_a_half_intervals_late_is_not_a_gap(self):
