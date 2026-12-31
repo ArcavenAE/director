@@ -36,11 +36,15 @@ is "a named paragraph is clean" "1 0 " 'The photo app can now upload without a c
 is "an alias counts, in any case" "1 0 " 'PHOTO SYNC is ready for a test.'
 is "a repository name counts" "1 0 " 'kite-server now starts in under a second.'
 is "a name inside another word does not count" "1 1 1:name" 'The kite-servers of the world are slow today, sadly.'
-is "an unnamed paragraph is flagged" "2 1 2:name" 'The photo app is ready.' '' 'The second review came back with three faults to fix.'
+is "an unnamed paragraph with no subject above it is flagged" "2 1 1:name" 'The second review came back with three faults to fix.' '' 'The photo app is ready.'
+is "an unnamed paragraph takes the subject of the one above" "3 0 " 'The photo app is ready.' '' 'The second review came back with three faults to fix.' '' 'A third pass is under way and should finish soon now.'
+is "a bold label starts a new subject" "3 2 2:name,3:name" 'The photo app is ready.' '' '**Spare parts:** the order has not been placed with anyone yet.' '' 'The second review came back with three faults to fix.'
+is "a new heading starts a new subject" "2 1 2:name" 'The photo app is ready.' '' '## Other things' '' 'The second review came back with three faults to fix.'
+is "a name inside code marks does not name an id" "1 1 1:id" 'I-12: from now on, type `photo sync` to start the thing.'
 is "a paragraph that opens with It continues the one above" "1 0 " 'The photo app is ready.' '' 'It still needs a test on a slow network before release.'
 is "a heading that names the feature covers the bullets under it" "2 0 " '## Offline upload' '' '- The queue is written and reviewed.' '- The retry is still open and waits.'
 is "a lead line with a colon covers its bullets when it names one" "3 0 " 'For the photo app, two things:' '' '- The queue is written and reviewed.' '- The retry is still open and waits.'
-is "bullets under a lead that names nothing are judged one by one" "2 1 2:name" 'Here is where things stand:' '' '- Frost warnings are now sent at dusk.' '- The builder found a second case to fix today.'
+is "bullets under a lead that names nothing are judged in order" "2 1 1:name" 'Here is where things stand:' '' '- The builder found a second case to fix today.' '- Frost warnings are now sent at dusk.'
 is "a short acknowledgement is not an item" "0 0 " 'Both are under way.'
 
 # --- (b) an id with no plain name beside it ---------------------------------------------------------
