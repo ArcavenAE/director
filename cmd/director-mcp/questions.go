@@ -111,6 +111,7 @@ type qFold struct {
 	Missing          []string
 	Unreadable       int
 	Unknown          []json.RawMessage
+	UnknownRows      int
 }
 
 func (f *qFold) row(id string) *qRow {
@@ -835,6 +836,7 @@ type qList struct {
 	UnmatchedReplies int      `json:"unmatched_replies"`
 	MissingRows      []string `json:"missing_rows"`
 	Unreadable       int      `json:"unreadable_lines"`
+	UnknownRows      int      `json:"unknown_rows"`
 }
 
 func listQuestions(f *qFold) qList {

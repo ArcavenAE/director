@@ -537,3 +537,67 @@ func TestQuestionsSubcommandAndReusedID(t *testing.T) {
 		t.Errorf("a reused message id: %+v", r)
 	}
 }
+
+func TestQuestionsWriterOnEveryToolRow(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DIRECTOR_QUESTIONS", "1")
+	t.Setenv("DIRECTOR_STATE", dir)
+	t.Setenv("DIRECTOR_AGENT_ID", "seat-a")
+	srv := newPendingServer(nil, t.Logf, false, false, false, nil)
+	srv.attach(&Bus{self: Sender{AgentID: "seat-a"}, instance: "inst-1"})
+	// a "by" typed by the caller is not read
+	for _, c := range [][2]string{
+		{"record_question", `{"text":"a","by":{"agent_id":"typed"}}`},
+		{"record_question", `{"q":"Q-1","text":"b"}`},
+		{"close_question", `{"q":"Q-1","as":"answered","reason":"r"}`},
+		{"close_question", `{"q":"Q-1","reopen":true,"reason":"r"}`},
+	} {
+		if _, err := srv.dispatch2(t.Context(), c[0], json.RawMessage(c[1])); err != nil {
+			t.Fatalf("%s %s: %v", c[0], c[1], err)
+		}
+	}
+	var out, errb bytes.Buffer
+	if code := runQuestionsCmd([]string{"repair", "--to", "3"}, &out, &errb); code != 0 {
+		t.Fatalf("repair: %d %s", code, errb.String())
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, questionsFile))
+	var events []string
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		var row struct {
+			Event string            `json:"event"`
+			By    map[string]string `json:"by"`
+		}
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, row.Event)
+		wantVia := ""
+		if row.Event == "baseline" {
+			wantVia = "cli"
+		}
+		if row.By["agent_id"] != "seat-a" || row.By["instance"] == "" || row.By["via"] != wantVia {
+			t.Errorf("%s row: by = %v, want agent seat-a, an instance and via %q", row.Event, row.By, wantVia)
+		}
+	}
+	if want := []string{"record", "revise", "close", "reopen", "baseline"}; !slices.Equal(events, want) {
+		t.Errorf("rows %v, want %v", events, want)
+	}
+}
+
+func TestQuestionsUnknownEventCounted(t *testing.T) {
+	s := testQStore(t)
+	in := `{"schema":1,"event":"record","op":"o1","q":"Q-1","text":"t"}
+{"schema":1,"event":"claim","q":"Q-1"}
+{"schema":1,"event":"release","q":"Q-1"}
+{"schema":2,"event":"later_kind","key":"m"}
+not json
+`
+	if err := os.WriteFile(filepath.Join(s.dir, questionsFile), []byte(in), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := foldQuestions([]byte(in))
+	l := listQuestions(f)
+	if f.UnknownRows != 3 || l.UnknownRows != 3 || l.Unreadable != 1 || l.UnmatchedReplies != 0 || qState(f, "Q-1") != "open/" {
+		t.Errorf("unknown %d/%d, unreadable %d, state %s", f.UnknownRows, l.UnknownRows, l.Unreadable, qState(f, "Q-1"))
+	}
+}
