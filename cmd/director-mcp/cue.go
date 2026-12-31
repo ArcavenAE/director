@@ -344,7 +344,8 @@ func (c *cue) proof() (sent uint64, provedAt time.Time) {
 // outstanding cue for receipt. It never changes the cue state.
 func (c *cue) answered() {
 	c.mu.Lock()
-	c.out, c.cuedSince = nil, time.Time{}
+	// A summary reads nothing, so cuedSince stays.
+	c.out = nil
 	c.mu.Unlock()
 }
 
@@ -353,7 +354,9 @@ func (c *cue) answered() {
 func (c *cue) waitBegin() {
 	c.mu.Lock()
 	c.openWaits++
-	c.out = nil
+	// The wait reads the mail. waitEnd's rearm cues what it leaves, which
+	// sets the time again.
+	c.out, c.cuedSince = nil, time.Time{}
 	c.mu.Unlock()
 }
 
@@ -609,7 +612,10 @@ func (c *cue) tick(ctx context.Context) {
 		}
 	}
 	if c.out != nil && n < c.out.pending {
-		c.out, c.cuedSince = nil, time.Time{} // the cued messages left the durable: answered
+		c.out = nil // the cued messages left the durable: answered
+	}
+	if n == 0 {
+		c.cuedSince = time.Time{}
 	}
 	if n < c.lastSeen {
 		c.lastSeen = n
@@ -1032,9 +1038,18 @@ func (c *cue) countCue(m *cueMeta) {
 	c.byRole[role]++
 }
 
+// cuedSlack allows for the age and the cue time being read on two clocks.
+const cuedSlack = 30 * time.Second
+
 // cuedTooLong reports mail that was cued and left unread past twice the
 // window. The caller holds mu.
 func (c *cue) cuedTooLong(age time.Duration) bool {
 	bound := 2 * c.cfg.Window
-	return !c.cuedSince.IsZero() && age >= bound && c.now().Sub(c.cuedSince) >= bound
+	if c.cuedSince.IsZero() {
+		return false
+	}
+	// Mail the cue covered is at least as old as the cue. When the oldest
+	// waiting message is younger, the covered mail has gone.
+	since := c.now().Sub(c.cuedSince)
+	return since >= bound && age+cuedSlack >= since
 }
