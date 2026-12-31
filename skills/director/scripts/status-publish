@@ -18,8 +18,11 @@ published.
 
 It writes only when the repository answers PRIVATE on that run, and when something other than the
 time changed, else at most once an hour to renew the "Checked at" line. After three failures in a
-row it makes no more calls, says since when and why, and exits nonzero until --clear or a success
-resets the count. It never reads, prints or stores a token.
+row it is stopped: it tries once every four hours, counted from the last try. A try that works
+resets the count; one that fails leaves it stopped, with the time of the first failure and the newest
+reason. Between tries it makes no GitHub call, says since when, why and when it tries next, and exits
+nonzero; --clear ends the stop at once. A count file that cannot be read is a stop too, and its four
+hours run from the file's own time. It never reads, prints or stores a token.
 """
 import argparse, datetime, html, json, os, re, subprocess, sys, tempfile
 
@@ -30,6 +33,7 @@ FAILURES = os.path.join(STATE, "status-publish-failures.json")
 BODY_LIMIT = 65536  # GitHub's limit on an issue body, in characters
 RENEW_SECONDS = 3600
 STOP_AFTER = 3
+RETRY_SECONDS = 4 * 3600  # how long a stopped publisher waits between tries
 REPO = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*$")
 MADE = re.compile(r"^<!-- made: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) -->$", re.M)
 ACCOUNT = (
@@ -53,6 +57,10 @@ def now():
 
 def stamp(text):
     return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+
+
+def told(when):
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def settings():
@@ -160,22 +168,44 @@ def publish(source):
 
 
 def failures():
-    """The count file. One that exists and cannot be read reads as stopped, never as clean."""
+    """The count file. One that exists and cannot be read reads as stopped, never as clean, and was
+    last tried at the file's own time."""
     try:
         with open(FAILURES, encoding="utf-8") as f:
             d = json.load(f)
-        return {"count": int(d["count"]), "since": str(d["since"]), "why": str(d["why"])}
+        d = {"count": int(d["count"]), "since": str(d["since"]), "why": str(d["why"]), "tried": str(d.get("tried", ""))}
+        if d["count"] >= STOP_AFTER:
+            stamp(d["tried"])
+        return d
     except FileNotFoundError:
-        return {"count": 0, "since": "", "why": ""}
+        return {"count": 0, "since": "", "why": "", "tried": ""}
     except (OSError, ValueError, KeyError, TypeError):
-        return {"count": STOP_AFTER, "since": "unknown", "why": "the failure count cannot be read"}
+        try:
+            tried = told(datetime.datetime.fromtimestamp(os.stat(FAILURES).st_mtime, datetime.timezone.utc))
+        except OSError:
+            tried = now()
+        return {"count": STOP_AFTER, "since": "unknown", "why": "the failure count cannot be read", "tried": tried}
 
 
-def record(count, since="", why=""):
+def record(count, since="", why="", tried=""):
     os.makedirs(STATE, exist_ok=True)
     with open(FAILURES + ".tmp", "w", encoding="utf-8") as f:
-        json.dump({"count": count, "since": since, "why": why}, f)
+        json.dump({"count": count, "since": since, "why": why, "tried": tried}, f)
     os.replace(FAILURES + ".tmp", FAILURES)
+
+
+def stopped(d):
+    """True, after saying so, when a stopped publisher is not due for its next try. When it is due,
+    the try is recorded first, so one that is cut off does not repeat on the next run."""
+    at = now()
+    # A last try later than now is a clock that moved; try once rather than wait for it.
+    if 0 <= (stamp(at) - stamp(d["tried"])).total_seconds() < RETRY_SECONDS:
+        due = told(stamp(d["tried"]) + datetime.timedelta(seconds=RETRY_SECONDS))
+        print(f"status-publish: stopped since {d['since']}: {d['why']}; "
+              f"next try at {due}, or clear with status-publish --clear", file=sys.stderr)
+        return True
+    record(d["count"], d["since"], d["why"], at)
+    return False
 
 
 def main(argv):
@@ -188,9 +218,7 @@ def main(argv):
         record(0)
         return 0
     before = failures()
-    if before["count"] >= STOP_AFTER:
-        print(f"status-publish: stopped since {before['since']} after {STOP_AFTER} failures in a row: {before['why']}; "
-              "clear with status-publish --clear", file=sys.stderr)
+    if before["count"] >= STOP_AFTER and stopped(before):
         return 1
     try:
         publish(a.file)
@@ -198,7 +226,8 @@ def main(argv):
         # Every failed run counts. An error nobody wrote a message for is named by its type alone,
         # since its text can hold a path or part of the page.
         why = str(err) if isinstance(err, Failed) else f"unexpected error ({type(err).__name__})"
-        record(before["count"] + 1, now(), why)
+        at = now()
+        record(before["count"] + 1, before["since"] or at, why, at)
         print(f"status-publish: {why}", file=sys.stderr)
         return 1
     if before["count"]:

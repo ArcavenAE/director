@@ -180,7 +180,7 @@ said "a try that fails keeps the first time and shows the newest reason" 2026-11
 
 echo PRIVATE >"$FAKE/visibility"
 run 2026-11-12T22:30:00Z --file "$root/page.md"; tried=$rc
-if [[ $tried -eq 0 && $(edits) -eq 2 ]] && grep -q '"count": 0' "$DIRECTOR_STATE/status-publish-failures.json"; then ok "a try that works resets the count"; else bad "a try that works resets the count" "rc=$tried edits=$(edits) err=$(cat "$FAKE/err")"; fi
+if [[ $tried -eq 0 && $(edits) -eq 1 ]] && grep -q '"count": 0' "$DIRECTOR_STATE/status-publish-failures.json"; then ok "a try that works resets the count"; else bad "a try that works resets the count" "rc=$tried edits=$(edits) err=$(cat "$FAKE/err")"; fi
 
 fresh cleared; page one 12:00 2026-11-12T12:00:00Z
 echo "issue view" >"$FAKE/fail"
@@ -201,6 +201,7 @@ if [[ $rc -eq 0 && $(edits) -eq 1 ]]; then ok "four hours after the file's time 
 
 fresh garbled2; garbled; echo "repo view" >"$FAKE/fail"
 run 2026-11-12T16:00:00Z --file "$root/page.md"
+: >"$FAKE/calls"
 run 2026-11-12T16:30:00Z --file "$root/page.md"
 said "a failed try on an unreadable count stays stopped" unknown "could not read GitHub" 2026-11-12T20:00:00Z
 
