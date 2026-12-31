@@ -77,6 +77,10 @@
             "description": "most messages to return in one call (default 1, max 50). Above 1, waiting messages return at once, oldest first.",
             "type": "integer"
           },
+          "older": {
+            "description": "read, oldest first, the unread mail a capped start did not deliver",
+            "type": "boolean"
+          },
           "timeout_seconds": {
             "description": "how long to wait when nothing is already waiting (default 30, max 120)",
             "type": "integer"

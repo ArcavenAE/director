@@ -483,8 +483,8 @@ type lookedByCaller struct{}
 func (b *Bus) localExpiry(ctx context.Context, report bool) string {
 	adopted := b.expiry.adoptions()
 	cons := b.localConsumers()
-	if ic, _ := b.inheritCons(); ic != nil {
-		cons = append(cons, ic)
+	for _, src := range b.inheritSources() {
+		cons = append(cons, src.cons)
 	}
 	expiryListed()
 	return b.expiry.checkFrom(ctx, b.js, "AGENT_INBOX", adopted, report, cons...)

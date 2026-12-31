@@ -68,6 +68,8 @@ var durableCheckEvery = 30 * time.Second
 // globalConfig is the launcher-assigned global identity. Like the local
 // identity levers it is validated and rejected, never rewritten (R-76).
 type globalConfig struct {
+	// sole is set when this is the only live seat of its role (adopt.go).
+	sole    bool
 	Domain  string // the hub's JetStream domain, e.g. "global"
 	Cluster string // this cluster's subject token, e.g. "mokuzai" (R-94)
 	Role    string // supervisor | director
@@ -585,7 +587,7 @@ func (g *globalTier) ensureConsumer(ctx context.Context, agentID, instance strin
 		g.mu.Unlock()
 		return nil
 	}
-	if spec := startFromEnv(); spec.set() {
+	if spec := startFromEnv(); spec.set() && !(spec.mode == startHead && g.cfg.sole && g.hasPosition(ctx, agentID, instance)) {
 		// An explicit start replaces every lookup: the seat was told where to
 		// begin, so no floor is read and the probe does not run.
 		cfg := g.consumerConfig(agentID, instance, 0)
@@ -1307,3 +1309,16 @@ func preflightGlobal(ctx context.Context, nc *nats.Conn, cfg globalConfig) error
 // afterHeadRead runs between the seat's read of the stream head and the
 // creation of its durable. A var so a test can publish in that window.
 var afterHeadRead = func() {}
+
+// hasPosition reports that the role's last read position can be found, so the
+// only live seat of it starts there and not at the head.
+func (g *globalTier) hasPosition(ctx context.Context, agentID, instance string) bool {
+	if f, _ := g.seatFloor(ctx, agentID, instance); f > 0 {
+		return true
+	}
+	if g.predecessorFloor(ctx, agentID, instance) > 0 {
+		return true
+	}
+	f, _ := g.generationFloor(ctx, agentID, instance)
+	return f > 0
+}

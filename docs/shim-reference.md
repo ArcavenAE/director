@@ -306,6 +306,14 @@ and the job is not scheduled by this command.
 5. Log `connected to <url> as agent://<team>/<id> instance <ulid> in
    workspace <ws>`, then serve.
 
+### Mail a departed seat left unread
+
+A seat started with `DIRECTOR_START=head` stays at the newest role mail while another seat of its role is live, or when nobody has read the role inbox yet; it shows how many messages it skipped and tells the team's supervisor when that is not zero. The only live seat of a role that has been read starts after the last acked message instead, on the role inbox and, for a supervisor, on the global one.
+
+The only live seat of a role (of two started together, the lower name) also reads the own inbox of each seat that held the role and has been gone for three presence reads. A linked successor also follows what its predecessor inherited and did not read. Each reader has its own durable, so a linked successor still gets everything, and delivery is at least once. Inherited items carry `inherited_from` and `age_seconds`; check for a reply before acting on one.
+
+At most 50 messages of one inbox are handed over, the newest. The older ones stay unread, their count is shown, and `wait_for_message` with `older: true` reads them. The linked inheritance of a shift has no cap, and neither does the global inbox.
+
 ## The eight tools
 
 Eight tools, plus `cancel_held` and `mark_handled`, which appear only in

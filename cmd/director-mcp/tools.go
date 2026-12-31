@@ -81,6 +81,7 @@ func toolCatalog(gcfg *globalConfig, cueOn bool) []toolDef {
 				"type": "object",
 				"properties": map[string]any{
 					"timeout_seconds": map[string]any{"type": "integer", "description": "how long to wait when nothing is already waiting (default 30, max 120)"},
+					"older":           map[string]any{"type": "boolean", "description": "read, oldest first, the unread mail a capped start did not deliver"},
 					"max":             map[string]any{"type": "integer", "description": "most messages to return in one call (default 1, max 50). Above 1, waiting messages return at once, oldest first."},
 				},
 			},
@@ -409,6 +410,8 @@ func toolSend(ctx context.Context, bus *Bus, raw json.RawMessage) (any, error) {
 type waitArgs struct {
 	TimeoutSeconds int `json:"timeout_seconds"`
 	Max            int `json:"max"`
+	// Older reads the mail a capped start set aside.
+	Older bool `json:"older"`
 }
 
 func parseWaitArgs(raw json.RawMessage) waitArgs {
@@ -514,6 +517,9 @@ func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (result any, e
 	}()
 	ctx = context.WithValue(ctx, lookedByCaller{}, true)
 	a := parseWaitArgs(raw)
+	if a.Older {
+		return bus.readOlder(ctx, max(a.Max, 1))
+	}
 	// Mail whose reply nobody read (a late cancel) comes back first.
 	if items := bus.takeReturned(a.Max); len(items) > 0 {
 		if al := ackLaterFrom(ctx); al != nil {
@@ -532,7 +538,7 @@ func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (result any, e
 	// A successor looks at its own waiting mail, then at the predecessor's, before
 	// it blocks: with a long timeout the inherited mail is handed over at once,
 	// one message per call, and not one per timeout.
-	if ic, _ := bus.inheritCons(); ic != nil {
+	if len(bus.inheritSources()) > 0 {
 		if w := bus.ownWaiting(ctx, &res); w != nil {
 			res.Env, res.Tier, res.Seq = w.Env, w.Tier, w.Seq
 		} else if it, warn := bus.inheritedOne(ctx); it != nil {
@@ -562,6 +568,9 @@ func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (result any, e
 	out := map[string]any{"message": res.Env}
 	if inherited != "" {
 		out["inherited_from"] = inherited
+		if age := sentAge(res.Env); age != nil {
+			out["age_seconds"] = *age
+		}
 	}
 	if localWarn != "" {
 		out["local_warning"] = localWarn

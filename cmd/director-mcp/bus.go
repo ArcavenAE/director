@@ -27,6 +27,7 @@ import (
 )
 
 type Bus struct {
+	adopt adoptState
 	// waitMu guards waitSince, the start of the one open wait_for_message
 	// (zero when none). A second wait is refused while it is set (toolWait).
 	waitMu    sync.Mutex
@@ -553,6 +554,7 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 	}
 	b.consumer = cons
 	b.local = localState{cfg: baseCfg, acked: floor, checked: time.Now()}
+	var headLine string
 	var roleCons jetstream.Consumer
 	if b.self.Role != "" {
 		baseRole := roleCfg
@@ -566,6 +568,9 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 			if spec.mode == startAfter {
 				roleFloor = spec.seq
 			}
+		}
+		if spec.mode == startHead {
+			headLine = b.headRole(ctx, &roleCfg)
 		}
 		roleCons, err = createConsumer(ctx, js, "AGENT_INBOX", roleCfg)
 		if err != nil {
@@ -581,12 +586,18 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 		b.seedExpiry(floor, roleFloor)
 	}
 	b.armInherit(ctx)
+	b.adopt.on = b.self.Role != "" && (spec.mode == startHead || predecessorID(b.self.AgentID) != "")
+	b.adopt.empties, b.adopt.done = map[string]int{}, map[string]bool{}
 	if spec.set() {
 		b.noteStart(spec.note("local"))
 		b.noteStartLine(spec.line("local"))
 		if roleCons != nil {
 			b.noteStart(spec.note("local role"))
-			b.noteStartLine(spec.line("local role"))
+			if headLine != "" {
+				b.noteStartLine(headLine)
+			} else {
+				b.noteStartLine(spec.line("local role"))
+			}
 		}
 	} else {
 		b.noteResumed("local", floor, cons, localWhy, floorSource{})
@@ -1867,6 +1878,7 @@ func (b *Bus) globalReady(ctx context.Context) (*globalTier, error) {
 		return b.global, nil
 	}
 	gcfg := *b.globalCfg
+	gcfg.sole = b.self.Role != "" && startFromEnv().mode == startHead && b.soleSeat(ctx)
 	if b.handled != nil {
 		gcfg.AckWait = b.handled.ackWait
 	}
@@ -2296,6 +2308,7 @@ func (b *Bus) heartbeat(ctx context.Context, every time.Duration, logf func(stri
 			// A seat that has stopped polling still asks the broker whether its
 			// local durable exists, at the poll path's own rate (director#269).
 			b.inheritTick(ctx, logf)
+			b.adoptTick(ctx, logf)
 			b.evalCatchup(ctx)
 			if _, rerr := b.recheckLocal(ctx); rerr != nil && logf != nil {
 				logf("local durable: %v", rerr)

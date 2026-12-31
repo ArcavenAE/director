@@ -61,6 +61,7 @@ type drained struct {
 	// InheritedFrom names the predecessor whose unread mail this is, set only on
 	// a message read from the inherited durable (localinherit.go).
 	InheritedFrom string `json:"inherited_from,omitempty"`
+	AgeSeconds    *int64 `json:"age_seconds,omitempty"`
 	// ProposedTier and Reason are the receiver classifier's answer for this
 	// message, set on the batch form only (drain_tier.go).
 	ProposedTier string `json:"proposed_tier,omitempty"`
@@ -399,11 +400,9 @@ func (b *Bus) remainingRead(ctx context.Context) (out map[string]uint64, failed 
 	} else {
 		failed = append(failed, "local")
 	}
-	if ic, _ := b.inheritCons(); ic != nil {
-		// Mail inherited from a predecessor is waiting mail too: an empty
-		// local inbox with inherited mail left is not drained.
-		if info, err := ic.Info(ctx); err == nil {
-			out["inherited"] = waitingAfter(info, 0)
+	for _, src := range b.inheritSources() {
+		if info, err := src.cons.Info(ctx); err == nil {
+			out["inherited"] += waitingAfter(info, 0)
 		} else {
 			failed = append(failed, "inherited")
 		}
@@ -850,10 +849,10 @@ func (b *Bus) peekLocalSources(ctx context.Context, limit int) ([]summaryItem, u
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	if ic, pred := b.inheritCons(); ic != nil {
-		if iitems, iexp, imaybe, ierr := peekWaiting(ctx, b.js, ic, "local", limit); ierr == nil {
+	for _, src := range b.inheritSources() {
+		if iitems, iexp, imaybe, ierr := peekWaiting(ctx, b.js, src.cons, "local", limit); ierr == nil {
 			for i := range iitems {
-				iitems[i].InheritedFrom = pred
+				iitems[i].InheritedFrom = src.pred
 			}
 			items = append(items, iitems...)
 			exp += iexp
@@ -880,23 +879,23 @@ func (b *Bus) summarizeInbox(ctx context.Context, limit int) (summaryResult, err
 		res.MaybeConsumed["local"] = maybe
 	}
 	all := items
-	if ic, _ := b.inheritCons(); ic != nil {
-		// The inherited durable is a third source after local: its waiting mail
-		// is listed with the rest and counted under its own name.
-		iitems, iexp, imaybe, ierr := peekWaiting(ctx, b.js, ic, "local", limit)
+	for _, src := range b.inheritSources() {
+		// Inherited durables are one more source after local, counted under
+		// their own name.
+		iitems, iexp, imaybe, ierr := peekWaiting(ctx, b.js, src.cons, "local", limit)
 		if ierr != nil {
 			res.LocalWarn = fmt.Sprintf("inherited inbox summary failed: %v", ierr)
-		} else {
-			res.Expected["inherited"], res.Read["inherited"] = iexp, len(iitems)
-			if imaybe > 0 {
-				res.MaybeConsumed["inherited"] = imaybe
-			}
-			_, ipred := b.inheritCons()
-			for i := range iitems {
-				iitems[i].InheritedFrom = ipred
-			}
-			all = append(all, iitems...)
+			continue
 		}
+		res.Expected["inherited"] += iexp
+		res.Read["inherited"] += len(iitems)
+		if imaybe > 0 {
+			res.MaybeConsumed["inherited"] += imaybe
+		}
+		for i := range iitems {
+			iitems[i].InheritedFrom = src.pred
+		}
+		all = append(all, iitems...)
 	}
 	if b.globalCfg != nil {
 		g, gerr := b.globalReady(ctx)
