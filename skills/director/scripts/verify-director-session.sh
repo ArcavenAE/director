@@ -47,7 +47,7 @@ levmf="$work/claude-levermark"
 # A stub harness records its argv, one word per line, and where it ran. It is
 # written with printf, not a here-document, which bash 3.2 puts in a file under /tmp.
 mkstub() {
-  printf '%s\n' '#!/usr/bin/env bash' "pwd -P >\"$marker\"" "printf '%s\\n' \"\$@\" >\"$argvf\"" "printf '%s' \"\$NATS_URL\" >\"$envf\"" "printf '%s' \"\${DIRECTOR_HOOK_SESSION-unset}\" >\"$hookf\"" "printf '%s' \"\${DIRECTOR_PRESENCE_WATCH-unset}\" >\"$pwf\"" "printf '%s' \"\${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}\" >\"$cwf\"" "printf '%s' \"\${DIRECTOR_AUTO_COMPACT_SET-}\" >\"$cmf\"" "printf '%s|%s|%s' \"\${DIRECTOR_CUE_HOLD_SECONDS-unset}\" \"\${DIRECTOR_CUE_STRICT-unset}\" \"\${DIRECTOR_QUESTIONS-unset}\" >\"$levf\"" "printf '%s' \"\${DIRECTOR_LEVERS_SET-}\" >\"$levmf\"" >"$work/bin/$1"
+  printf '%s\n' '#!/usr/bin/env bash' "pwd -P >\"$marker\"" "printf '%s\\n' \"\$@\" >\"$argvf\"" "printf '%s' \"\$NATS_URL\" >\"$envf\"" "printf '%s' \"\${DIRECTOR_HOOK_SESSION-unset}\" >\"$hookf\"" "printf '%s' \"\${DIRECTOR_PRESENCE_WATCH-unset}\" >\"$pwf\"" "printf '%s' \"\${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}\" >\"$cwf\"" "printf '%s' \"\${DIRECTOR_AUTO_COMPACT_SET-}\" >\"$cmf\"" "printf '%s|%s|%s' \"\${DIRECTOR_CUE_HOLD_SECONDS-unset}\" \"\${DIRECTOR_CUE_STRICT-unset}\" \"\${DIRECTOR_QUESTIONS-unset}\" >\"$levf\"" "printf '%s' \"\${DIRECTOR_LEVERS_SET-}\" >\"$levmf\"" "printf '%s' \"\${DIRECTOR_LOGIN_EXPIRY_CMD-unset}\" >\"$work/claude-lecmd\"" >"$work/bin/$1"
 }
 mkstub claude
 chmod +x "$work/bin/claude"
@@ -614,6 +614,17 @@ cp "$SESSION" "$work/alone/director-session"
 whole="$SESSION"; SESSION="$work/alone/director-session"
 run "$work/plain" -- --own-config director
 [[ "$rc" -eq 0 && -n "$ran" && "$argv" != *DIRECTOR_LOGIN_EXPIRY_CMD* ]] || miss "login expiry: with no login-expiry the launch must start and leave the variable unset: rc=$rc argv=$argv out=$out"
+SESSION="$whole"
+# Default mode has no MCP config of the launcher's: claude, and so the bus program it starts, inherits it.
+given() { if [[ -f "$work/claude-lecmd" ]]; then cat "$work/claude-lecmd"; else echo none; fi; }
+nole=(-u DIRECTOR_LOGIN_EXPIRY_CMD)
+: >"$work/claude-lecmd"; runtty "$work/plain" "${nole[@]}" "${cfgenv[@]}" -- --receiver
+[[ $rc -eq 0 && "$(given)" == "$sdir/login-expiry" ]] || miss "login expiry: default mode with --receiver did not export the login-expiry beside the launcher: rc=$rc got '$(given)' out=$out"
+: >"$work/claude-lecmd"; runtty "$work/plain" "${cfgenv[@]}" DIRECTOR_LOGIN_EXPIRY_CMD=/opt/my/check -- --receiver
+[[ $rc -eq 0 && "$(given)" == /opt/my/check ]] || miss "login expiry: default mode must keep a value already set: rc=$rc got '$(given)'"
+SESSION="$work/alone/director-session"
+: >"$work/claude-lecmd"; runtty "$work/plain" "${nole[@]}" "${cfgenv[@]}" -- --receiver
+[[ $rc -eq 0 && "$(given)" == unset ]] || miss "login expiry: default mode with no login-expiry must launch with the variable unset: rc=$rc got '$(given)' out=$out"
 SESSION="$whole"
 
 # The director's compaction size (DIRECTOR_AUTO_COMPACT_WINDOW).
