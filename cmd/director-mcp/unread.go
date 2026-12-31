@@ -1075,7 +1075,7 @@ func applyBound(r *unreadReport, bound time.Duration) {
 		}
 		d, ok := self.deliverableForTier(r.Stream)
 		if !ok {
-			row.OverBound = row.OldestAgeSeconds > bound.Seconds()
+			row.OverBound = row.OldestAgeSeconds > boundFor(self.hold, bound).Seconds()
 			continue
 		}
 		row.judgedOnSeatAge = true
@@ -1089,7 +1089,7 @@ func applyBound(r *unreadReport, bound time.Duration) {
 			row.ForeignBacklog = row.Pending - d
 		}
 		if d == 0 {
-			if row.OldestAgeSeconds > bound.Seconds() {
+			if row.OldestAgeSeconds > boundFor(self.hold, bound).Seconds() {
 				row.AgeState = ageStateRawOldest
 			}
 			continue
@@ -1099,7 +1099,7 @@ func applyBound(r *unreadReport, bound time.Duration) {
 			row.AgeState = ageStateAgeUnreadable
 			continue
 		}
-		row.OverBound = *self.age > bound.Seconds()
+		row.OverBound = *self.age > boundFor(self.hold, bound).Seconds()
 	}
 }
 

@@ -122,7 +122,11 @@ func flagsOfAgeOnly(row map[string]any) []string {
 	if !ok {
 		return []string{flagPendingAgeUnreported}
 	}
-	if bound := pendingAgeBound; age > bound.Seconds() {
+	var hold *float64
+	if h, ok := ageSeconds(row["hold_s"]); ok {
+		hold = &h
+	}
+	if bound := boundFor(hold, pendingAgeBound); age > bound.Seconds() {
 		row["pending_age_note"] = fmt.Sprintf("oldest unread message has waited %d s, over the %d s bound", int64(age), int64(bound.Seconds()))
 		return []string{flagPendingAgeOver}
 	}
