@@ -7,24 +7,29 @@ withholding list, and writes the issue body with gh. It creates no issue and no 
   status-publish [--file PAGE]
   status-publish --clear        forget a stop, after a person has fixed the cause
 
-Settings come from $DIRECTOR_STATE/status-publish.json and nowhere else: no flag or environment
-variable can point it at another target.
+Settings come from status-publish.json in $DIRECTOR_STATE (default ~/.director/state). No flag and
+no other variable changes the target, and the host is always github.com.
 
   {"repo": "owner/name", "issue": 7, "gh": "/full/path/to/gh", "withhold": "/path/to/names"}
 
-The withholding list is one name per line, matched as whole words, case as written. It stays on this
-host: it is never printed, stored or published. With no readable list, or an empty one, nothing is
-published.
+The withholding list is one name per line; blank lines and lines that start with # are not names. A
+row is replaced when it holds a name anywhere in it, whatever its case, spacing or formatting, so a
+row can be replaced that did not need to be. Another spelling or an alias is not matched, nor is a
+name split across rows. The list stays on this host: it is never printed, stored or published. With
+no readable list, or an empty one, nothing is published.
 
-It writes only when the repository answers PRIVATE on that run, and when something other than the
-time changed, else at most once an hour to renew the "Checked at" line. After three failures in a
-row it is stopped: it tries once every four hours, counted from the last try. A try that works
-resets the count; one that fails leaves it stopped, with the time of the first failure and the newest
-reason. Between tries it makes no GitHub call, says since when, why and when it tries next, and exits
-nonzero; --clear ends the stop at once. A count file that cannot be read is a stop too, and its four
-hours run from the file's own time. It never reads, prints or stores a token.
+It writes only to an issue of that repository, only when the repository answers PRIVATE just before
+the write, and when something other than the time changed, else at most once an hour to renew the
+"Checked at" line. Each attempt is counted before any call, and a count that cannot be saved stops
+the run. After three failures in a row it is stopped: it tries once every four hours, counted from
+the last try. A try that works resets the count; one that fails leaves it stopped, with the time of
+the first failure and the newest reason. Between tries it makes no GitHub call, says since when, why
+and when it tries next, and exits nonzero; --clear ends the stop at once. A count file that cannot
+be read is a stop too, and its four hours run from the file's own time. One run works at a time.
+What gh prints on a failure is never shown or stored; only its exit number is.
+It never reads, prints or stores a token.
 """
-import argparse, datetime, html, json, os, re, subprocess, sys, tempfile
+import argparse, datetime, fcntl, html, json, os, re, subprocess, sys, tempfile, unicodedata
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 STATE = os.environ.get("DIRECTOR_STATE") or os.path.expanduser("~/.director/state")
@@ -36,13 +41,20 @@ STOP_AFTER = 3
 RETRY_SECONDS = 4 * 3600  # how long a stopped publisher waits between tries
 REPO = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*$")
 MADE = re.compile(r"^<!-- made: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) -->$", re.M)
-ACCOUNT = (
-    (re.compile(r"gh[a-z]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+"), "[removed]"),
-    (re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+"), "[removed]"),
-    (re.compile(r"\b(account|user|as)(\s+)(?!GitHub\b)[\w.-]+", re.I), r"\1\2[removed]"),
-    (re.compile(r"@[\w-]+"), "[removed]"),
-    (re.compile(r"(/Users|/home)/[^/\s:]+"), "~"),
-)
+LOCK = os.path.join(STATE, "status-publish.lock")
+HOST = "github.com"
+MARKS = str.maketrans("", "", "\\*_~`[]")
+UNSAVED = "the failure state could not be saved; publication stopped"
+UNFINISHED = "the previous run did not finish"
+# Only these texts are printed again from the count file.
+SAID = re.compile(
+    r"could not (read|write) GitHub \(exit -?\d+\)|GitHub command (could not start|timed out)|"
+    r"dws status-page failed \(exit -?\d+\)|unexpected error \(\w+\)|the page is \d+ characters; GitHub takes \d+|"
+    r"status-publish\.json( has no (repo|issue|gh|withhold)| cannot be read|: [A-Za-z/ ]+)|"
+    r"the withholding list (cannot be read|is empty); nothing published|the page cannot be read|"
+    r"the page is missing its header lines; nothing published|that number is not an issue of that repository; nothing published|"
+    r"another repository answered; nothing published|the repository is not PRIVATE; nothing published|"
+    + UNFINISHED + "|the failure count cannot be read")
 
 
 class Failed(Exception):
@@ -81,28 +93,40 @@ def settings():
     return repo, str(issue), gh, names
 
 
+def key(text):
+    """One form for a listed name and for the text it is looked for in."""
+    text = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return " ".join(text.translate(MARKS).split())
+
+
 def withholding(path):
-    """One pattern for each listed name."""
+    """The listed names, as keys."""
     try:
-        with open(path, encoding="utf-8") as f:
-            names = [line.strip() for line in f]
+        with open(path, encoding="utf-8-sig") as f:
+            lines = [line.strip() for line in f]
     except (OSError, ValueError):
         raise Failed("the withholding list cannot be read; nothing published")
-    patterns = [re.compile(r"(?<!\w)" + re.escape(n) + r"(?!\w)") for n in names if n]
-    if not patterns:  # a list emptied by accident must not publish everything
+    names = [k for k in (key(x) for x in lines if not x.startswith("#")) if k]
+    if not names:  # a list emptied by accident must not publish everything
         raise Failed("the withholding list is empty; nothing published")
-    return patterns
+    return names
 
 
-def held(text, patterns):
-    plain = html.unescape(text).replace("\u200b", "")
-    return any(p.search(plain) for p in patterns)
+def held(text, names):
+    """Whether a row holds a name, as written or as a reader of the rendered page sees it."""
+    while html.unescape(text) != text:
+        text = html.unescape(text)
+    seen = re.sub(r"\]\([^()\s]*(\s+\"[^\"]*\")?\)", "]", text)
+    seen = re.sub(r"<!--|-->|<[^<>]*>", "", seen)
+    views = (key(text), key(seen))
+    return any(n in v for n in names for v in views)
 
 
-def withheld(page, patterns):
+def withheld(page, names):
     """The page with every row that holds a listed name replaced. A row is one blank-line block."""
     blocks = page.rstrip("\n").split("\n\n")
-    hits = [held(b, patterns) for b in blocks]
+    hits = [held(b, names) for b in blocks]
     out = ["one row withheld" if hit else b for b, hit in zip(blocks, hits)]
     n = sum(hits)
     if n:
@@ -110,21 +134,19 @@ def withheld(page, patterns):
     return "\n\n".join(out) + "\n"
 
 
-def run_gh(gh, args, doing, patterns):
-    """gh's stdout. A failure is told in gh's first line, with account detail removed."""
-    env = {k: v for k, v in os.environ.items() if k not in ("GH_REPO", "GH_HOST")}
+def run_gh(gh, args, doing):
+    """gh's stdout. What gh says on a failure is dropped: it can hold paths, addresses or accounts."""
+    env = {k: v for k, v in os.environ.items() if k != "GH_REPO"}
+    env["GH_HOST"] = HOST
     try:
         out = subprocess.run([gh, *args], capture_output=True, text=True, timeout=60, env=env)
-    except (OSError, subprocess.SubprocessError) as err:
-        raise Failed(f"could not {doing} GitHub: gh did not run ({type(err).__name__})")
-    if out.returncode == 0:
-        return out.stdout
-    said = next((x.strip() for x in out.stderr.splitlines() if x.strip()), f"gh exit {out.returncode}")
-    for pattern, put in ACCOUNT:
-        said = pattern.sub(put, said)
-    if held(said, patterns):
-        said = f"gh exit {out.returncode}"
-    raise Failed(f"could not {doing} GitHub: {said[:200]}")
+    except subprocess.TimeoutExpired:
+        raise Failed("GitHub command timed out")
+    except (OSError, subprocess.SubprocessError):
+        raise Failed("GitHub command could not start")
+    if out.returncode != 0:
+        raise Failed(f"could not {doing} GitHub (exit {out.returncode})")
+    return out.stdout
 
 
 def generate(tmp):
@@ -143,28 +165,44 @@ def timeless(body):
 
 
 def publish(source):
-    repo, issue, gh, names = settings()
-    patterns = withholding(names)
+    repo, issue, gh, listed = settings()
+    names = withholding(listed)
     with tempfile.TemporaryDirectory() as tmp:
         try:
             with open(source or generate(tmp), encoding="utf-8") as f:
                 page = f.read()
         except (OSError, ValueError):
             raise Failed("the page cannot be read")
-        body = withheld(page, patterns)
+        if not (re.search(r"^Checked at ", page, re.M) and MADE.search(page)):
+            raise Failed("the page is missing its header lines; nothing published")
+        body = withheld(page, names)
         if len(body) > BODY_LIMIT:
             raise Failed(f"the page is {len(body)} characters; GitHub takes {BODY_LIMIT}")
-        visibility = run_gh(gh, ["repo", "view", repo, "--json", "visibility", "-q", ".visibility"], "read", patterns)
-        if visibility.strip() != "PRIVATE":
-            raise Failed("the repository is not PRIVATE; nothing published")
-        current = run_gh(gh, ["issue", "view", issue, "--repo", repo, "--json", "body", "-q", ".body"], "read", patterns)
+        target, address = f"{HOST}/{repo}", f"https://{HOST}/{repo}".lower()
+        got = run_gh(gh, ["issue", "view", issue, "--repo", target, "--json", "url,body", "-q", '.url + "\\n" + .body'], "read")
+        url, _, current = got.partition("\n")
+        # A pull request answers to an issue number too, and an edit would replace its description.
+        if url.strip().lower() != f"{address}/issues/{issue}":
+            raise Failed("that number is not an issue of that repository; nothing published")
         made = MADE.search(current.replace("\r\n", "\n"))
-        if made and timeless(current) == timeless(body) and (stamp(now()) - stamp(made.group(1))).total_seconds() < RENEW_SECONDS:
-            return
+        if made and timeless(current) == timeless(body):
+            try:
+                age = (stamp(now()) - stamp(made.group(1))).total_seconds()
+            except ValueError:
+                age = -1  # a date that is none is due
+            if 0 <= age < RENEW_SECONDS:  # so is one that is still to come
+                return
         path = os.path.join(tmp, "body.md")
         with open(path, "w", encoding="utf-8") as f:
             f.write(body)
-        run_gh(gh, ["issue", "edit", issue, "--repo", repo, "--body-file", path], "write", patterns)
+        # Asked last, so the answer is as fresh as it can be when the write is made.
+        seen = run_gh(gh, ["repo", "view", target, "--json", "visibility,url", "-q", '.visibility + " " + .url'], "read")
+        visibility, _, where = seen.strip().partition(" ")
+        if where.lower() != address:
+            raise Failed("another repository answered; nothing published")
+        if visibility != "PRIVATE":
+            raise Failed("the repository is not PRIVATE; nothing published")
+        run_gh(gh, ["issue", "edit", issue, "--repo", target, "--body-file", path], "write")
 
 
 def failures():
@@ -174,6 +212,13 @@ def failures():
         with open(FAILURES, encoding="utf-8") as f:
             d = json.load(f)
         d = {"count": int(d["count"]), "since": str(d["since"]), "why": str(d["why"]), "tried": str(d.get("tried", ""))}
+        if d["since"] not in ("", "unknown"):
+            try:
+                stamp(d["since"])
+            except ValueError:
+                d["since"] = "unknown"
+        if not SAID.fullmatch(d["why"]):
+            d["why"] = "previous failure details withheld"
         if d["count"] >= STOP_AFTER:
             stamp(d["tried"])
         return d
@@ -188,24 +233,59 @@ def failures():
 
 
 def record(count, since="", why="", tried=""):
-    os.makedirs(STATE, exist_ok=True)
-    with open(FAILURES + ".tmp", "w", encoding="utf-8") as f:
-        json.dump({"count": count, "since": since, "why": why, "tried": tried}, f)
-    os.replace(FAILURES + ".tmp", FAILURES)
+    fd, tmp = tempfile.mkstemp(dir=STATE, prefix="status-publish-failures.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"count": count, "since": since, "why": why, "tried": tried}, f)
+        os.replace(tmp, FAILURES)
+    except OSError:
+        os.unlink(tmp)  # this run made it
+        raise
 
 
 def stopped(d):
-    """True, after saying so, when a stopped publisher is not due for its next try. When it is due,
-    the try is recorded first, so one that is cut off does not repeat on the next run."""
-    at = now()
+    """True, after saying so, when a stopped publisher is not due for its next try."""
     # A last try later than now is a clock that moved; try once rather than wait for it.
-    if 0 <= (stamp(at) - stamp(d["tried"])).total_seconds() < RETRY_SECONDS:
-        due = told(stamp(d["tried"]) + datetime.timedelta(seconds=RETRY_SECONDS))
-        print(f"status-publish: stopped since {d['since']}: {d['why']}; "
-              f"next try at {due}, or clear with status-publish --clear", file=sys.stderr)
-        return True
-    record(d["count"], d["since"], d["why"], at)
-    return False
+    if not 0 <= (stamp(now()) - stamp(d["tried"])).total_seconds() < RETRY_SECONDS:
+        return False
+    due = told(stamp(d["tried"]) + datetime.timedelta(seconds=RETRY_SECONDS))
+    print(f"status-publish: stopped since {d['since']}: {d['why']}; "
+          f"next try at {due}, or clear with status-publish --clear", file=sys.stderr)
+    return True
+
+
+def say(why):
+    print(f"status-publish: {why}", file=sys.stderr)
+    return 1
+
+
+def attempt(source):
+    """One counted run, under the lock."""
+    before = failures()
+    if before["count"] >= STOP_AFTER and stopped(before):
+        return 1
+    at = now()
+    count, since = before["count"] + 1, before["since"] or at
+    try:
+        record(count, since, UNFINISHED, at)  # counted before any call, so no later fault can lose it
+    except OSError:
+        return say(UNSAVED)
+    try:
+        publish(source)
+    except Exception as err:
+        # An error nobody wrote a message for is named by its type alone, since its text can hold a
+        # path or part of the page.
+        why = str(err) if isinstance(err, Failed) else f"unexpected error ({type(err).__name__})"
+        try:
+            record(count, since, why, at)
+        except OSError:
+            why = f"{why}; {UNSAVED}"
+        return say(why)
+    try:
+        record(0)
+    except OSError:
+        return say(f"published, but {UNSAVED}")
+    return 0
 
 
 def main(argv):
@@ -214,25 +294,22 @@ def main(argv):
     g.add_argument("--file", help="publish this page instead of what dws status-page prints")
     g.add_argument("--clear", action="store_true", help="forget the failures and the stop")
     a = p.parse_args(argv)
-    if a.clear:
-        record(0)
-        return 0
-    before = failures()
-    if before["count"] >= STOP_AFTER and stopped(before):
-        return 1
     try:
-        publish(a.file)
-    except Exception as err:
-        # Every failed run counts. An error nobody wrote a message for is named by its type alone,
-        # since its text can hold a path or part of the page.
-        why = str(err) if isinstance(err, Failed) else f"unexpected error ({type(err).__name__})"
-        at = now()
-        record(before["count"] + 1, before["since"] or at, why, at)
-        print(f"status-publish: {why}", file=sys.stderr)
-        return 1
-    if before["count"]:
-        record(0)
-    return 0
+        os.makedirs(STATE, exist_ok=True)
+        lock = open(LOCK, "a")
+    except OSError:
+        return say(UNSAVED)
+    with lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if a.clear else fcntl.LOCK_NB))
+            if a.clear:
+                record(0)
+                return 0
+        except BlockingIOError:
+            return say("another run is publishing; nothing done")
+        except OSError:
+            return say(UNSAVED)
+        return attempt(a.file)
 
 
 if __name__ == "__main__":
