@@ -23,6 +23,7 @@
 #    the profile file's directory;
 #  - the [loop] table: seven optional keys with their types, scheduler "none", "launchd" or "cron", an unknown
 #    key refused as loop.<key>, printed as loop.<key>: value (P22, standing-keys-accepted);
+#  - time_zone: an IANA name, accepted and printed by check, refused with the value named when it is not one;
 #  - the python rule: python3 older than 3.11 is refused with one line, and a
 #    newer python3.N on PATH is used instead.
 #
@@ -220,6 +221,17 @@ refuse "watch-one-line: an entry with edge spaces" "loop.reviewer_identities ent
 wprof "$work/star.toml" 'schema_version = 1' '[loop]' 'watch_repos = ["acme/*", "*"]'
 run -- check "$work/star.toml"
 [[ $rc -eq 0 ]] || miss "watch-repos-wildcard: a wildcard entry must be accepted: rc=$rc out=$out"
+
+# ---- TZ1: the time_zone key ----
+wprof "$work/tz.toml" 'schema_version = 1' 'time_zone = "Europe/Paris"'
+run -- check "$work/tz.toml"
+[[ $rc -eq 0 && "$out" == *"time_zone: Europe/Paris"* ]] || miss "TZ1 check must accept and print time_zone: rc=$rc out=$out"
+run -- check "$work/good.toml"
+[[ $rc -eq 0 && "$out" != *"time_zone"* ]] || miss "TZ1 a profile with no time_zone prints no line for it: rc=$rc out=$out"
+for bad in 'Mars/Olympus' 'europe/paris' 'Europe' '/etc/localtime' '../Paris' ''; do
+  refuse "TZ2 time_zone '$bad' is not a zone name" "time_zone is not a time zone name this host knows: \"$bad\"" 'schema_version = 1' "time_zone = \"$bad\""
+done
+refuse "TZ3 time_zone must be a string" "time_zone must be a string (got 7)" 'schema_version = 1' 'time_zone = 7'
 
 # ---- P20 and P21: the python rule ----
 # The script is run by a python3 whose version reads 3.9.6, through runpy, so a

@@ -7,12 +7,20 @@
                                               $DIRECTOR_STATE/operating-profile.toml,
                                               else the built-in minimal profile),
                                               print what it says, exit 1 on any refusal
+  director-profile time-zone                  print the zone to show times in as a JSON pair
+                                              [name or null, reason or null]; exit 0
 
 The first build (aae-orc-d2sol, sim/design/director-bootstrap.md section 2.3): a
 profile is a pointer, not the model. It checks structure only. What the first
 build does not do is refused with "not in the first build", never ignored:
 roles-from, same-cluster and check team rules. [[model]] entries are read and
 printed, not interpreted. Unknown keys are refused, with the key named.
+
+time_zone is the IANA name (such as "Europe/Paris", case as written) of the zone director shows times
+in. With no time_zone, or no profile, that is the host's own zone. standing-hook, board-html and dws
+read it here: they run this file from beside themselves and call local_time(). A time_zone that is not
+a zone name or sits under a table, a profile that cannot be read, or a host TZ that is no zone shows UTC with the reason beside it. Stored values stay
+UTC. DIRECTOR_TZ is a test-only override, honored only with DWS_TEST_CLOCK=1.
 
 A [loop] table (the standing loop, slice 4) is checked and printed as loop.<key>:
 value, written as in the file. Every key is optional: state_dir, ticket_pattern and
@@ -35,14 +43,21 @@ Exit: 0 ok, 1 a refusal, 2 usage or an interpreter that is too old.
 This file is parsed by every python3 a host may have, so it uses no syntax newer
 than 3.9 before the version check, and the whole file keeps to that.
 """
+import datetime
 import hashlib
+import json
 import os
+import re
 import shutil
+import subprocess
 import sys
+import time
+import zoneinfo
 
 MIN = (3, 11)
 
-if tuple(sys.version_info[:2]) < MIN:
+# Only a run restarts under another python: a script that loads this file for local_time() keeps its own.
+if __name__ == "__main__" and tuple(sys.version_info[:2]) < MIN:
     # A newer python3.N on PATH is used instead; with none, one clear line.
     for minor in range(15, MIN[1] - 1, -1):
         found = shutil.which("python3.%d" % minor)
@@ -57,7 +72,8 @@ if tuple(sys.version_info[:2]) < MIN:
     )
     sys.exit(2)
 
-import tomllib  # noqa: E402
+if tuple(sys.version_info[:2]) >= MIN:
+    import tomllib
 
 PROG = "director-profile"
 # Claude Code keeps at most 10,000 characters of one hook's output and replaces a longer one with a
@@ -71,7 +87,7 @@ TEAM_RULES = ("has-entry",)
 NOT_YET = ("roles-from", "same-cluster", "check")
 TOP_KEYS = (
     "schema_version", "name", "fleet_sources", "handoff", "doc_domain",
-    "write_domain", "rules_text", "model", "team", "loop",
+    "write_domain", "rules_text", "model", "team", "loop", "time_zone",
 )
 MODEL_KEYS = ("kind", "pack", "path", "scope")
 TEAM_KEYS = ("match", "entry_role", "rules")
@@ -132,6 +148,10 @@ def validate(data):
             for x in fs:
                 if x not in FLEET_SOURCES:
                     errs.append("unknown fleet source: %s (known: %s)" % (x, ", ".join(FLEET_SOURCES)))
+    if "time_zone" in data:
+        reason = zone_named(data["time_zone"], "time_zone")[1]
+        if reason:
+            errs.append(reason)
     if "handoff" in data and not isinstance(data["handoff"], str):
         errs.append("handoff must be a string")
     for key in PATH_LISTS:
@@ -215,9 +235,13 @@ def find_file(arg):
     if env:
         return env, True
     cand = os.path.join(state_dir(), "operating-profile.toml")
-    if os.path.lexists(cand):  # a broken link is a profile that fails to load, not none
-        return cand, False
-    return None, False
+    try:
+        os.lstat(cand)  # a broken link is a profile that fails to load, not none
+    except FileNotFoundError:
+        return None, False
+    except OSError:
+        pass  # there may be one that cannot be seen: reading it fails and says so
+    return cand, False
 
 
 def load(arg):
@@ -235,6 +259,142 @@ def load(arg):
     except OSError as exc:
         return None, path, ["%s: %s" % (path, exc.strerror or exc)]
     return data, path, validate(data)
+
+
+def zone_named(name, what):
+    """(zone, None) for an IANA zone name, else (None, reason). Case counts, also on a file system
+    where it does not, so a name that works here works on every host."""
+    if not isinstance(name, str):
+        return None, "%s must be a string (got %r)" % (what, name)
+    refused = None, "%s is not a time zone name this host knows: %s" % (what, json.dumps(name))
+    roots = [r for r in zoneinfo.TZPATH if os.path.isdir(r)]
+    if roots:  # with none, zoneinfo reads the tzdata package and its answer stands
+        for root in roots:
+            here = root
+            for part in name.split("/"):
+                if not os.path.isdir(here) or part not in os.listdir(here):
+                    break
+                here = os.path.join(here, part)
+            else:
+                if os.path.isfile(here):
+                    break
+        else:
+            return refused
+    try:
+        return zoneinfo.ZoneInfo(name), None
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, KeyError, OSError):
+        return refused
+
+
+NEWER_WAIT = 2.0  # seconds in all for newer pythons; this runs inside a hook on every turn
+# A TZ value written as a POSIX rule, such as EST5EDT,M3.2.0,M11.1.0, names no file.
+POSIX_TZ = re.compile(r"([A-Za-z]{3,}|<[A-Za-z0-9+-]{3,}>)[+-]?\d{1,2}(:\d\d){0,2}"
+                      r"(([A-Za-z]{3,}|<[A-Za-z0-9+-]{3,}>)([+-]?\d{1,2}(:\d\d){0,2})?(,[^,]+,[^,]+)?)?")
+
+
+def host_zone_loads(name):
+    """Can the TZ value name be read as a zone? The case rule for profile names does not apply: the
+    C library opens whatever the file system finds."""
+    try:
+        if os.path.isabs(name):
+            with open(name, "rb") as fh:
+                zoneinfo.ZoneInfo.from_file(fh)
+        else:
+            zoneinfo.ZoneInfo(name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, KeyError, OSError):
+        return False
+    return True
+
+
+def host_zone():
+    """display_zone() with nothing set: the host's own zone, unless TZ names one it cannot use, where
+    the C library would show UTC under a plausible label without a word. Not caught: a POSIX rule of
+    the right shape whose dates are malformed shows UTC with no reason."""
+    value = os.environ.get("TZ")
+    if value in ("", ":"):  # UTC by rule, but one C library labels it "Universal": name it here
+        return zoneinfo.ZoneInfo("UTC"), None
+    if value:
+        name = value[1:] if value.startswith(":") else value
+        usable = host_zone_loads(name) or (not os.path.isabs(name) and POSIX_TZ.fullmatch(name))
+        if not usable:
+            return None, "the host zone TZ=%s is not a time zone this host knows" % json.dumps(value)
+    return None, None
+
+
+def zone_from_newer():
+    """display_zone() for a python without tomllib: ask a newer one, which runs this file."""
+    end = time.monotonic() + NEWER_WAIT
+    late = False
+    for minor in range(15, MIN[1] - 1, -1):
+        found = shutil.which("python3.%d" % minor)
+        if not found:
+            continue
+        left = end - time.monotonic()
+        if left <= 0:
+            late = True
+            break
+        try:
+            run = subprocess.run([found, os.path.abspath(__file__), "time-zone"],
+                                 capture_output=True, text=True, timeout=left)
+            name, reason = json.loads(run.stdout)
+        except subprocess.TimeoutExpired:
+            late = True
+            continue
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+        return (zoneinfo.ZoneInfo(name) if name else None), reason
+    if late:
+        return None, "time_zone not read: no newer python3 answered in time"
+    return None, "time_zone not read: the profile needs python3 %d.%d or newer" % MIN
+
+
+def under_a_table(value):
+    """Is there a time_zone key anywhere below the top level?"""
+    if isinstance(value, dict):
+        return "time_zone" in value or any(under_a_table(v) for v in value.values())
+    return isinstance(value, list) and any(under_a_table(v) for v in value)
+
+
+def display_zone():
+    """(zone, None): show times in zone, or in the host's own zone when zone is None.
+    (None, reason): a setting, a profile or a host TZ that cannot be used; show UTC and the reason."""
+    path, _ = find_file(None)
+    if path is None:
+        return host_zone()
+    if tuple(sys.version_info[:2]) < MIN:
+        return zone_from_newer()
+    try:
+        with open(path, "rb") as fh:
+            data = tomllib.load(fh)
+    except (OSError, ValueError):
+        return None, "time_zone not read: the profile %s could not be read" % path
+    if "time_zone" in data:
+        return zone_named(data["time_zone"], "time_zone")
+    if under_a_table(data):
+        return None, "time_zone not used: it is under a table in %s, and belongs above the first one" % path
+    return host_zone()
+
+
+_SHOWN = []  # the zone, read once per run
+
+
+def local_time(t, fmt):
+    """The aware time t as the user reads it, by the zone's rules for that moment. fmt must hold %Z."""
+    if not _SHOWN:
+        if os.environ.get("DWS_TEST_CLOCK") == "1" and os.environ.get("DIRECTOR_TZ"):
+            _SHOWN.append(zone_named(os.environ["DIRECTOR_TZ"], "DIRECTOR_TZ"))
+        else:
+            _SHOWN.append(display_zone())
+    zone, reason = _SHOWN[0]
+    if reason:
+        return "%s (%s)" % (t.astimezone(datetime.timezone.utc).strftime(fmt), reason)
+    return t.astimezone(zone).strftime(fmt)  # astimezone(None) is the host's zone at that moment
+
+
+def cmd_time_zone():
+    zone, reason = display_zone()
+    print(json.dumps([zone.key if zone else None, reason]))
+    return 0
 
 
 def read_rules(path):
@@ -369,6 +529,8 @@ def cmd_check(arg):
     if "name" in data:
         print("name: %s" % data["name"])
     print("fleet_sources: %s" % ", ".join(data.get("fleet_sources", ["bus-presence"])))
+    if "time_zone" in data:
+        print("time_zone: %s" % data["time_zone"])
     if "handoff" in data:
         print("handoff: %s" % expand(data["handoff"], base))
     for key in PATH_LISTS:
@@ -397,13 +559,15 @@ def cmd_check(arg):
 def main(argv):
     if len(argv) >= 1 and argv[0] == "check" and len(argv) <= 2:
         return cmd_check(argv[1] if len(argv) == 2 else None)
+    if argv == ["time-zone"]:
+        return cmd_time_zone()
     if len(argv) >= 1 and argv[0] == "rules":
         rest, part = argv[1:], 1
         if len(rest) >= 2 and rest[-2] == "--part" and rest[-1] in [str(k) for k in range(1, PARTS + 1)]:
             rest, part = rest[:-2], int(rest[-1])
         if len(rest) <= 1 and "--part" not in rest:
             return cmd_rules(rest[0] if rest else None, part)
-    say_err("usage: director-profile check [FILE] | rules [FILE] [--part N]")
+    say_err("usage: director-profile check [FILE] | rules [FILE] [--part N] | time-zone")
     return 2
 
 
