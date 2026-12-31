@@ -31,8 +31,10 @@ echo "env GH_REPO=${GH_REPO:-unset} GH_HOST=${GH_HOST:-unset}" >>"$FAKE/env"
 verb="$1 $2"
 if [[ -f "$FAKE/fail" && "$verb" == "$(cat "$FAKE/fail")" ]]; then echo "boom: token ghp_notreal" >&2; exit 1; fi
 case "$verb" in
-  "repo view") echo "$(cat "$FAKE/visibility") $(cat "$FAKE/repourl" 2>/dev/null || echo https://github.com/example/private-notes)" ;;
-  "issue view") cat "$FAKE/issueurl" 2>/dev/null || echo https://github.com/example/private-notes/issues/7; cat "$FAKE/body" ;;
+  # The address is answered only when it is asked for, as gh does.
+  "repo view") if [[ "$*" == *visibility,url* ]]; then echo "$(cat "$FAKE/visibility") $(cat "$FAKE/repourl" 2>/dev/null || echo https://github.com/example/private-notes)"
+    else cat "$FAKE/visibility"; fi ;;
+  "issue view") if [[ "$*" == *url,body* ]]; then cat "$FAKE/issueurl" 2>/dev/null || echo https://github.com/example/private-notes/issues/7; fi; cat "$FAKE/body" ;;
   "issue edit") while [[ $# -gt 0 ]]; do if [[ "$1" == --body-file ]]; then cp "$2" "$FAKE/body"; fi; shift; done ;;
   *) exit 9 ;;
 esac
@@ -79,7 +81,7 @@ run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an internal repository
 fresh blind; echo "repo view" >"$FAKE/fail"
 run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an unanswered visibility check is refused" "could not read GitHub"
 
-fresh big; { page one 12:00 2026-11-12T12:00:00Z; head -c 70000 /dev/zero | tr '\0' x; } >"$root/big.md"
+fresh big; page one 12:00 2026-11-12T12:00:00Z; { cat "$root/page.md"; head -c 70000 /dev/zero | tr '\0' x; } >"$root/big.md"
 run 2026-11-12T12:00:00Z --file "$root/big.md"; refused "a body over GitHub's limit is refused" "65536"
 
 fresh unset; rm "$DIRECTOR_STATE/status-publish.json"; page one 12:00 2026-11-12T12:00:00Z
@@ -105,6 +107,8 @@ if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 2 ]] && ! gre
   ok "a row holding a listed name is replaced whole"; else bad "a row holding a listed name is replaced whole" "rc=$rc $(cat "$FAKE/body")"; fi
 if grep -qF 'nothing listed here' "$FAKE/body"; then ok "a row with no listed name stays"; else bad "a row with no listed name stays"; fi
 
+if grep -qF '2 rows withheld.' "$FAKE/body"; then ok "it says how many rows were withheld"; else bad "it says how many rows were withheld"; fi
+
 fresh forms
 printf '\357\273\277Zebulon\n# a note to the reader\nblue  heron\nJose\314\201\n' >"$DIRECTOR_STATE/names"
 printf '%s\n' 'Checked at 12:00.' '<!-- made: 2026-11-12T12:00:00Z -->' '' 'r1 ZEBULON' '' "r2 Zeb$(printf '\302\255')ulon" '' 'r3 **Zeb**ulon' '' \
@@ -112,7 +116,6 @@ printf '%s\n' 'Checked at 12:00.' '<!-- made: 2026-11-12T12:00:00Z -->' '' 'r1 Z
 run 2026-11-12T12:00:00Z --file "$root/forms.md"
 if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 6 ]] && grep -qF 'r7 a note' "$FAKE/body"; then ok "a listed name is matched however it is typed"
 else bad "a listed name is matched however it is typed" "rc=$rc $(cat "$FAKE/body" "$FAKE/err")"; fi
-if grep -qF '2 rows withheld.' "$FAKE/body"; then ok "it says how many rows were withheld"; else bad "it says how many rows were withheld"; fi
 if [[ -s "$FAKE/body" ]] && ! cat "$FAKE/out" "$FAKE/err" | grep -qiE 'zebulon|heron'; then ok "no listed name is printed"; else bad "no listed name is printed"; fi
 
 fresh nolist; rm "$DIRECTOR_STATE/names"; page one 12:00 2026-11-12T12:00:00Z
