@@ -683,10 +683,10 @@ class WatchCase(unittest.TestCase):
         self.env["DIRECTOR_WATCH_SERVER"] = "https://127.0.0.1:%d" % quiet.getsockname()[1]
         self.bus("live")
         started = time.monotonic()
-        self.assertEqual(self.tick().returncode, 0)
+        self.assertEqual(self.tick().returncode, 0, "one failed test does not fail the run")
         self.assertLess(time.monotonic() - started, 30, "the test has its own short limit")
-        self.assertEqual(len(self.probe_failures()), 1)
-        self.assertIn("healthy", [r["observation"] for r in self.readings()])
+        self.assertEqual(len(self.probe_failures()), 1, "a server that never answers is a failed test")
+        self.assertIn("healthy", [r["observation"] for r in self.readings()], "the reading was still taken")
 
     def tls_server(self, connections):
         """A TLS listener with a self-signed certificate. Returns the certificate's path, what each
@@ -732,8 +732,8 @@ class WatchCase(unittest.TestCase):
         self.tls_server(3)
         self.bus("live")
         codes = [self.tick().returncode for _ in range(3)]
-        self.assertEqual(codes, [0, 0, 1])
-        self.assertEqual(len(self.probe_failures()), 3)
+        self.assertEqual(codes, [0, 0, 1], "an untrusted certificate fails the run from the third test")
+        self.assertEqual(len(self.probe_failures()), 3, "each untrusted certificate is a failed test")
 
 if __name__ == "__main__":
     unittest.main()

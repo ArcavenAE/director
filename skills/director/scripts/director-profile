@@ -39,6 +39,10 @@ and cue_strict work only with the class-aware cue on.
 launch-env judges only these: exit 4 names the first bad one, exit 3 says the file could
 not be read, and each is one line.
 
+An optional [phone_alert] table (cluster, team as "workspace/team", role) names the scheduled role
+that runs director-watch. With it, `dws status-page` asks marvel about that role and adds one line on
+whether the phone alert is working; without it there is no line and no call.
+
 Every rules_text file must be readable UTF-8 with some text in it: check refuses one that is not,
 and prints each file's line count and sha256. rules prints the same counts and then the text,
 in parts of at most PART_LIMIT characters, cut between lines. A part past the last prints nothing.
@@ -98,8 +102,10 @@ NOT_YET = ("roles-from", "same-cluster", "check")
 TOP_KEYS = (
     "schema_version", "name", "fleet_sources", "handoff", "doc_domain",
     "write_domain", "rules_text", "model", "team", "loop", "time_zone",
-    "compact_window", "cue_hold_seconds", "cue_strict", "questions",
+    "compact_window", "cue_hold_seconds", "cue_strict", "questions", "phone_alert",
 )
+# [phone_alert]: the scheduled role that runs director-watch, which `dws status-page` asks marvel about.
+PHONE_ALERT_KEYS = ("cluster", "team", "role")
 # The launch settings, with the limits docs/shim-reference.md gives for each.
 LAUNCH_INTS = (("compact_window", 100000, 1000000), ("cue_hold_seconds", 30, 86400))
 LAUNCH_BOOLS = ("cue_strict", "questions")
@@ -198,6 +204,8 @@ def validate(data):
     if "loop" in data:
         errs.extend(validate_loop(data["loop"]))
     errs.extend(validate_launch(data))
+    if "phone_alert" in data:
+        errs.extend(validate_phone_alert(data["phone_alert"]))
     teams = data.get("team", [])
     if not isinstance(teams, list) or not all(isinstance(t, dict) for t in teams):
         errs.append("team must be an array of tables ([[team]])")
@@ -224,6 +232,21 @@ def validate(data):
                         errs.append("team[%d]: not in the first build: %s" % (i, r))
                     elif r not in TEAM_RULES:
                         errs.append("unknown team rule: %s" % r)
+    return errs
+
+
+def validate_phone_alert(table):
+    """The refusals for the [phone_alert] table; empty means it is sound."""
+    if not isinstance(table, dict):
+        return ["phone_alert must be a table ([phone_alert])"]
+    errs = ["unknown key: phone_alert.%s" % key for key in table if key not in PHONE_ALERT_KEYS]
+    for key in PHONE_ALERT_KEYS:
+        v = table.get(key)
+        # each value is an argument to marvel: one line, and never one that reads as an option
+        if not isinstance(v, str) or v != v.strip() or len(v.splitlines()) != 1 or v.startswith("-"):
+            errs.append("phone_alert.%s is required: one line that does not start with -" % key)
+    if isinstance(table.get("team"), str) and "/" not in table["team"]:
+        errs.append('phone_alert.team must be "workspace/team"')
     return errs
 
 
