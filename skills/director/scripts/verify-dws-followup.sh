@@ -145,5 +145,13 @@ is "a failed unlock after the row says it may be written" written
 fresh way; printf 'note F-999999999999\n' >"$F"; fu add --what x --owner o --due 2026-01-01
 is "the limit refusal names the way out" has "change it there by hand"
 
+# the phone alert line and an overdue follow-up on one page
+fresh both; printf '\n[phone_alert]\ncluster = "east"\nteam = "home/night"\nrole = "pager"\n' >>"$DIRECTOR_STATE/operating-profile.toml"
+mkdir -p "$root/bin"; printf '#!/bin/sh\necho no >&2; exit 1\n' >"$root/bin/marvel"; chmod +x "$root/bin/marvel"
+fu add --what "ring back" --owner ann --due 2026-11-01
+PATH="$root/bin:$PATH" page
+together() { local a b c; a="$(line 'Phone alert: not known')"; b="$(line '## Waiting for you')"; c="$(line '## Overdue follow-ups')"; [[ -n "$a" && -n "$b" && -n "$c" && $a -lt $b && $b -lt $c ]]; }
+is "the alert line and an overdue follow-up both show, in that order" together
+
 echo "dws followup: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]
