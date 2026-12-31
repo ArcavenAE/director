@@ -3891,7 +3891,7 @@ def status_page_text():
 
     out = [[f"Checked at {local_text(t_now)}. If that is more than two hours ago, this page has stopped.",
             f"<!-- made: {t_now} -->"],
-           [f"Features in progress: {in_progress}. Decisions waiting: {waiting}."],
+           [f"Features in progress: {in_progress}. Recorded decisions waiting: {waiting}."],
            ["## Waiting for you"]] + blocks + [["## Features"]]
     if not os.path.isfile(LEDGER):
         out.append(["not read: the workstream ledger"])

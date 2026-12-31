@@ -109,7 +109,7 @@ P="$root/full.md"; render "$P"
 (cd "$DIRECTOR_STATE" && find . -type f -exec shasum {} + | LC_ALL=C sort) >"$root/after"
 
 before "decisions come before features" "## Waiting for you" "## Features" "$P"
-has "both counts are stated" "Features in progress: 5. Decisions waiting: 6." "$P"
+has "both counts are stated" "Features in progress: 5. Recorded decisions waiting: 6." "$P"
 has "an open card shows its question" "Should the upload retry by itself?" "$P"
 has "an open card shows the recommendation" "Recommendation: Take Option 1, the small one." "$P"
 has "doing nothing is stated" "If you do nothing: nothing happens on its own; the recommendation is to be re-checked by 2026-11-20." "$P"
@@ -158,7 +158,7 @@ P="$root/broken.md"; render "$P"
 has "an unreadable feature list says so" "not read: features.toml" "$P"
 has "a missing Desk snapshot says so" "not read: desk-snapshot.json" "$P"
 has "an unreadable question record says so" "not read: director-mcp questions list" "$P"
-has "counts are unknown, not zero" "Features in progress: not read. Decisions waiting: not read." "$P"
+has "counts are unknown, not zero" "Features in progress: not read. Recorded decisions waiting: not read." "$P"
 hasnt "nothing is called none" "None." "$P"
 
 fresh stale
@@ -170,7 +170,7 @@ P="$root/stale.md"; render "$P"
 has "an old snapshot gets one line" "Decision Desk not read since 2026-11-09 12:00 CET." "$P"
 hasnt "no old card is listed as open" "Should the upload retry by itself?" "$P"
 hasnt "one kind alone gets no note about both" "can both be listed" "$P"
-has "the count says it is a floor" "Features in progress: 0. Decisions waiting: at least 0." "$P"
+has "the count says it is a floor" "Features in progress: 0. Recorded decisions waiting: at least 0." "$P"
 
 # --- source text stays text -----------------------------------------------------------------------
 Z="$(printf '\342\200\213')"
@@ -212,7 +212,7 @@ P="$root/empty.md"; render "$P"
 has "a missing ledger is named" "not read: the workstream ledger" "$P"
 has "a missing question file is named" "not read: questions.jsonl" "$P"
 has "a key the feature list does not define is named" "not read: features.toml has an unknown key" "$P"
-has "with those unread, counts are floors or unknown" "Features in progress: at least 0. Decisions waiting: at least 0." "$P"
+has "with those unread, counts are floors or unknown" "Features in progress: at least 0. Recorded decisions waiting: at least 0." "$P"
 hasnt "and no section says none" "None." "$P"
 
 fresh partial
@@ -221,7 +221,7 @@ snapshot 2026-11-12T11:00:00Z '[]'
 : >"$DIRECTOR_STATE/questions.jsonl"
 printf '{"waiting_on_operator":[],"imported_not_checked":[{"q":"Q-1","text":"ask 1"}],"unreadable_lines":1,"unknown_rows":2,"imported_other_rows":3}\n' >"$DIRECTOR_STATE/fake-questions.json"
 P="$root/partial.md"; render "$P"
-has "with unread question lines the count is a floor" "Decisions waiting: at least 1." "$P"
+has "with unread question lines the count is a floor" "Recorded decisions waiting: at least 1." "$P"
 has "unknown rows are named" "not read: 2 unknown rows in the question record" "$P"
 has "and the other rows are counted" "3 imported rows in the question record have not been checked." "$P"
 
@@ -414,23 +414,23 @@ for when in 2026-11-12T11:00:00Z 2026-11-09T11:00:00Z; do
   snapshot "$when" '["c-open"]'; P="$root/nodesk.md"; DIRECTOR_DESK=0 render "$P"
   hasnt "Desk off, snapshot $when: no Desk line and no card" "Desk" "$P"
   hasnt "Desk off, snapshot $when: no note about both" "can both be listed" "$P"
-  has "Desk off, snapshot $when: the count is not a floor" "Decisions waiting: 1." "$P"
+  has "Desk off, snapshot $when: the count is not a floor" "Recorded decisions waiting: 1." "$P"
 done
 P="$root/nolist.md"; DIRECTOR_DESK=0 DIRECTOR_MCP=/usr/bin/false render "$P"
-has "Desk off and no question list: the count is not read" "Decisions waiting: not read." "$P"
+has "Desk off and no question list: the count is not read" "Recorded decisions waiting: not read." "$P"
 
 # --- imported rows in neither shape are counted on their own line ------------------
 others() { printf '{"waiting_on_operator":[],"imported_not_checked":%s,"unreadable_lines":0,"unknown_rows":%s,"imported_other_rows":%s}\n' "$1" "$2" "$3" >"$DIRECTOR_STATE/fake-questions.json"; P="$root/others.md"; DIRECTOR_DESK=0 render "$P"; }
 quiet_state others 2026-11-12T11:00:00Z
 : >"$DIRECTOR_STATE/questions.jsonl"
 others '[]' 0 3
-has "none open: the count is exact" "Decisions waiting: 0." "$P"
+has "none open: the count is exact" "Recorded decisions waiting: 0." "$P"
 has "none open: they have a line of their own" "3 imported rows in the question record have not been checked." "$P"
 others '[]' 2 3
 has "unknown rows still count, with no zero named" "not read: 2 unknown rows in the question record" "$P"
 others '[{"q":"Q-1","text":"ask 1"}]' 0 3
 has "one open: the same line" "3 imported rows in the question record have not been checked." "$P"
-has "they do not make the count a floor" "Decisions waiting: 1." "$P"
+has "they do not make the count a floor" "Recorded decisions waiting: 1." "$P"
 DIRECTOR_IMPORTED_SEEN=2 others '[]' 0 3
 has "only rows above the number seen are printed" "1 imported row in the question record has not been checked." "$P"
 DIRECTOR_IMPORTED_SEEN=3 others '[]' 0 3
