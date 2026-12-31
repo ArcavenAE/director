@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""report-check: warn about parts of a report a reader cannot place without remembering the conversation.
+
+  report-check [--json] [FILE]     read a report from FILE, or stdin, and print one line per warning
+  report-check --stop-hook         Claude Code Stop hook: check last_assistant_message, log the counts
+
+Two warnings:
+  name  a section names no known project or feature anywhere in it, its heading included
+  id    an id (I-12, #7, owner/repo#7, abc-orc-x1y2z, a message ULID) has no plain name beside it
+
+A section runs from one heading to the next; a heading is a # line, or a line that is all bold and
+stands alone. A bold label before a sentence or in a bullet starts nothing, so a report with no heading
+is one section. A section that is one line of eight words or fewer with no id and no known name is an
+acknowledgement and is not counted. Ids are read item by item: a paragraph or a top-level list item,
+where a paragraph that opens with I, It, This, That, These, Those, They, We or You joins the one above.
+Under a heading, a last line or closing bracket that holds only ids,
+after 'Refs:' or the like if any, is clean: that is where the message form puts them.
+Code blocks are skipped. This is not a language parser: it will miss some and flag some that read well.
+
+Known names, matched as whole words in any case: project, name and also of each [[feature]] in
+$DIRECTOR_STATE/features.toml, and each line of $DIRECTOR_STATE/repo-names.txt. With neither, only
+ids are checked, and that is said. An id has its plain name when its sentence holds a feature name or
+alias outside code marks (a project or repository name alone is not enough), or it stands in brackets after three or more
+words, or brackets with two or more words follow it, or the heading or lead line over it names a
+feature.
+
+It warns and never blocks: a report that was read exits 0 whatever it holds, and an unreadable one
+exits 1, as does a usage error: never 2, which Claude Code reads from a Stop hook as "do not stop". With
+--stop-hook as its only argument it exits 0, shows warnings as a systemMessage, which neither blocks nor
+starts a turn, and appends one line {time, sections, flagged, names_checked} to
+$DIRECTOR_STATE/report-check.jsonl, never any reply text. It installs nothing. It reads its sources and
+writes only that log.
+"""
+import datetime
+import json
+import os
+import re
+import sys
+
+ID = re.compile(r"(?<![\w-])(I-\d+|(?:[\w.-]+/)?[\w.-]*#\d+|[a-z]{2,}(?:-[a-z]{2,})?-(?=[a-z]*\d)[a-z0-9]{4,5}"
+                r"|01[0-9A-HJKMNP-TV-Z]{8,24})(?![\w-])")
+HEADING = re.compile(r"^\s*(#{1,6}\s+\S.*|\*\*[^*]+\*\*:?)\s*$")
+BULLET = re.compile(r"^([-*+]|\d+[.)])\s+")
+CONTINUES = re.compile(r"^\*{0,2}(I|It|This|That|These|Those|They|We|You)(?=[\s,'\u2019])")
+ACK_WORDS = 8
+ID_LIST = r"%s(?:[ \t]*(?:[,;/&|]|\band\b)[ \t]*%s)*" % (ID.pattern, ID.pattern)
+REFS = r"(?:(?:References?|Refs?|Ids?)\b:?[ \t]*)?"
+# A line, or a closing bracket, that holds nothing but ids: the message form puts ids there.
+ID_TAIL = re.compile(r"(?:(?:^|\n)[ \t]*(?:[-*+] )?%s%s|\([ \t]*%s%s[ \t]*\))[ \t]*\.?\s*\Z" % (REFS, ID_LIST, REFS, ID_LIST))
+
+
+def state(name):
+    base = os.environ.get("DIRECTOR_STATE") or os.path.join(os.path.expanduser("~"), ".director", "state")
+    return os.path.join(base, name)
+
+
+def read_names():
+    """(every known name, feature names and aliases, notes about sources that could not be read)."""
+    every, features, notes = [], [], []
+    path = state("features.toml")
+    try:
+        with open(path, "rb") as fh:
+            import tomllib  # python 3.11; an older one says so below and checks what it can
+            for f in tomllib.load(fh).get("feature", []):
+                also = f.get("also", [])
+                if not isinstance(also, list):  # one string would be read as single letters
+                    note = "not read: also in %s (not a list)" % path
+                    notes += [] if note in notes else [note]
+                    also = []
+                own = [f.get("name")] + also
+                features += [n for n in own if isinstance(n, str) and n.strip()]
+                if isinstance(f.get("project"), str) and f["project"].strip():
+                    every.append(f["project"])
+    except FileNotFoundError:
+        pass
+    except ImportError:
+        notes.append("not read: %s (needs python3 3.11 or newer)" % path)
+    except (OSError, ValueError, TypeError, AttributeError):
+        notes.append("not read: %s" % path)
+    path = state("repo-names.txt")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            every += [line.strip() for line in fh if line.strip() and not line.startswith("#")]
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        notes.append("not read: %s" % path)
+    return every + features, features, notes
+
+
+def matcher(names):
+    if not names:
+        return None
+    return re.compile(r"(?<![\w-])(?:%s)(?![\w-])" % "|".join(re.escape(n.strip()) for n in names), re.I)
+
+
+def blocks(text):
+    """(kind, first line number, text) for each heading, list item and paragraph."""
+    out, cur, fenced = [], None, False
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("```"):
+            fenced, cur = not fenced, None
+            continue
+        if fenced:
+            continue
+        if not line.strip():
+            cur = None
+        elif HEADING.match(line):
+            out.append(["heading", number, line.strip()])
+            cur = None
+        elif BULLET.match(line):
+            cur = ["bullet", number, BULLET.sub("", line)]
+            out.append(cur)
+        elif cur:
+            cur[2] += "\n" + line
+        else:
+            cur = ["para", number, line.strip()]
+            out.append(cur)
+    return out
+
+
+def sections(text):
+    """The blocks of each section: a list of (kind, line, text) lists."""
+    found = [[]]
+    for block in blocks(text):
+        if block[0] == "heading" and any(kind != "heading" for kind, _, _ in found[-1]):
+            found.append([])
+        found[-1].append(block)
+    return [s for s in found if s]
+
+
+def items(text):
+    """What ids are read in: dicts of line, text, head (the headings over it) and lead (the lead line
+    over a list)."""
+    found, head, pending, lead = [], "", [], ""
+    all_blocks = blocks(text)
+    for i, (kind, number, body) in enumerate(all_blocks):
+        if kind == "heading":
+            pending.append((number, body))
+            continue
+        if pending:
+            head, lead = "\n".join(b for _, b in pending), ""
+            number = pending[0][0]
+            body, pending = head + "\n" + body, []
+        if kind == "para":
+            first = body.split("\n")[-1] if head and body.startswith(head) else body
+            if found and not body.startswith(("#", "**")) and CONTINUES.match(first):
+                found[-1]["text"] += "\n" + body
+                continue
+            opens_list = i + 1 < len(all_blocks) and all_blocks[i + 1][0] == "bullet"
+            lead = body if opens_list and body.rstrip(" *").endswith(":") else ""
+            found.append({"line": number, "text": body, "head": head, "lead": ""})
+        else:
+            found.append({"line": number, "text": body, "head": head, "lead": lead})
+    for number, body in pending:  # a heading with nothing under it
+        found.append({"line": number, "text": body, "head": "", "lead": ""})
+    return found
+
+
+def named_id(sentence, match, feature):
+    if feature and feature.search(re.sub(r"`[^`]*`", " ", sentence)):  # a command is not a name
+        return True
+    before, after = sentence[:match.start()], sentence[match.end():]
+    opened = before.rfind("(")
+    if opened > before.rfind(")") and len(before[:opened].split()) >= 3:
+        return True
+    follows = re.match(r"\**:?\s*\(([^)]*)", after)
+    return bool(follows and len(ID.sub("", follows.group(1)).split()) >= 2)
+
+
+def check(text, every, features):
+    """(number of sections, warnings)."""
+    any_name, feature = matcher(every), matcher(features)
+
+    def is_ack(section):  # one short line with no id and no known name
+        t = section[0][2]
+        return (len(section) == 1 and section[0][0] == "para" and "\n" not in t and not ID.search(t)
+                and len(t.split()) <= ACK_WORDS and not (any_name and any_name.search(t)))
+
+    parts = [s for s in sections(text) if not is_ack(s)]
+    warnings = []
+
+    def warn(section, line, excerpt, kind, ident=None):
+        warnings.append({"section": section, "line": line, "kind": kind, "id": ident,
+                         "excerpt": " ".join(excerpt.split())[:60]})
+
+    for n, section in enumerate(parts, 1):
+        if any_name and not any(any_name.search(body) for _, _, body in section):
+            warn(n, section[0][1], section[0][2], "name")
+    all_items = items(text)
+    for i, it in enumerate(all_items):
+        if feature and (feature.search(it["head"]) or feature.search(it["lead"])):
+            continue
+        n = sum(1 for section in parts if section[0][1] <= it["line"])
+        body = it["text"]
+        ends_section = i + 1 == len(all_items) or any(it["line"] < s[0][1] <= all_items[i + 1]["line"] for s in parts)
+        if ends_section and n and parts[n - 1][0][0] == "heading":
+            body = ID_TAIL.sub("", body)
+        seen = set()
+        for sentence in re.split(r"(?<=[.?!])\s+(?=\S)|\n", body):
+            for m in ID.finditer(sentence):
+                if m.group(1) not in seen and not named_id(sentence, m, feature):
+                    seen.add(m.group(1))
+                    warn(n, it["line"], it["text"], "id", m.group(1))
+    warnings.sort(key=lambda w: (w["line"], w["kind"] != "name"))
+    return len(parts), warnings
+
+
+def lines(count, warnings, notes, every):
+    out = ["report-check: " + note for note in notes]
+    if not every:
+        out.append("report-check: no name list, so project and feature names were not checked")
+    for w in warnings:
+        what = ("no project and feature named" if w["kind"] == "name"
+                else "id %s has no plain name beside it" % w["id"])
+        out.append("section %d (line %d): %s: %s" % (w["section"], w["line"], what, w["excerpt"]))
+    out.append("report-check: %d section%s, %d flagged" % (count, "" if count == 1 else "s",
+                                                           len({w["section"] for w in warnings})))
+    return out
+
+
+def stop_hook():
+    """Never blocks: exit 0, and nothing in the output but a systemMessage."""
+    try:
+        reply = json.load(sys.stdin)["last_assistant_message"]
+        if not isinstance(reply, str):
+            raise TypeError("last_assistant_message is not text")
+        every, features, notes = read_names()
+        count, warnings = check(reply, every, features)
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        row = {"time": stamp, "sections": count, "flagged": len({w["section"] for w in warnings}),
+               "names_checked": bool(every)}
+        try:
+            with open(state("report-check.jsonl"), "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row) + "\n")
+        except OSError as err:
+            notes.append("counts not logged: %s" % (err.strerror or err))
+        if warnings or notes:
+            print(json.dumps({"systemMessage": "\n".join(lines(count, warnings, notes, every))}))
+    except Exception as err:  # a hook that fails must not get in the way of the turn
+        print(json.dumps({"systemMessage": "report-check: not read: the hook input (%s)" % type(err).__name__}))
+    return 0
+
+
+def main(argv):
+    if argv == ["--stop-hook"]:
+        return stop_hook()
+    as_json = "--json" in argv
+    rest = [a for a in argv if a != "--json"]
+    if len(rest) > 1 or (rest and rest[0].startswith("--")):
+        sys.stderr.write("report-check: usage: report-check [--json] [FILE] | --stop-hook\n")
+        return 1
+    path = rest[0] if rest else "-"
+    try:
+        if path == "-":
+            text = sys.stdin.buffer.read().decode("utf-8", "replace")
+        else:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+    except OSError as err:
+        sys.stderr.write("report-check: not read: %s: %s\n" % (path, err.strerror or err))
+        return 1
+    every, features, notes = read_names()
+    count, warnings = check(text, every, features)
+    if as_json:
+        print(json.dumps({"sections": count, "flagged": len({w["section"] for w in warnings}),
+                          "names_checked": bool(every), "warnings": warnings, "notes": notes}))
+    else:
+        print("\n".join(lines(count, warnings, notes, every)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
