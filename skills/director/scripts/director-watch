@@ -11,7 +11,8 @@ while the model does not read its mail is still "present". Observations: healthy
 bus-unreachable, and three faults of the reader's own host: local-broker-down, refused and reader-error.
 
 A push is sent after the bad observation has been seen for DIRECTOR_WATCH_STALL_MINUTES (stalled or absent) or
-DIRECTOR_WATCH_BUS_MINUTES (bus unreachable), once per event and once on recovery. Only observed time counts: a
+DIRECTOR_WATCH_BUS_MINUTES (bus unreachable), once per event and once on recovery. A run that stops between a send
+and the save that records it sends that sentence again on the next run. Only observed time counts: a
 gap of more than two intervals (a sleeping host) is recorded and adds nothing. A third sentence is sent
 DIRECTOR_WATCH_WARN_DAYS before the login expiry director publishes; a row without one reads "unknown".
 
