@@ -130,7 +130,7 @@ has "team and host are shown" "Team: mobile on laptop-1" "$P"
 has "next step comes from the linked row" "Next: test on a slow network" "$P"
 has "last movement comes from the linked row" "Last moved: 2026-11-11 10:00 CET" "$P"
 has "the finish line is shown" "Done when: a photo taken offline appears in the album without a tap" "$P"
-has "an unobserved pr link says so" "pr:example/app#$(printf '\342\200\213')12: not observed" "$P"
+if grep -qxF "pr:example/app#$(printf '\342\200\213')12" "$P"; then ok "an unobserved pr link is printed alone"; else bad "an unobserved pr link is printed alone"; fi
 before "newest movement comes first" "Done when: a search by date finds the album" "Done when: a photo taken offline appears" "$P"
 before "finished features are folded" "<summary>Finished (1)</summary>" "### photo app / old importer" "$P"
 has "a missing required field is not settled yet" "Not settled yet: team, finish" "$P"
@@ -183,7 +183,7 @@ has "a link and an image are not live" '\[here\](https:'"$Z"'//example.test/a) !
 has "a bare address is not live" "www$Z.example.test" "$P"
 has "an issue number is not live" "#${Z}12 example/app#${Z}3 GH$Z-4" "$P"
 has "emphasis and code marks are not live" '\*bold\* \_it\_ \`run\`' "$P"
-has "a time that is not a stamp is escaped like any text" 'Waiting since: \[t\](https:'"$Z"'//example.test/t)' "$P"
+has "a time in the list output is not used, the record holds it" "Waiting since: not recorded" "$P"
 
 questions '[{"q":"Q-8","state":"open","text":"cost $x$ or $5"}]' '[]'
 P="$root/math.md"; render "$P"
@@ -219,9 +219,9 @@ fresh partial
 snapshot 2026-11-12T11:00:00Z '[]'
 : >"$DIRECTOR_STATE/features.toml"
 : >"$DIRECTOR_STATE/questions.jsonl"
-printf '{"waiting_on_operator":[],"imported_not_checked":[],"unreadable_lines":1,"unknown_rows":2,"imported_other_rows":3}\n' >"$DIRECTOR_STATE/fake-questions.json"
+printf '{"waiting_on_operator":[],"imported_not_checked":[{"q":"Q-1","text":"ask 1"}],"unreadable_lines":1,"unknown_rows":2,"imported_other_rows":3}\n' >"$DIRECTOR_STATE/fake-questions.json"
 P="$root/partial.md"; render "$P"
-has "with unread question lines the count is a floor" "Decisions waiting: at least 0." "$P"
+has "with unread question lines the count is a floor" "Decisions waiting: at least 1." "$P"
 has "unknown and other rows are named" "not read: 2 unknown rows and 3 imported rows in the question record" "$P"
 
 fresh cards
@@ -317,8 +317,8 @@ before "two days ago comes before three days ago" "### p / two-days" "### p / th
 before "a dated state comes before an undated one" "### p / three-days" "### p / words" "$P"
 has "the group says updated, with its count" "**Updated in the last day (3)**" "$P"
 has "the fold says no recorded update" "<summary>No recorded update in the last day (6)</summary>" "$P"
-has "a typed date is not a recorded move" "Last moved: not recorded" "$P"
-hasnt "no typed date is shown as a move" "Last moved: 2026" "$P"
+has "a typed date is shown as typed, not as a move" "Last moved: 2026-11-12 (typed)" "$P"
+if grep '^Last moved: 2026' "$P" | grep -qvF '(typed)'; then bad "every typed date says it was typed"; else ok "every typed date says it was typed"; fi
 
 quiet_state rowwins 2026-11-12T11:00:00Z
 at 2026-11-09T09:00:00Z "$DWS" open carried --title carried --owner t --stage building --next n >/dev/null
@@ -345,6 +345,77 @@ at 2026-11-11T12:00:00.500Z "$DWS" open half --title half --owner t --stage buil
 printf '[[feature]]\nproject = "p"\nname = "half"\nteam = "t"\nfinish = "x"\nlinks = ["ws:half"]\n' >"$DIRECTOR_STATE/features.toml"
 P="$root/fraction.md"; render "$P"
 recent "a stored fraction of a second is compared as a time at the edge" "$P" half
+
+# --- with no row, "Last moved" shows the typed day and says it was typed --------------------------
+moved_is() { local got; got="$(sed -n "/^### p \/ $2\$/,/^Done when/p" "$3" | grep '^Last moved' || true)"
+  if [[ "$got" == "Last moved: $4" ]]; then ok "$1"; else bad "$1" "$got"; fi; }
+quiet_state lastmoved 2026-11-12T11:00:00Z
+typed by-day "building (as of 2026-11-11)"
+typed by-time "building (as of 2026-11-11T23:30:00Z)"
+typed bad-day "building (as of 2026-02-30)"
+at 2026-11-09T09:00:00Z "$DWS" open carried --title carried --owner t --stage building --next n >/dev/null
+typed carried "building (as of 2026-11-12)"
+printf 'links = ["ws:carried"]\n' >>"$DIRECTOR_STATE/features.toml"
+P="$root/lastmoved.md"; render "$P"
+moved_is "a typed day is shown and marked typed" by-day "$P" "2026-11-11 (typed)"
+moved_is "a typed time is shown as its day in the page's zone" by-time "$P" "2026-11-12 (typed)"
+moved_is "a bad typed date is not recorded" bad-day "$P" "not recorded"
+moved_is "with a row, the row's time stays" carried "$P" "2026-11-09 10:00 CET"
+
+# --- a question waits since the time the record holds for it ---------------------------------------
+since_is() { local got; got="$(sed -n "/: ask $2\$/,/^Waiting since/p" "$3" | grep '^Waiting since' || true)"
+  if [[ "$got" == "Waiting since: $4" ]]; then ok "$1"; else bad "$1" "$got"; fi; }
+quiet_state waits 2026-11-12T11:00:00Z
+questions '[{"q":"Q-1","text":"ask 1"},{"q":"Q-5","text":"ask 5"},{"q":"Q-6","text":"ask 6"}]' '[{"q":"Q-2","text":"ask 2"},{"q":"Q-3","text":"ask 3"},{"q":"Q-4","text":"ask 4"}]'
+cat >"$DIRECTOR_STATE/questions.jsonl" <<'EOF'
+{"event":"record","q":"Q-1",
+[1]
+{"event":"record","q":"Q-1","at":"2026-11-10T08:00:00.123456789Z"}
+{"event":"revise","q":"Q-1","at":"2026-11-11T08:00:00Z"}
+{"event":"record","q":"Q-2","at":"2026-11-12T09:00:00Z","source":"{\"q_id\":\"Q-2\",\"opened_at\":\"2026-11-03T08:00:00Z\"}"}
+{"event":"record","q":"Q-3","at":"2026-11-12T09:00:00Z","source":"{\"event\":\"opened\",\"id\":\"Q-3\",\"at\":\"2026-11-04T08:00:00+01:00\"}"}
+{"q_id":"Q-4","opened_at":"2026-11-05T08:00:00.5Z"}
+{"event":"record","q":"Q-6","at":"soon"}
+EOF
+P="$root/waits.md"; render "$P"
+since_is "a time with a fraction shows as local time" 1 "$P" "2026-11-10 09:00 CET"
+since_is "an imported q_id row dates from when it was opened, not imported" 2 "$P" "2026-11-03 09:00 CET"
+since_is "an imported opened row dates from its own time" 3 "$P" "2026-11-04 08:00 CET"
+since_is "a register line kept as it is is read too" 4 "$P" "2026-11-05 09:00 CET"
+since_is "a question with no time is not recorded" 5 "$P" "not recorded"
+since_is "a bad time is not recorded" 6 "$P" "not recorded"
+has "a torn line does not stop the page" "## Features" "$P"
+
+# --- DIRECTOR_DESK=0 leaves the Desk out, and anything else changes nothing ------------------------
+quiet_state desk 2026-11-12T11:00:00Z
+card c-open "Should the upload retry by itself?"
+snapshot 2026-11-12T11:00:00Z '["c-open"]'
+questions '[{"q":"Q-1","text":"ask 1"}]' '[]'
+P="$root/desk.md"; render "$P"
+for v in 1 no ""; do DIRECTOR_DESK="$v" render "$root/desk-other.md"
+  if cmp -s "$P" "$root/desk-other.md"; then ok "DIRECTOR_DESK='$v' changes nothing"; else bad "DIRECTOR_DESK='$v' changes nothing"; fi; done
+has "by default the Desk card is listed" "Desk card c-open" "$P"
+for when in 2026-11-12T11:00:00Z 2026-11-09T11:00:00Z; do
+  snapshot "$when" '["c-open"]'; P="$root/nodesk.md"; DIRECTOR_DESK=0 render "$P"
+  hasnt "Desk off, snapshot $when: no Desk line and no card" "Desk" "$P"
+  hasnt "Desk off, snapshot $when: no note about both" "can both be listed" "$P"
+  has "Desk off, snapshot $when: the count is not a floor" "Decisions waiting: 1." "$P"
+done
+P="$root/nolist.md"; DIRECTOR_DESK=0 DIRECTOR_MCP=/usr/bin/false render "$P"
+has "Desk off and no question list: the count is not read" "Decisions waiting: not read." "$P"
+
+# --- imported rows in neither shape count only while an imported question is open ------------------
+others() { printf '{"waiting_on_operator":[],"imported_not_checked":%s,"unreadable_lines":0,"unknown_rows":%s,"imported_other_rows":%s}\n' "$1" "$2" "$3" >"$DIRECTOR_STATE/fake-questions.json"; P="$root/others.md"; DIRECTOR_DESK=0 render "$P"; }
+quiet_state others 2026-11-12T11:00:00Z
+: >"$DIRECTOR_STATE/questions.jsonl"
+others '[]' 0 3
+has "none open: the count is exact" "Decisions waiting: 0." "$P"
+hasnt "none open: no line about them" "not read:" "$P"
+others '[]' 2 3
+has "unknown rows still count, with no zero named" "not read: 2 unknown rows in the question record" "$P"
+others '[{"q":"Q-1","text":"ask 1"}]' 0 3
+has "one open: the line stays" "not read: 3 imported rows in the question record" "$P"
+has "one open: the count is a floor" "Decisions waiting: at least 1." "$P"
 
 echo "dws status-page: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

@@ -310,7 +310,7 @@ run 2026-11-12T12:00:00Z
 if [[ $rc -eq 0 && $(edits) -eq 1 ]] && grep -qF "## Waiting for you" "$FAKE/body"; then ok "with no --file it publishes what dws status-page prints"; else bad "with no --file it publishes what dws status-page prints" "rc=$rc $(cat "$FAKE/err")"; fi
 
 "$PUB" --help >"$root/help" 2>&1 || true
-for need in DIRECTOR_QUESTIONS=1 DIRECTOR_MCP director-mcp; do
+for need in DIRECTOR_QUESTIONS=1 DIRECTOR_MCP director-mcp DIRECTOR_DESK=0; do
   if grep -qF -- "$need" "$root/help"; then ok "--help names $need"; else bad "--help names $need"; fi
 done
 
