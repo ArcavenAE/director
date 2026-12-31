@@ -107,6 +107,11 @@ type Bus struct {
 	// sentCls is the cue's receiver classifier, set by attachCue when the
 	// class-aware cue is on; nil otherwise.
 	sentCls *classifier
+	// strictDrain and holdS come from the cue's config, set by attachCue: a
+	// wait with no max returns everything waiting, and the hold the presence
+	// row publishes when it is longer than the default.
+	strictDrain bool
+	holdS       int64
 	// ownCls is the drain's classifier when the cue has none (drain_tier.go).
 	ownCls     *classifier
 	ownClsOnce sync.Once
@@ -2133,6 +2138,10 @@ func (b *Bus) attachCue(c *cue) {
 	b.cueState, b.cueSampling = c.presenceAt, c.sampling
 	b.cueProof = c.proof
 	b.sentCls = c.cls
+	b.strictDrain = c.cfg.ClassAware && c.cfg.Strict
+	if c.cfg.ClassAware && c.cfg.Hold > defaultCueConfig().Hold {
+		b.holdS = int64(c.cfg.Hold / time.Second)
+	}
 }
 
 // presenceView is what both presence rows carry beside the identity: the age
@@ -2141,6 +2150,7 @@ func (b *Bus) attachCue(c *cue) {
 // beat and never under the cue lock.
 type presenceView struct {
 	oldestS   int64
+	holdS     int64
 	cueOn     bool
 	nonces    uint64
 	provedAt  time.Time
@@ -2158,7 +2168,7 @@ type presenceView struct {
 
 func (b *Bus) presenceView(ctx context.Context) presenceView {
 	age, tier := b.pending.oldest(time.Now())
-	v := presenceView{oldestS: int64(age / time.Second), durable: b.durableSummary(), connectedAt: b.connectedAtText(), polledAt: b.polledAtText()}
+	v := presenceView{oldestS: int64(age / time.Second), holdS: b.holdS, durable: b.durableSummary(), connectedAt: b.connectedAtText(), polledAt: b.polledAtText()}
 	v.deliverable = b.deliverableNow(ctx)
 	if b.catchingUp() {
 		// waitingNow is bounded by streamReadTimeout, so a silent consumer cannot
@@ -2206,6 +2216,9 @@ func (b *Bus) durableSummary() durableSummary {
 // fields puts the view into a presence record.
 func (v presenceView) fields(rec map[string]any) {
 	rec["oldest_pending_s"] = v.oldestS
+	if v.holdS > 0 {
+		rec["hold_s"] = v.holdS
+	}
 	v.deliverable.fields(rec)
 	rec["connected_at"] = v.connectedAt
 	if v.polledAt != "" {
