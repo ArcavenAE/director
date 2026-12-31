@@ -3580,7 +3580,7 @@ def cmd_page(a):
 # Decisions come from `director-mcp questions list` (the question record, docs/questions.md), then
 # from Desk cards while the snapshot is inside its age limit (DIRECTOR_DESK=0 leaves the Desk out). A source that cannot be read is named,
 # never shown as "none". Decisions overdue or due within two days come first and in full; the rest are
-# one line each. Both are in order of the earliest date in "Re-check by", undated last. Entries are separated by blank lines, which status-publish relies on.
+# one line each. Both are in order of the earliest date in reply_by or "Re-check by", undated last. Entries are separated by blank lines, which status-publish relies on.
 FEATURES = os.path.join(STATE, "features.toml")
 DESK_CARDS = os.path.join(STATE, "desk", "cards.jsonl")
 CARD_BATCHES = os.path.join(STATE, "card-ingest")
@@ -3826,12 +3826,12 @@ def status_entry(feature, rows, t_now):
 
 
 def due_key(value):
-    """The earliest date or time in a "Re-check by" text as (day in the user's zone, 0 for a time or
+    """The earliest date or time in a "Re-check by" or reply_by text as (day in the user's zone, 0 for a time or
     1 for a date alone, time), so a date alone sorts after the times of its day; None with neither.
-    A time with no offset counts as its date."""
+    Seconds may be left out, and a space may stand for the T. A time with no offset counts as its date."""
     found = []
-    for m in re.finditer(r"(?<!\d)(\d{4}-\d\d-\d\d)(T\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d))?", str(value)):
-        t = instant(m.group(0)) if m.group(2) else None
+    for m in re.finditer(r"(?<!\d)(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(:\d\d(?:\.\d+)?)?(Z|[+-]\d\d:?\d\d))?", str(value)):
+        t = instant(f"{m[1]}T{m[2]}{m[3] or ':00'}{m[4]}") if m[2] else None
         if t:
             found.append((local_day(t), 0, t.timestamp()))
             continue
@@ -3843,14 +3843,15 @@ def due_key(value):
     return min(found, default=None)
 
 
-def due_line(head, text, ident, recheck, key):
-    """A decision that is not due yet, as one line."""
+def due_line(head, text, ident, recheck, key, answer=None):
+    """A decision that is not due yet, as one line. It names the date that placed it."""
     if key:
-        when = f"re-check by {key[0].isoformat()}"
-    elif recheck:
-        when = f"no readable re-check date (recorded: {md(recheck)})"
+        by_answer = due_key(answer or "") == key
+        when = f"{'answer needed by' if by_answer else 're-check by'} {key[0].isoformat()}"
     else:
-        when = "no re-check date recorded"
+        unread = [f"no readable {name} date (recorded: {md(v)})"
+                  for name, v in (("answer-needed", answer), ("re-check", recheck)) if v]
+        when = "; ".join(unread) or "no re-check date recorded"
     first = (str(text).strip().splitlines() or [""])[0]
     return [f"{head}: {md(first)} ({ident}), {when}"]
 
@@ -3877,11 +3878,14 @@ def status_page_text():
                  "Options: " + ("; ".join(md(o) for o in options) if options else NOT_RECORDED),
                  f"Recommendation: {md(got('recommend') or NOT_RECORDED)}",
                  f"If you do nothing: {md(got('if_nothing') or NOT_RECORDED)}"]
+        if got("reply_by"):
+            lines.append(f"Answer needed by: {md(got('reply_by'))}")
         if got("valid_until"):
             lines.append(f"Re-check by: {md(got('valid_until'))}")
         lines.append(f"{label}: {local_time(since, '%Y-%m-%d %H:%M %Z')}" if since else f"Waiting since: {NOT_RECORDED}")
-        key = due_key(got("valid_until") or "")
-        one = due_line(head, q.get("text") or "text not recorded here", ident, got("valid_until"), key)
+        keys = (due_key(got(name) or "") for name in ("reply_by", "valid_until"))
+        key = min((k for k in keys if k), default=None)
+        one = due_line(head, q.get("text") or "text not recorded here", ident, got("valid_until"), key, got("reply_by"))
         decisions.append((key, lines, one))
     count = len(decisions)
     blocks = []  # notes on the decisions, after them
