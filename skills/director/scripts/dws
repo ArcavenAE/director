@@ -3591,12 +3591,14 @@ AS_OF = re.compile(r"\s*\(as of [^()]+\)\s*$")  # the date a typed state carries
 
 def md(value):
     """One line of source text that stays text in an issue body: no HTML, no mention, and no link,
-    image, reference, emphasis or code mark. A zero-width space breaks what an escape cannot."""
+    image, reference, emphasis, code mark or math. A zero-width space breaks what an escape cannot,
+    and a dollar sign goes in a span, as GitHub documents for one that is not math."""
     v = stored_form(str(value)).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     v = re.sub(r"([\\`*_\[\]~])", r"\\\1", v)
     v = v.replace("@", "@\u200b").replace("#", "#\u200b").replace("://", ":\u200b//")
     v = re.sub(r"(?i)\b(www)\.", "\\1\u200b.", v)
-    return re.sub(r"(?i)\b(gh)-(?=\d)", "\\1\u200b-", v)
+    v = re.sub(r"(?i)\b(gh)-(?=\d)", "\\1\u200b-", v)
+    return v.replace("$", "<span>$</span>")
 
 
 def said_time(value):
@@ -3774,6 +3776,8 @@ def status_page_text():
                            f"Waiting since: {said_time(data.get('opened')) if data.get('opened') else NOT_RECORDED}"])
             count += 1
         blocks += [[line] for line in unread]
+        if snap["open"] and asked and asked[0]:
+            blocks.append(["A question and its card can both be listed."])
     else:
         try:
             with open(SNAPSHOT, encoding="utf-8") as f:
@@ -3789,6 +3793,9 @@ def status_page_text():
     live = sorted((e for e in entries if not e[0]), key=lambda e: e[1], reverse=True)
     done = sorted((e for e in entries if e[0]), key=lambda e: e[1], reverse=True)
     in_progress = "not read" if features is None else f"at least {len(live)}" if stray else str(len(live))
+    # A lost row can move a feature either way, so this is not a floor.
+    if features and (torn or not os.path.isfile(LEDGER)):
+        in_progress += " (the workstream ledger was not read in full, so a feature may be on the wrong side)"
     sources = (asked is not None) + desk_read
     whole = sources == 2 and not asked[1]
     waiting = str(count) if whole else f"at least {count}" if sources else "not read"
@@ -3828,7 +3835,7 @@ def cmd_status_page(a):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
         os.replace(tmp, a.out)
-    except OSError:
+    except BaseException:
         os.unlink(tmp)  # this run made it
         raise
 

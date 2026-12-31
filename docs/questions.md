@@ -28,6 +28,13 @@ director-mcp questions import <path>
 director-mcp questions repair [--to <n>]
 ```
 
+So that a question can be read cold, `record` also takes `--project`,
+`--feature` and `--if-nothing` (what happens if nothing is decided), and
+`record_question` takes `project`, `feature` and `if_nothing`. All are optional,
+and a row without them is valid. `list --json` gives these three, `recommend`
+and `valid_until` on each question that has them. A revision that leaves one out
+keeps the earlier value. `import` does not set them.
+
 Run it with the seat's identity variables: they decide which directory it uses
 and who each row says wrote it.
 
@@ -64,7 +71,7 @@ names `claim` and `release` are reserved: nothing writes them now.
 
 | event | required | optional |
 |---|---|---|
-| `record` | `op`, `q`, `text` (left out when an imported question has none) | `options`, `recommend`, `valid_until`, `reply_by`, `raised_by`, `ask`, `card`, `waits_on`, `source`, `unchecked` |
+| `record` | `op`, `q`, `text` (left out when an imported question has none) | `options`, `recommend`, `valid_until`, `reply_by`, `raised_by`, `ask`, `card`, `waits_on`, `project`, `feature`, `if_nothing`, `source`, `unchecked` |
 | `revise` | `op`, `q`, `text` | the optional fields of `record` |
 | `close` | `op`, `q` or `key`, `decision`, `as`, `reason` | `ref`, `basis` (required with `as: director`), `source` |
 | `reopen` | `op`, `q` or `key`, `decision`, `reason` | `ref` |
