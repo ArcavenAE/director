@@ -494,6 +494,8 @@ type globalTier struct {
 	// forDrops counts messages dropForeign has dropped, so a pull that came
 	// back empty only because it dropped can go on to the mail behind them.
 	forDrops atomic.Int64
+	// reachDrops is the part of forDrops that was answered reach tests.
+	reachDrops atomic.Int64
 
 	// floorWhy is why the seat's earlier hub position could not be read at
 	// attach, empty when it was read or there was none. Reported once with

@@ -398,22 +398,32 @@ success. See "Refusal records" below.
 #### Reach tests
 
 `reach_test: true`, on a REQUEST or a QUERY, marks a message that only asks
-whether the bus reaches the director. A director-mcp that holds
-`global://director` answers a marked message on its global inbox by itself, and
-the director does not read it, so nothing in its text is acted on. The answer is
-an INFORM with `automatic: true` and `in_reply_to`, and gives `sent_at` and
-`answered_at`. It shows that the bus and director-mcp work, not that a director
-is reading. A test sent while no director was running is answered when one
-starts, so read the two times.
+whether the bus reaches the director. It is meant to be answered automatically:
+a director-mcp that holds `global://director` answers a marked message on its
+global inbox by itself. Do not put a request in it, since it may never be read,
+and it can also arrive as ordinary mail. The answer is an INFORM with
+`automatic: true` and `in_reply_to`, and gives `sent_at` and `answered_at`. It
+shows that the bus and director-mcp work, not that a director is reading. A test
+sent while no director was running is answered when one starts, so read the two
+times.
 
-The mark is ignored, and the message is ordinary mail, on any other seat, on an
-older director-mcp, on a message that is itself `automatic`, and when the answer
-cannot be sent (for one, the sender has no global presence row). An answer is
-tried once per id in a shim's life: after a failure the message is ordinary
-mail, and an answer that cannot be recorded is not sent again. Answered ids
-are kept in `reach-answered.tsv` in the seat's state directory and are ignored
-after 8 days, longer than the hub stream keeps a message. `inbox_summary` shows
-`reach_tests_answered` (count, since, last sender) for this shim's life.
+The message is ordinary mail on any other seat, on an older director-mcp, when
+it is itself `automatic`, and when the answer cannot be sent (for one, the
+sender has no global presence row). An answer is tried once per id in a shim's
+life: after a failure the message is ordinary mail, and an answer that cannot be
+recorded is not sent again. A try cut off by its deadline is made again.
+`inbox_summary` shows `reach_tests_answered` (count, since, last sender) for
+this shim's life.
+
+Limits:
+
+- Answered ids are kept in `reach-answered.tsv` in the seat's state directory
+  and are ignored after 8 days. That rests on the hub streams' 7 day `max_age`;
+  a longer one can bring a second answer. The file is never trimmed.
+- Two director-mcp processes running at once can each answer, and a publish
+  whose ack is lost leaves an answered test as ordinary mail.
+- The presence row still counts an answered test that waits behind other mail,
+  and a listing leaves answered tests out only with the FOR filter off.
 
 ### `wait_for_message`
 

@@ -864,12 +864,22 @@ func (s busCueSource) count(ctx context.Context) (uint64, error) {
 	// clean or full-limit peek it stores the slot, and the read below hits that entry and
 	// counts nothing. After a peek error or a roster doubt nothing is stored, so the read
 	// below peeks again, uncounted.
-	behind := s.b.reachTick(ctx)
+	answered := s.b.reachTick(ctx)
 	c, err := s.b.pendingTiersFor(ctx, true)
 	if err != nil {
 		return 0, err
 	}
 	global := leaveOutDropped(ctx, c)
+	// An answered reach test still in this sample's num_pending is one it has
+	// never delivered. A delivered one may be acked already, so it stays
+	// counted: one cue too many costs less than mail hidden. With no sample
+	// nothing is taken off, and a failed read returns above.
+	var behind uint64
+	for _, seq := range answered {
+		if c.ginfo != nil && seq > c.ginfo.Delivered.Stream {
+			behind++
+		}
+	}
 	return c.local + global - min(behind, global), nil
 }
 

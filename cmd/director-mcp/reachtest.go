@@ -8,8 +8,9 @@ package main
 // The answer is published before the message is acked. When it cannot be
 // published the message stays ordinary mail, so nothing is lost. Answered
 // message ids are appended to a file in the seat's state directory, so a
-// redelivery or a restart is not answered twice. An id older than reachKeep,
-// longer than the hub stream keeps a message, is ignored.
+// redelivery or a restart is not answered twice. An id older than reachKeep is
+// ignored. reachKeep rests on the hub streams' declared max_age of 168 hours
+// (hubconf.go); a stream set to keep longer can bring a second answer.
 //
 // Each id is also held in memory and tried once in a shim's life: an answer
 // that cannot be recorded is not sent again, and a test that could not be
@@ -30,6 +31,7 @@ import (
 
 const (
 	reachFile   = "reach-answered.tsv"
+	reachBudget = 5 * time.Second // one tick's reads, answers and acks together
 	reachKeep   = globalConsumerInactive
 	reachNotice = "Automatic answer from director-mcp: the bus and director-mcp got your reach test. This does not show that a director is reading."
 )
@@ -94,7 +96,10 @@ func (r *reachResponder) answer(ctx context.Context, g *globalTier, e *Envelope)
 		return true
 	}
 	err = r.send(ctx, g, e)
-	r.tried[e.MessageID] = err == nil
+	// A context that ended says nothing about the test: it is tried again.
+	if err == nil || ctx.Err() == nil {
+		r.tried[e.MessageID] = err == nil
+	}
 	if err != nil {
 		log.Printf("director-mcp: reach test %s kept: %v", e.MessageID, err)
 		return false
@@ -162,28 +167,33 @@ func (r *reachResponder) send(ctx context.Context, g *globalTier, e *Envelope) e
 }
 
 // tick answers the marked messages waiting on the global inbox, then acks the
-// ones with no ordinary mail ahead of them. It returns how many answered ones
-// are still waiting behind ordinary mail, for the cue's count to leave out.
-func (r *reachResponder) tick(ctx context.Context, g *globalTier) uint64 {
+// ones with no ordinary mail ahead of them. It returns the sequences of the
+// answered ones listed after ordinary mail, for the cue's count. The list also
+// holds messages already acked above the ack floor, so the caller takes off
+// only those its own consumer sample shows as never delivered.
+func (r *reachResponder) tick(ctx context.Context, g *globalTier) []uint64 {
 	if r == nil {
-		return 0
+		return nil
 	}
-	// The cue waits on this, so the read is bounded as its own tier read is.
+	// The cue waits on this, so the peek is bounded as its own tier read is,
+	// and the whole pass by reachBudget.
+	ctx, stop := context.WithTimeout(ctx, reachBudget)
+	defer stop()
 	pctx, cancel := context.WithTimeout(ctx, streamReadTimeout)
 	defer cancel()
 	items, _, _, err := peekWaiting(pctx, g.js, g.cons(), "global", cueFilterPeekMax)
 	if err != nil {
-		return 0
+		return nil
 	}
 	head := map[uint64]bool{} // the leading run of answered tests
-	var behind uint64
+	var behind []uint64
 	ordinary := false
 	for _, it := range items {
 		switch {
 		case !r.answer(ctx, g, it.Env):
 			ordinary = true
 		case ordinary:
-			behind++
+			behind = append(behind, it.Seq)
 		default:
 			head[it.Seq] = true
 		}
@@ -209,13 +219,13 @@ func (r *reachResponder) tick(ctx context.Context, g *globalTier) uint64 {
 }
 
 // reachTick runs tick on the global tier of the seat that answers.
-func (b *Bus) reachTick(ctx context.Context) uint64 {
+func (b *Bus) reachTick(ctx context.Context) []uint64 {
 	if b.globalCfg == nil || b.globalCfg.Role != roleDirector {
-		return 0
+		return nil
 	}
 	g, err := b.globalReady(ctx)
 	if err != nil {
-		return 0
+		return nil
 	}
 	return g.reach.tick(ctx, g)
 }

@@ -714,6 +714,7 @@ func (g *globalTier) dropForeign(ctx context.Context, m jetstream.Msg, e *Envelo
 		_ = m.Ack()
 		g.noteAcked(seq)
 		g.forDrops.Add(1)
+		g.reachDrops.Add(1)
 		return true
 	}
 	if g.forFilter == nil {
@@ -773,7 +774,7 @@ func (b *Bus) forFilterSummary() map[string]any {
 		state = "set but not 1"
 	}
 	if g != nil {
-		dropped = g.forDrops.Load()
+		dropped = g.forDrops.Load() - g.reachDrops.Load()
 	}
 	return map[string]any{"state": state, "dropped": dropped}
 }

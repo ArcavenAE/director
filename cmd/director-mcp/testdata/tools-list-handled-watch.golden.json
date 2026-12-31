@@ -30,7 +30,7 @@
             "type": "string"
           },
           "reach_test": {
-            "description": "optional, REQUEST or QUERY only. Marks a test of whether the bus reaches the director: the director's director-mcp answers it automatically and NOBODY READS THE TEXT, so never put a request in it.",
+            "description": "optional, REQUEST or QUERY only. Marks a test of whether the bus reaches the director: it is meant to be answered automatically by the director's director-mcp. Do not put a request in it, since it may never be read; it can also arrive as ordinary mail.",
             "type": "boolean"
           },
           "refs": {
