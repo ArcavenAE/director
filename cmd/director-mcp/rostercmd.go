@@ -15,7 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-const rosterUsage = "director-mcp roster --json"
+const rosterUsage = "director-mcp roster [--global] --json"
 
 // The roster output is a published interface, documented in docs/roster-json.md.
 // rosterSchemaVersion changes only when a reader of the old shape would misread
@@ -53,6 +53,13 @@ type rosterRow struct {
 	CueReason     string   `json:"cue_reason,omitempty"`
 	CueNoncesSent *float64 `json:"cue_nonces_sent,omitempty"`
 	CueProvedAt   string   `json:"cue_proved_at,omitempty"`
+	// Set on --global rows only. Principal is "director" or
+	// "<cluster>/supervisor". Unreadable marks a row that is there and whose
+	// record could not be parsed. LoginExpiresAt is on director's row when its
+	// session publishes it.
+	Principal      string `json:"principal,omitempty"`
+	Unreadable     bool   `json:"unreadable,omitempty"`
+	LoginExpiresAt string `json:"login_expires_at,omitempty"`
 }
 
 // rosterBroker names the broker a roster was read from, so a host with more
@@ -110,6 +117,65 @@ func readRosterRows(ctx context.Context, js jetstream.JetStream, now time.Time) 
 	return rep, nil
 }
 
+// readGlobalRosterRows lists the hub's presence rows through the local broker.
+// Any failed read is an error, so a hub that cannot be reached never reads as a
+// hub with no rows.
+func readGlobalRosterRows(ctx context.Context, nc *nats.Conn, domain string, now time.Time) (rosterReport, error) {
+	rep := rosterReport{SchemaVersion: rosterSchemaVersion, ReadAt: now.UTC().Format(time.RFC3339), Rows: []rosterRow{}}
+	fail := func(what string, err error) (rosterReport, error) {
+		return rep, fmt.Errorf("hub presence bucket %s: %s: %w", globalPresenceBucket, what, err)
+	}
+	js, err := jetstream.NewWithDomain(nc, domain)
+	if err != nil {
+		return fail("domain", err)
+	}
+	kv, err := js.KeyValue(ctx, globalPresenceBucket)
+	if err != nil {
+		return fail("open", err)
+	}
+	reads, err := readKeysUnder(ctx, js, globalPresenceBucket, kv, "")
+	if err != nil {
+		return fail("keys", err)
+	}
+	for _, r := range reads {
+		if errors.Is(r.err, jetstream.ErrKeyNotFound) {
+			continue
+		}
+		if r.err != nil {
+			return fail("get", r.err)
+		}
+		parts := strings.Split(r.key, ".")
+		principal := ""
+		switch {
+		case len(parts) == 3 && parts[0] == "presence" && parts[1] == roleDirector:
+			principal = roleDirector
+		case len(parts) == 4 && parts[0] == "presence" && parts[2] == roleSupervisor:
+			principal = parts[1] + "/" + roleSupervisor
+		default:
+			continue
+		}
+		var rec map[string]any
+		bad := json.Unmarshal(r.entry.Value(), &rec) != nil
+		if bad {
+			rec = nil
+			rep.Warnings = append(rep.Warnings, r.key+": the presence record is not JSON, so it is not fresh")
+		}
+		// rosterRowFromKey reads a four part key; the hub's director key has three
+		row, warn := rosterRowFromKey("presence."+principal+".-."+parts[len(parts)-1], rec, now)
+		if warn != "" && !bad {
+			rep.Warnings = append(rep.Warnings, r.key+": the presence row has no readable ts, so it is not fresh")
+		}
+		row.AgentID, _ = rec["agent_id"].(string)
+		row.Team, _ = rec["team"].(string)
+		row.Role, _ = rec["role"].(string)
+		row.LoginExpiresAt, _ = rec["login_expires_at"].(string)
+		row.Principal, row.Unreadable = principal, bad
+		rep.Rows = append(rep.Rows, row)
+	}
+	sortRoster(rep.Rows)
+	return rep, nil
+}
+
 // runRosterCmd connects, reads and prints the roster as JSON. It uses dial, as
 // unread does, so it creates no durable and writes no presence. An unreachable
 // broker is an error on stderr with a nonzero exit and nothing on stdout, so a
@@ -118,6 +184,12 @@ func runRosterCmd(ctx context.Context, url string, cli cliArgs, out, errw io.Wri
 	addr := brokerAddress(url)
 	nc, js, err := dial(url, Sender{AgentID: "unread-reader"})
 	if err != nil {
+		// On --global every failed local connect is this host's own fault and
+		// must not read like a hub that cannot be reached (exit 1).
+		if cli.global {
+			_, _ = fmt.Fprintf(errw, "director-mcp roster: the local broker could not be connected: %s: %s\n", addr, connectReason(err, url))
+			return rosterExitNoBroker
+		}
 		if errors.Is(err, nats.ErrNoServers) {
 			_, _ = fmt.Fprintf(errw, "director-mcp roster: no broker reachable: connect %s: %s\n", addr, connectReason(err, url))
 			return rosterExitNoBroker
@@ -126,7 +198,12 @@ func runRosterCmd(ctx context.Context, url string, cli cliArgs, out, errw io.Wri
 		return 1
 	}
 	defer nc.Close()
-	rep, err := readRosterRows(ctx, js, time.Now())
+	var rep rosterReport
+	if cli.global {
+		rep, err = readGlobalRosterRows(ctx, nc, env("DIRECTOR_GLOBAL_DOMAIN", "global"), time.Now())
+	} else {
+		rep, err = readRosterRows(ctx, js, time.Now())
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(errw, "director-mcp roster: %v\n", err)
 		return 1

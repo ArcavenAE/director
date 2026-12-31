@@ -22,6 +22,7 @@ CLI and the instance-id refusal; W2 adds refresh; W3 adds the page and the read 
   dws show [--json]
   dws migrate-blocked-none [--dry-run]
   dws page [--out FILE] [--theme FILE] [--nav FILE] [--desk-url FILE]
+  dws status-page [--out FILE]
   dws picks --file FILE
   dws report [--json]
 
@@ -3573,6 +3574,281 @@ def cmd_page(a):
         raise
 
 
+# ---- status page --------------------------------------------------------------------------------
+# `status-page` prints one GitHub Markdown page a person can read on a phone: open decisions first,
+# then one entry for each feature in features.toml, which director edits by hand. It reads only.
+# Decisions come from `director-mcp questions list` (the question record, docs/questions.md), then
+# from Desk cards while the snapshot is inside its age limit. A source that cannot be read is named,
+# never shown as "none". Entries are separated by blank lines, which status-publish relies on.
+FEATURES = os.path.join(STATE, "features.toml")
+DESK_CARDS = os.path.join(STATE, "desk", "cards.jsonl")
+CARD_BATCHES = os.path.join(STATE, "card-ingest")
+FEATURE_REQUIRED = ("project", "name", "team", "finish")
+FEATURE_DONE = ("done", "finished", "merged", "released", "deployed", "accepted", "closed")
+NOT_RECORDED = "not recorded"
+AS_OF = re.compile(r"\s*\(as of [^()]+\)\s*$")  # the date a typed state carries in its own text
+
+
+def md(value):
+    """One line of source text that stays text in an issue body: no HTML, no mention, and no link,
+    image, reference, emphasis, code mark or math. A zero-width space breaks what an escape cannot,
+    and a dollar sign goes in a span, as GitHub documents for one that is not math."""
+    v = stored_form(str(value)).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    v = re.sub(r"([\\`*_\[\]~])", r"\\\1", v)
+    v = v.replace("@", "@\u200b").replace("#", "#\u200b").replace("://", ":\u200b//")
+    v = re.sub(r"(?i)\b(www)\.", "\\1\u200b.", v)
+    v = re.sub(r"(?i)\b(gh)-(?=\d)", "\\1\u200b-", v)
+    return v.replace("$", "<span>$</span>")
+
+
+def said_time(value):
+    """A UTC stamp in local time; anything else is text like any other."""
+    shown = local_text(value)
+    return md(value) if shown == value else shown
+
+
+def status_questions():
+    """(rows, what was not read) from the question record, or None when it cannot be read."""
+    cmd = os.environ.get("DIRECTOR_MCP") or "director-mcp"
+    try:
+        out = subprocess.run([cmd, "questions", "list", "--json"], capture_output=True, text=True,
+                             timeout=30, env=dict(os.environ, DIRECTOR_STATE=STATE))
+        if out.returncode != 0:
+            return None
+        d = json.loads(out.stdout)
+        rows = [r for k in ("waiting_on_operator", "imported_not_checked") for r in (d[k] or [])]
+        if not all(isinstance(r, dict) for r in rows):
+            return None
+        missed = []
+        torn = int(d.get("unreadable_lines") or 0)
+        unknown, other = int(d.get("unknown_rows") or 0), int(d.get("imported_other_rows") or 0)
+        if torn:
+            missed.append(f"not read: {torn} unreadable lines in the question record")
+        if unknown or other:
+            missed.append(f"not read: {unknown} unknown rows and {other} imported rows in the question record")
+        # `list` answers a missing record with no rows.
+        if not rows and not os.path.isfile(os.path.join(STATE, "questions.jsonl")):
+            missed.append("not read: questions.jsonl")
+        return rows, missed
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return None
+
+
+def status_card_text():
+    """(card id to the card's data, what was not read). cards.jsonl names the batch file that holds
+    the text."""
+    cards, unread, torn = {}, [], 0
+    try:
+        with open(DESK_CARDS, "rb") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return cards, ["not read: desk/cards.jsonl"]
+    for line in lines:
+        try:
+            e = json.loads(line)
+            slug, batch = e["slug"], os.path.basename(e["batch"])
+        except (ValueError, KeyError, TypeError):
+            torn += 1
+            continue
+        try:
+            with open(os.path.join(CARD_BATCHES, batch), encoding="utf-8") as f:
+                writes = json.load(f)["writes"]
+            for w in writes:
+                if w["doc_id"] != slug:
+                    continue
+                data = cards.get(slug, {}) if w["op"] == "update" else {}
+                cards[slug] = {**{"opened": e.get("at")}, **data, **w["data"]}
+        except (OSError, ValueError, KeyError, TypeError):
+            unread.append(f"not read: card-ingest/{md(batch)}")
+    if torn:
+        unread.append(f"not read: {torn} unreadable lines in desk/cards.jsonl")
+    return cards, list(dict.fromkeys(unread))
+
+
+def status_features():
+    """(features, None, stray) where stray says the file holds a key that is not read, or
+    (None, why the list was not read, False)."""
+    try:
+        import tomllib
+    except ImportError:
+        return None, "not read: features.toml (needs Python 3.11 or newer)", False
+    try:
+        with open(FEATURES, "rb") as f:
+            data = tomllib.load(f)
+        found = data.get("feature", [])
+        if not isinstance(found, list) or not all(isinstance(x, dict) for x in found):
+            raise ValueError("feature is not a list of tables")
+    except (OSError, ValueError) as err:
+        return None, f"not read: features.toml ({type(err).__name__})", False
+    return found, None, bool(set(data) - {"feature"})
+
+
+def status_links(feature):
+    links = feature.get("links")
+    return [x for x in links if isinstance(x, str)] if isinstance(links, list) else []
+
+
+def status_title(feature):
+    return f"{md(feature.get('project') or 'project not named')} / {md(feature.get('name') or 'feature not named')}"
+
+
+def status_entry(feature, rows):
+    """One feature as (finished, last moved, lines)."""
+    links = status_links(feature)
+    named = [rows[x[3:]] for x in links if x.startswith("ws:") and x[3:] in rows]
+    carriers = named + [r for r in rows.values() if r not in named and set(links) & set(r["links"])]
+    lead = max(named or carriers, key=lambda r: r["last_moved"], default=None)
+    moved = max((r["last_moved"] for r in carriers), default="")
+    observed = {x: r["observed"][x]["seen"].get("state") for r in carriers for x in links if x in r["observed"]}
+    state = None
+    if lead:
+        state = "closed" if lead.get("closed_at") else lead["stage"]
+    typed = str(feature.get("state") or "")
+    if not state and typed:
+        state = typed if AS_OF.search(typed) else f"{typed} (typed, date unknown)"
+    state = state or ", ".join(sorted({str(s) for s in observed.values() if s})) or NOT_RECORDED
+    judged = named or carriers  # a typed state never outranks a row that carries the feature
+    if judged:
+        done = all(r.get("closed_at") or (r["stage"] != "parked" and r["stage"] in STAGES and r["done_at"] in STAGES
+                   and STAGES.index(r["stage"]) >= STAGES.index(r["done_at"])) for r in judged)
+    else:
+        done = AS_OF.sub("", typed).lower() in FEATURE_DONE
+    team = md(feature.get("team") or NOT_RECORDED) + (f" on {md(feature['host'])}" if feature.get("host") else "")
+    lines = [f"### {status_title(feature)}", f"State: {md(state)}", f"Team: {team}",
+             f"Next: {md((lead or {}).get('next') or feature.get('next') or NOT_RECORDED)}",
+             f"Last moved: {said_time(moved) if moved else NOT_RECORDED}",
+             f"Done when: {md(feature.get('finish') or NOT_RECORDED)}"]
+    lines += [f"{md(x)}: {md(observed.get(x) or 'not observed')}" for x in links if x.startswith(("pr:", "issue:", "bd:"))]
+    lines += [f"{md(x)}: not found in the ledger" for x in links if x.startswith("ws:") and x[3:] not in rows]
+    unsettled = [k for k in FEATURE_REQUIRED if not feature.get(k)]
+    if unsettled:
+        lines.append("Not settled yet: " + ", ".join(unsettled))
+    return done, moved, lines
+
+
+def status_page_text():
+    t_now = now()
+    rows, torn = fold()
+    features, features_why, stray = status_features()
+
+    blocks = []  # the decisions
+    asked = status_questions()
+    for q in asked[0] if asked else []:
+        extra = q.get("extra") if isinstance(q.get("extra"), dict) else {}
+        def got(key):
+            return q.get(key) or extra.get(key)
+        head = (f"{md(got('project'))} / {md(got('feature') or NOT_RECORDED)}" if got("project")
+                else "project not recorded")
+        options = q.get("options") if isinstance(q.get("options"), list) else []
+        since = got("at") or got("opened_at")
+        lines = [f"### {head}: {md(q.get('text') or 'text not recorded here')}",
+                 md(q.get("q") or "") + (", imported and not checked since" if q.get("unchecked") else ""),
+                 "Options: " + ("; ".join(md(o) for o in options) if options else NOT_RECORDED),
+                 f"Recommendation: {md(got('recommend') or NOT_RECORDED)}",
+                 f"If you do nothing: {md(got('if_nothing') or NOT_RECORDED)}"]
+        if got("valid_until"):
+            lines.append(f"Re-check by: {md(got('valid_until'))}")
+        lines.append(f"Waiting since: {said_time(since) if since else NOT_RECORDED}")
+        blocks.append(lines)
+    count = len(blocks)
+    if asked is None:
+        blocks.append(["not read: director-mcp questions list"])
+    elif asked[1]:
+        blocks += [[line] for line in asked[1]]
+
+    snap, _why = desk_snapshot()
+    desk_read = snap is not None
+    if desk_read:
+        text, unread = status_card_text() if snap["open"] else ({}, [])
+        for card in snap["open"]:
+            data = text.get(card)
+            if not data or not data.get("question"):
+                blocks.append([f"{md(card)}: text not recorded here"])
+                count += 1
+                continue
+            links = {f"ask:{card}"} | {f"ws:{r['slug']}" for r in rows.values() if f"ask:{card}" in r["links"]}
+            owner = next((f for f in features or [] if links & set(status_links(f))), None)
+            expiry = f"; the recommendation is to be re-checked by {md(data['expiry'])}" if data.get("expiry") else ""
+            blocks.append([f"### {status_title(owner) if owner else 'project not recorded'}: {md(data['question'])}",
+                           f"Desk card {md(card)}",
+                           f"Recommendation: {md(data.get('rec') or NOT_RECORDED)}",
+                           f"If you do nothing: nothing happens on its own{expiry}.",
+                           f"Waiting since: {said_time(data.get('opened')) if data.get('opened') else NOT_RECORDED}"])
+            count += 1
+        blocks += [[line] for line in unread]
+        if snap["open"] and asked and asked[0]:
+            blocks.append(["A question and its card can both be listed."])
+    else:
+        try:
+            with open(SNAPSHOT, encoding="utf-8") as f:
+                read_at = json.load(f)["read_at"]
+            parse_time(read_at)
+            blocks.append([f"Decision Desk not read since {said_time(read_at)}."])
+        except (OSError, ValueError, KeyError, TypeError):
+            blocks.append(["not read: desk-snapshot.json"])
+    if not blocks:
+        blocks.append(["None."])
+
+    entries = [status_entry(f, rows) for f in features or []]
+    live = sorted((e for e in entries if not e[0]), key=lambda e: e[1], reverse=True)
+    done = sorted((e for e in entries if e[0]), key=lambda e: e[1], reverse=True)
+    in_progress = "not read" if features is None else f"at least {len(live)}" if stray else str(len(live))
+    # A lost row can move a feature either way, so this is not a floor.
+    if features and (torn or not os.path.isfile(LEDGER)):
+        in_progress += " (the workstream ledger was not read in full, so a feature may be on the wrong side)"
+    sources = (asked is not None) + desk_read
+    whole = sources == 2 and not asked[1]
+    waiting = str(count) if whole else f"at least {count}" if sources else "not read"
+
+    out = [[f"Checked at {local_text(t_now)}. If that is more than two hours ago, this page has stopped.",
+            f"<!-- made: {t_now} -->"],
+           [f"Features in progress: {in_progress}. Decisions waiting: {waiting}."],
+           ["## Waiting for you"]] + blocks + [["## Features"]]
+    if not os.path.isfile(LEDGER):
+        out.append(["not read: the workstream ledger"])
+    if stray:
+        out.append(["not read: features.toml has an unknown key"])
+    if features is None:
+        out.append([features_why])
+    elif not live and not stray:
+        out.append(["None."])
+    day_ago = (datetime.datetime.strptime(t_now, "%Y-%m-%dT%H:%M:%SZ") - datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent, older = [e for e in live if e[1] >= day_ago], [e for e in live if e[1] < day_ago]
+    if live:
+        out.append([f"**Changed in the last day ({len(recent)})**" if recent else "No feature changed in the last day."])
+    out += [e[2] for e in recent]
+    if older:
+        out.append(["<details>", f"<summary>Not changed in the last day ({len(older)})</summary>"])
+        out += [e[2] for e in older]
+        out.append(["</details>"])
+    unsettled = sum(any(not f.get(k) for k in FEATURE_REQUIRED) for f in features or [])
+    if unsettled:
+        out.append([f"{unsettled} feature{' has' if unsettled == 1 else 's have'} fields not settled yet."])
+    if torn:
+        out.append([f"not read: {torn} unreadable lines in the workstream ledger"])
+    if done:
+        out.append(["<details>", f"<summary>Finished ({len(done)})</summary>"])
+        out += [e[2] for e in done]
+        out.append(["</details>"])
+    return "\n\n".join("\n".join(x for x in b if x) for b in out) + "\n"
+
+
+def cmd_status_page(a):
+    text = status_page_text()
+    if not a.out:
+        sys.stdout.write(text)
+        return
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(a.out)), prefix=".status-page.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, a.out)
+    except BaseException:
+        if os.path.exists(tmp):  # gone once the rename has happened
+            os.unlink(tmp)  # this run made it
+        raise
+
+
 def cmd_migrate_blocked_none(a):
     def hits(rows):
         return sorted(r["slug"] for r in rows.values() if stored_form(str(r.get("blocked") or "")).lower() == "none")
@@ -3995,6 +4271,10 @@ def main(argv):
     pg.add_argument("--nav", help="file inserted verbatim after the theme (default $DIRECTOR_STATE/page-nav.html)")
     pg.add_argument("--desk-url", help="file holding the Desk page address that a card id links to (default $DIRECTOR_STATE/page-desk-url); {id} in it is replaced, else #id is added")
     pg.set_defaults(fn=cmd_page)
+
+    sp = sub.add_parser("status-page", help="print the status page as GitHub Markdown: open decisions, then features from features.toml; reads only")
+    sp.add_argument("--out", help="write the page here (temp file and rename) instead of stdout")
+    sp.set_defaults(fn=cmd_status_page)
 
     pk = sub.add_parser("picks", help="print the ready picks from a page export that were not reported before, and record them in picks-seen.jsonl (W3)")
     pk.add_argument("--file", required=True, help="JSON list of the picks docs, as the Artifact data tool returns them")

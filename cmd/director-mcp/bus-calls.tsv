@@ -183,6 +183,7 @@ readInboxView	Stream.ListConsumers	1	AGENT_INBOX
 readKeysUnder	JetStream.Stream	1	KV_AGENT_STATE or KV_GLOBAL_PRESENCE, as passed
 readKeysUnder	KeyValue.Get	1	KV_AGENT_STATE or KV_GLOBAL_PRESENCE, as passed
 readKeysUnder	Stream.Info	1	KV_AGENT_STATE or KV_GLOBAL_PRESENCE, as passed
+readGlobalRosterRows	JetStream.KeyValue	1	bucket GLOBAL_PRESENCE
 readRosterRows	JetStream.KeyValue	1	bucket AGENT_STATE
 readRosterRows	KeyValue.Get	1	bucket AGENT_STATE
 readStreamHead	JetStream.Stream	1	AGENT_INBOX, GLOBAL_TO_<own>

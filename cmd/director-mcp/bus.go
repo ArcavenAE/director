@@ -29,6 +29,9 @@ import (
 type Bus struct {
 	headPin *uint64 // the connect plan's head, so every attempt uses one
 	adopt   adoptState
+	// loginExpiry is the director seat's login check, nil on every other seat.
+	loginExpiry *loginExpiry
+
 	// waitMu guards waitSince, the start of the one open wait_for_message
 	// (zero when none). A second wait is refused while it is set (toolWait).
 	waitMu    sync.Mutex
@@ -620,6 +623,7 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 			b.noteResumed("local role", roleFloor, roleCons, roleWhy, floorSource{})
 		}
 	}
+	b.loginExpiry = startLoginExpiry(gcfg, log.Printf)
 	return b, nil
 }
 
@@ -2153,6 +2157,9 @@ func (b *Bus) writeGlobalPresenceView(ctx context.Context, state string, view pr
 	if err := g.writePresenceWith(ctx, b.self, b.instance, b.pid, state, func(rec map[string]any) {
 		view.fields(rec)
 		rec["pidspace"] = b.pidspace
+		if at := b.loginExpiry.value(); at != "" {
+			rec["login_expires_at"] = at
+		}
 	}); err != nil {
 		return fmt.Sprintf("global presence write failed: %v", err)
 	}
@@ -2522,6 +2529,7 @@ func (b *Bus) roster(ctx context.Context) ([]map[string]any, error) {
 }
 
 func (b *Bus) close() {
+	b.loginExpiry.close()
 	if b.handled != nil {
 		b.handled.stop()
 	}
