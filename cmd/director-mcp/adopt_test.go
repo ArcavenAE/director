@@ -290,3 +290,39 @@ func TestInheritedMailCarriesAge(t *testing.T) {
 		t.Errorf("inherited item %s carries no age_seconds", raw)
 	}
 }
+
+func TestSoleSupervisorGetsGlobalMailAfterLastAck(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := startScratchServer(t)
+	nc, _ := provision(t, ctx, url)
+	gjs, _ := jetstream.NewWithDomain(nc, "global")
+	if _, err := gjs.CreateStream(ctx, jetstream.StreamConfig{Name: "GLOBAL_TO_c1", Subjects: []string{"global.c1.>"}}); err != nil {
+		t.Fatal(err)
+	}
+	gcfg := &globalConfig{Domain: "global", Cluster: "c1", Role: roleSupervisor}
+	seat := func(id, start string) *Bus {
+		t.Setenv("DIRECTOR_START", start)
+		t.Setenv("MARVEL_PREDECESSOR", "")
+		b, err := connect(ctx, url, Sender{AgentID: id, Role: "supervisor", Workspace: lineWS, Team: lineTeam}, gcfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(b.close)
+		return b
+	}
+	pubEnv(t, ctx, gjs, "global.c1.supervisor.inbox", "g0", "INFORM", "read by the predecessor")
+	a := seat(adoptA, "")
+	if r, err := a.receiveTiered(ctx, 8*time.Second); err != nil || r.Env == nil {
+		t.Fatalf("setup read: %+v %v", r, err)
+	}
+	a.close()
+	pubEnv(t, ctx, gjs, "global.c1.supervisor.inbox", "g1", "INFORM", "while nobody held the seat")
+	res, err := seat(adoptB, "head").receiveBatch(ctx, 3*time.Second, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(res.Items); !slices.Equal(got, []string{"global:g1"}) {
+		t.Errorf("the new sole supervisor read %v, want [global:g1]", got)
+	}
+}
