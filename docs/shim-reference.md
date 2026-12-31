@@ -312,7 +312,9 @@ A seat started with `DIRECTOR_START=head` stays at the newest role mail while an
 
 The only live seat of a role (of two started together, the lower name) also reads the own inbox of each seat that held the role and has been gone for three presence reads. A linked successor also follows what its predecessor inherited and did not read. Each reader has its own durable, so a linked successor still gets everything, and delivery is at least once. Inherited items carry `inherited_from` and `age_seconds`; check for a reply before acting on one.
 
-At most 50 messages of one inbox are handed over, the newest. The older ones stay unread, their count is shown, and `wait_for_message` with `older: true` reads them. The linked inheritance of a shift has no cap, and neither does the global inbox.
+At most 50 inherited messages are handed over for one start, newest by the time the broker stored them, across the role inbox and every departed seat's inbox. The rest, and unread mail older than mail already read, stay unread: one total is shown, and `wait_for_message` with `older: true` reads them. The role mail owed to an only seat arrives this way, marked inherited, after three heartbeats. The linked inheritance of a shift has no cap. The global inbox takes its share of the 50 first and starts at the newest of them; it shows the count of the rest, which `older: true` does not read.
+
+A durable made by a head start records the position it began at, so what it skipped is not counted as read.
 
 ## The eight tools
 

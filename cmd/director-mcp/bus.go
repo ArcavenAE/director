@@ -547,6 +547,9 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 		}
 		nc.Close()
 	}
+	if spec.mode == startHead {
+		b.atHead(ctx, &cfg)
+	}
 	cons, err := createConsumer(ctx, js, "AGENT_INBOX", cfg)
 	if err != nil {
 		giveUp()
@@ -588,6 +591,7 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 	b.armInherit(ctx)
 	b.adopt.on = b.self.Role != "" && (spec.mode == startHead || predecessorID(b.self.AgentID) != "")
 	b.adopt.empties, b.adopt.done = map[string]int{}, map[string]bool{}
+	b.adopt.budget = inheritCap
 	if spec.set() {
 		b.noteStart(spec.note("local"))
 		b.noteStartLine(spec.line("local"))
@@ -1896,6 +1900,14 @@ func (b *Bus) globalReady(ctx context.Context) (*globalTier, error) {
 		})
 	}
 	b.global = g
+	b.adopt.mu.Lock()
+	b.adopt.budget -= g.handed
+	b.adopt.mu.Unlock()
+	if g.aside > 0 {
+		msg := fmt.Sprintf("%d older unread message(s) on the global inbox were not delivered; older=true does not read them: use the operator's stream tools on stream %s", g.aside, g.cfg.streamName())
+		b.noteStart(msg)
+		b.noteStartLine(msg)
+	}
 	if g.startNote != "" {
 		b.noteStart(g.startNote)
 		b.noteStartLine(g.startLine)
@@ -2308,7 +2320,6 @@ func (b *Bus) heartbeat(ctx context.Context, every time.Duration, logf func(stri
 			// A seat that has stopped polling still asks the broker whether its
 			// local durable exists, at the poll path's own rate (director#269).
 			b.inheritTick(ctx, logf)
-			b.adoptTick(ctx, logf)
 			b.evalCatchup(ctx)
 			if _, rerr := b.recheckLocal(ctx); rerr != nil && logf != nil {
 				logf("local durable: %v", rerr)
@@ -2345,6 +2356,8 @@ func (b *Bus) heartbeat(ctx context.Context, every time.Duration, logf func(stri
 				b.beat.send(ctx)
 			}
 			b.reportGlobalWarn(b.writeGlobalPresenceView(ctx, s, view), logf)
+			// After the write: taking departed seats' mail must not age the row.
+			b.adoptTick(ctx, logf)
 			b.watchTick(ctx)
 			b.stallTick(ctx)
 		}
