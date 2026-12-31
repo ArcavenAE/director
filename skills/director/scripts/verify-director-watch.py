@@ -229,7 +229,8 @@ class WatchCase(unittest.TestCase):
     def test_the_more_exact_sentence_follows_and_recovery_is_sent_once(self):
         self.cycle(["stalled", "unknown"], 15)
         self.cycle(["stalled"], 9)
-        self.assertEqual(len(self.pushed()), 2, self.pushed())
+        self.assertEqual(len(self.pushed()), 2,
+                         "the unread-mail sentence did not follow the not-working one: %r" % self.pushed())
         self.assertRegex(self.pushed()[0], self.UNWELL)
         self.assertIn("has not read its mail", self.pushed()[1])
         self.cycle(["live"], 4)
@@ -240,7 +241,8 @@ class WatchCase(unittest.TestCase):
         self.cycle(["unknown"], 14)
         self.cycle(["unreachable"], 6)
         self.cycle(["unknown"], 4)
-        self.assertEqual(len(self.pushed()), 3, self.pushed())
+        self.assertEqual(len(self.pushed()), 3,
+                         "the hub coming back was not said while director was still not working: %r" % self.pushed())
         self.assertIn("reachable again", self.pushed()[2])
         self.cycle(["live"], 4)
         self.assertEqual(len(self.pushed()), 4, self.pushed())
@@ -256,7 +258,8 @@ class WatchCase(unittest.TestCase):
     def test_still_not_working_after_the_hub_returns_is_then_said(self):
         self.cycle(["unreachable"], 24)
         self.cycle(["unknown"], 4)
-        self.assertEqual(len(self.pushed()), 3, self.pushed())
+        self.assertEqual(len(self.pushed()), 3,
+                         "director still not working after the hub returned was not said: %r" % self.pushed())
         self.assertRegex(self.pushed()[2], self.UNWELL)
 
     def test_a_waiting_login_warning_is_dropped_for_a_new_expiry(self):

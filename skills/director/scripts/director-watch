@@ -10,11 +10,12 @@ One run is one reading, so it is run on a schedule. It reads director's presence
 while the model does not read its mail is still "present". Observations: healthy, stalled, unknown, absent,
 bus-unreachable, and three faults of the reader's own host: local-broker-down, refused and reader-error.
 
-One more sentence is sent after DIRECTOR_WATCH_BLIND_MINUTES of not being able to check director at all
-(unknown, refused, local-broker-down or reader-error in any mix). Those readings pause the other counts and
-clear none. Before its push, a good reading clears a count. An event that has been pushed closes, with its
-recovery sentence, only after DIRECTOR_WATCH_RECOVER_MINUTES of observed good readings; a shorter good spell
-changes nothing.
+One more sentence is sent after DIRECTOR_WATCH_UNWELL_MINUTES without a healthy reading, whatever mix of the
+other observations filled them. It is not sent while the bus or director sentence stands, though its count goes
+on. unknown pauses the director count and is a good reading for the bus; the reader's own faults pause both.
+Before its push, a good reading clears a count. An event that has been pushed closes, with its recovery
+sentence, only after DIRECTOR_WATCH_RECOVER_MINUTES of observed good readings; a shorter good spell changes
+nothing. When it closes in the same run as the bus or director event, only that event's sentence is sent.
 
 A push is sent after the bad observation has been seen for DIRECTOR_WATCH_STALL_MINUTES (stalled or absent) or
 DIRECTOR_WATCH_BUS_MINUTES (bus unreachable), once per event and once on recovery. A run that stops between a send
@@ -33,7 +34,7 @@ Settings (environment): DIRECTOR_WATCH_ROSTER (~/.director/bin/director-mcp), DI
 (~/.local/state/director-watch), DIRECTOR_WATCH_SERVER (https://ntfy.sh), DIRECTOR_WATCH_TOPIC_FILE
 (~/.config/director-watch/topic), DIRECTOR_WATCH_BUS_HOST (the name used in the sentence),
 DIRECTOR_WATCH_INTERVAL (seconds between runs, 300), DIRECTOR_WATCH_STALL_MINUTES (30),
-DIRECTOR_WATCH_BUS_MINUTES (15), DIRECTOR_WATCH_BLIND_MINUTES (120), DIRECTOR_WATCH_RECOVER_MINUTES (10),
+DIRECTOR_WATCH_BUS_MINUTES (15), DIRECTOR_WATCH_UNWELL_MINUTES (60), DIRECTOR_WATCH_RECOVER_MINUTES (10),
 DIRECTOR_WATCH_EXPIRY_DROP_MINUTES (180), DIRECTOR_WATCH_LOG_BYTES (5000000), DIRECTOR_WATCH_WARN_DAYS (3), DIRECTOR_WATCH_NOW (epoch seconds, for tests),
 TZ (the zone shown). Exit 0; 1 when a push failed, the topic file is unusable or the reader could not take a reading for a reason on
 its own host; 2 for a usage error.
@@ -55,6 +56,7 @@ import urllib.request
 UTC = datetime.timezone.utc
 TIME_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")
 TOPIC_RE = re.compile(r"[A-Za-z0-9_-]{32,64}\Z")
+LOGIN_WARNING = "director's login expires at "
 
 
 def setting(name, default):
@@ -185,7 +187,14 @@ def save_state(path, state):
 
 
 def record(sdir, now, observation, trim=True, **more):
-    path = os.path.join(sdir, "readings.jsonl")
+    """Append one reading. A failed log write does not stop a run."""
+    try:
+        append_reading(os.path.join(sdir, "readings.jsonl"), now, observation, trim, more)
+    except OSError:
+        say("the readings file cannot be written")
+
+
+def append_reading(path, now, observation, trim, more):
     with open(path, "a") as fh:
         fh.write(json.dumps(dict(more, t=stamp(now), observation=observation), sort_keys=True) + "\n")
     cap = int(setting("LOG_BYTES", "5000000"))
@@ -201,9 +210,10 @@ def record(sdir, now, observation, trim=True, **more):
     os.replace(path + ".new", path)
 
 
-def step(state, name, bad, good, dt, now, minutes, sentence, recovery):
+def step(state, name, bad, good, dt, now, minutes, sentence, recovery, hold=False):
     """Advance one event. dt is the observed seconds since the last reading, 0 across a gap. A reading that is
-    neither bad nor good pauses both counts."""
+    neither bad nor good pauses both counts. hold keeps the sentence back and the count going. A recovery of None
+    closes the event without a sentence. True when a recovery sentence was queued."""
     ev = state.get(name)
     if ev is None:
         if not bad:
@@ -215,7 +225,7 @@ def step(state, name, bad, good, dt, now, minutes, sentence, recovery):
         if last == "bad":
             ev["observed"] += dt
         ev["ok"] = 0
-        if not ev["pushed"] and ev["observed"] >= minutes * 60:
+        if not ev["pushed"] and not hold and ev["observed"] >= minutes * 60:
             state.setdefault("outbox", []).append(sentence % local(ev["since"]))
             ev["pushed"] = True
     elif good:
@@ -224,9 +234,10 @@ def step(state, name, bad, good, dt, now, minutes, sentence, recovery):
             return
         ev["ok"] = ev.get("ok", 0) + (dt if last == "good" else 0)
         if ev["ok"] >= int(setting("RECOVER_MINUTES", "10")) * 60:
-            if ev["pushed"]:
-                state.setdefault("outbox", []).append(recovery % local(now))
             del state[name]
+            if recovery:
+                state.setdefault("outbox", []).append(recovery % local(now))
+                return True
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -257,6 +268,7 @@ def send(sdir, spath, state, now, server, loopback):
         handlers.append(urllib.request.ProxyHandler({}))  # a proxy would see the whole address
     opener = urllib.request.build_opener(*handlers)
     while state.get("outbox"):
+        why = None
         try:
             req = urllib.request.Request("%s/%s" % (server, topic), data=state["outbox"][0].encode(), method="POST")
             with opener.open(req, timeout=20):
@@ -264,6 +276,8 @@ def send(sdir, spath, state, now, server, loopback):
         except Exception as e:
             # the class and status only: an error's text can carry the address, and the address holds the topic
             why = type(e).__name__ + (" %d" % e.code if isinstance(e, urllib.error.HTTPError) else "")
+        if why:
+            # outside the except block, so that nothing raised from here on carries the error
             record(sdir, now, "push-failed", error=why, waiting=len(state["outbox"]))
             say("push failed (%s); %d waiting, retried on the next run" % (why, len(state["outbox"])))
             return 1
@@ -304,22 +318,27 @@ def reading(sdir, now):
 
     bus_name = setting("BUS_HOST", "the hub host").replace("%", "%%")
     saw_director = obs in ("healthy", "stalled", "absent")
-    step(state, "bus", obs == "bus-unreachable", saw_director or obs == "unknown", dt, now,
+    bus_back = step(state, "bus", obs == "bus-unreachable", saw_director or obs == "unknown", dt, now,
          int(setting("BUS_MINUTES", "15")),
          "the bus on " + bus_name + " has been unreachable since %s",
          "the bus on " + bus_name + " is reachable again at %s")
-    step(state, "director", obs in ("stalled", "absent"), obs == "healthy", dt, now,
+    director_back = step(state, "director", obs in ("stalled", "absent"), obs == "healthy", dt, now,
          int(setting("STALL_MINUTES", "30")),
          "director has not read its mail since %s", "director is reading its mail again at %s")
-    step(state, "blind", obs in ("unknown", "refused", "local-broker-down", "reader-error"), saw_director, dt, now,
-         int(setting("BLIND_MINUTES", "120")),
-         "the phone alert has not been able to check director since %s",
-         "the phone alert can check director again at %s")
+    step(state, "unwell", obs != "healthy", obs == "healthy", dt, now,
+         int(setting("UNWELL_MINUTES", "60")),
+         "the phone alert has not seen director working since %s",
+         None if bus_back or director_back else "director is working again at %s",
+         hold=any(state.get(n, {}).get("pushed") for n in ("bus", "director")))
 
     # the login expiry: keep it while director's row is away, drop it when its rows stop carrying it
     without = False
     if expiry:
         state["expiry"], state["blank"] = expiry, 0
+        if state.get("warned", expiry) != expiry:
+            # a warning still waiting is for a login that has been replaced
+            state["outbox"] = [s for s in state.get("outbox", []) if not s.startswith(LOGIN_WARNING)]
+            del state["warned"]
     elif rows_fresh and "expiry" in state:
         without = True
         state["blank"] = state.get("blank", 0) + (dt if state.get("without") else 0)
@@ -329,7 +348,7 @@ def reading(sdir, now):
     known = state.get("expiry")
     at = parse_utc(known)
     if at is not None and state.get("warned") != known and now >= at - float(setting("WARN_DAYS", "3")) * 86400:
-        state.setdefault("outbox", []).append("director's login expires at %s" % local(at))
+        state.setdefault("outbox", []).append("%s%s" % (LOGIN_WARNING, local(at)))
         state["warned"] = known
     save_state(spath, state)
 
