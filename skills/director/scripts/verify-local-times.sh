@@ -157,6 +157,12 @@ rm -f "$profile"
 first_is "a host TZ that is no zone is said" 'now 19:44 UTC (the host zone TZ="Mars/Olympus" is not a time zone this host knows)' TZ=Mars/Olympus
 first_is "a host TZ written as a POSIX rule is used" "now 14:44 EST" TZ=EST5EDT,M3.2.0,M11.1.0
 first_is "a host TZ with a leading colon is used" "now 14:44 EST" TZ=:America/New_York
+if [[ -f /usr/share/zoneinfo/america/new_york ]]; then  # a file system that ignores case
+  first_is "a host TZ in another case is used where the file system allows it" "now 14:44 EST" TZ=america/new_york
+fi
+for z in /etc/hosts EST5EDT,garbage; do
+  first_is "a host TZ of $z is said" "now 19:44 UTC (the host zone TZ=\"$z\" is not a time zone this host knows)" TZ="$z"
+done
 first_is "an empty host TZ is UTC" "now 19:44 UTC" TZ=
 setzone
 first_is "a profile with no key and a host TZ that is no zone" 'now 19:44 UTC (the host zone TZ="Mars/Olympus" is not a time zone this host knows)' TZ=Mars/Olympus
