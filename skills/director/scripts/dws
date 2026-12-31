@@ -3829,9 +3829,13 @@ def status_entry(feature, rows, t_now):
     return done, updated, lines
 
 
-def phone_alert_runs(table):
-    """What marvel describes for the scheduled role the profile names, or None when it cannot be read.
-    marvel's own words never reach the page: an error or a run's result can hold what is private."""
+PHONE_ALERT_UNKNOWN = "Phone alert: not known"
+RUN_OUTCOMES = ("succeeded", "failed", "cancelled")
+
+
+def phone_alert_row(table):
+    """The one row marvel describes for the scheduled role the profile names, or None when it cannot
+    be read. marvel's own words never reach the page: an error or a run's result can hold what is private."""
     try:
         out = subprocess.run(["marvel", "--cluster", table["cluster"], "describe", "team", table["team"]],
                              capture_output=True, text=True, timeout=30)
@@ -3839,49 +3843,62 @@ def phone_alert_runs(table):
             return None
         start = out.stdout.index("[", out.stdout.index('"Schedules":'))
         schedules = json.JSONDecoder().raw_decode(out.stdout, start)[0]
-        return next(s for s in schedules if s["role"] == table["role"])
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, StopIteration):
+        rows = [s for s in schedules if s["role"] == table["role"]]
+        return rows[0] if len(rows) == 1 else None
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return None
 
 
-def phone_alert_line():
-    """The page's line about the phone alert, or None when the profile has no [phone_alert] table."""
+def phone_alert_line(t_now):
+    """The page's line about the phone alert, or None when there is no profile or no [phone_alert]
+    table. "working" needs a good run inside the last day; the run itself fails without a good test."""
     try:
         names = profile_names()
-        table = (names["load"](None)[0] or {}).get("phone_alert")
-    except Exception:  # a profile that cannot be read says so where the page shows its times
-        return None
-    if table is None:
-        return None
-    unknown = "Phone alert: not known"
-    found = None if names["validate_phone_alert"](table) else phone_alert_runs(table)
-    if found is None:
-        return unknown
+        path = names["find_file"](None)[0]
+        if path is None or not os.path.lexists(path):
+            return None
+        data = names["load"](None)[0]
+        if data is None:
+            return PHONE_ALERT_UNKNOWN
+        table = data.get("phone_alert")
+        if table is None:
+            return None
+        if names["validate_phone_alert"](table):
+            return PHONE_ALERT_UNKNOWN
+    except Exception:  # an old python3 has no TOML reader: the profile may hold the table
+        return PHONE_ALERT_UNKNOWN
+    row = phone_alert_row(table)
+    if row is None:
+        return PHONE_ALERT_UNKNOWN
 
-    def at(value):
-        t = instant(value)
-        return local_time(t, "%Y-%m-%d %H:%M %Z") if t else None
+    def at(t):
+        return local_time(t, "%Y-%m-%d %H:%M %Z")
 
     try:
-        # newest first; a cancelled run says nothing either way
-        runs = [r for r in found["runs"] if r["outcome"] in ("succeeded", "failed") and r.get("ended_at")]
-        if runs and runs[0]["outcome"] == "failed":
-            failed = []
-            for run in runs:
-                if run["outcome"] != "failed":
-                    break
-                failed.append(run)
-            since = at(failed[-1]["ended_at"])
-            if not since:
-                return unknown
-            return f"Phone alert: failing since {since}" + (" or earlier" if len(failed) == len(runs) else "")
-        if found["stale"]:
-            good = at(found.get("last_succeeded_at"))
-            return f"Phone alert: stale, {'last good run ' + good if good else 'no good run recorded'}"
-        checked = at(runs[0]["ended_at"]) if runs else None
-        return f"Phone alert: working, last checked {checked}" if checked else unknown
+        stale = row["stale"]
+        # newest first
+        runs = [(r["outcome"], instant(r["ended_at"])) for r in row["runs"]]
+        if type(stale) is not bool or any(o not in RUN_OUTCOMES or not t for o, t in runs):
+            return PHONE_ALERT_UNKNOWN
+        last_good = instant(row.get("last_succeeded_at"))
     except (KeyError, TypeError, AttributeError):
-        return unknown
+        return PHONE_ALERT_UNKNOWN
+    decided = [o for o, _ in runs if o != "cancelled"]
+    if decided and decided[0] == "failed":
+        return "Phone alert: failing, " + (f"last good run {at(last_good)}" if last_good else "no good run recorded")
+    if stale:
+        return "Phone alert: stale, " + (f"last good run {at(last_good)}" if last_good else "no good run recorded")
+    # a cancelled run takes a failed run's place in what marvel keeps, so one above the newest
+    # success can hide a failure
+    if not runs or runs[0][0] != "succeeded":
+        return PHONE_ALERT_UNKNOWN
+    ran = runs[0][1]
+    age = instant(t_now) - ran
+    if age < datetime.timedelta(0):
+        return PHONE_ALERT_UNKNOWN
+    if age > datetime.timedelta(days=1):
+        return f"Phone alert: stale, last good run {at(ran)}"
+    return f"Phone alert: working, last run {at(ran)}"
 
 
 def status_page_text():
@@ -3962,7 +3979,7 @@ def status_page_text():
     whole = sources == 1 + desk and not asked[1]
     waiting = str(count) if whole else f"at least {count}" if sources else "not read"
 
-    alert = phone_alert_line()
+    alert = phone_alert_line(t_now)
     out = [[f"Checked at {local_text(t_now)}. If that is more than two hours ago, this page has stopped.",
             f"<!-- made: {t_now} -->"],
            [f"Features in progress: {in_progress}. Recorded decisions waiting: {waiting}."]]

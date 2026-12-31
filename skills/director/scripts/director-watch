@@ -27,11 +27,11 @@ DIRECTOR_WATCH_EXPIRY_DROP_MINUTES of observed time.
 
 The server setting must be https, or http on a loopback address. Redirects are not followed.
 
-Once a day a run also tests the path to the push server, after the reading and the sends: a TLS handshake that
+Once a day, and at once when the server setting changes, a run also tests the path to the push server, after the reading and the sends: a TLS handshake that
 checks the certificate (a TCP connection for loopback http), then a close. Nothing is sent, so no phone rings, and
 a good test does not prove that a push would arrive. The test takes at most ten seconds and goes direct, not
-through a proxy. A failed one is recorded as "probe-failed" and tried again on every run; from the third failure
-in a row the run exits 1, so the scheduler shows it.
+through a proxy. The ten seconds cover the name lookup and all of the server's addresses together. A failed test is
+recorded as "probe-failed", the run exits 1 so the scheduler shows it, and every run tries again until one is good.
 
 The topic is the only secret: anyone who has it can read and write it. It is kept in a file only its owner can
 read, and is never printed by run, logged or recorded.
@@ -42,11 +42,12 @@ Settings (environment): DIRECTOR_WATCH_ROSTER (~/.director/bin/director-mcp), DI
 DIRECTOR_WATCH_INTERVAL (seconds between runs, 300), DIRECTOR_WATCH_STALL_MINUTES (30),
 DIRECTOR_WATCH_BUS_MINUTES (15), DIRECTOR_WATCH_UNWELL_MINUTES (60), DIRECTOR_WATCH_RECOVER_MINUTES (10),
 DIRECTOR_WATCH_EXPIRY_DROP_MINUTES (180), DIRECTOR_WATCH_LOG_BYTES (5000000), DIRECTOR_WATCH_WARN_DAYS (3), DIRECTOR_WATCH_NOW (epoch seconds, for tests),
-TZ (the zone shown). Exit 0; 1 when a push failed, the path test has failed three times in a row, the topic file is unusable or the reader could not take a reading for a reason on
+TZ (the zone shown). Exit 0; 1 when a push failed, the path test failed, the topic file is unusable or the reader could not take a reading for a reason on
 its own host; 2 for a usage error.
 """
 import datetime
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -68,7 +69,6 @@ TOPIC_RE = re.compile(r"[A-Za-z0-9_-]{32,64}\Z")
 LOGIN_WARNING = "director's login expires at "
 PROBE_EVERY = 86400
 PROBE_SECONDS = 10
-PROBE_FAILURES = 3
 
 
 def setting(name, default):
@@ -317,10 +317,11 @@ def connect(server, plain, result):
 
 
 def probe(sdir, spath, state, now, server, plain):
-    """Test the path to the push server when a test is due. 1 when it has failed too often in a row."""
+    """Test the path to the push server when a test is due. 1 when the test failed."""
+    tested = hashlib.sha256(server.encode()).hexdigest()
     seen = state.get("probe") or {}
-    good, failures = seen.get("good"), seen.get("failures", 0)
-    if not failures and good is not None and 0 <= now - good < PROBE_EVERY:
+    good = seen.get("good")
+    if good is not None and seen.get("server") == tested and 0 <= now - good < PROBE_EVERY:
         return 0
     result = []
     # a thread, because a name lookup has no time limit of its own
@@ -329,14 +330,13 @@ def probe(sdir, spath, state, now, server, plain):
     thread.join(PROBE_SECONDS)
     why = result[0] if result else "TimeoutError"
     if why is None:
-        state["probe"] = {"good": now, "failures": 0}
+        state["probe"] = {"good": now, "server": tested}
     else:
-        failures += 1
-        state["probe"] = {"good": good, "failures": failures}
-        record(sdir, now, "probe-failed", error=why, failures=failures)
-        say("the push server could not be reached (%s); %d in a row" % (why, failures))
+        state.pop("probe", None)  # no good test stands, so the next run tests again
+        record(sdir, now, "probe-failed", error=why)
+        say("the push server could not be reached (%s)" % why)
     save_state(spath, state)
-    return 1 if why and failures >= PROBE_FAILURES else 0
+    return 1 if why else 0
 
 
 def run():
