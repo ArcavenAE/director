@@ -159,8 +159,9 @@ moves it. A closed monitor port, a timeout or an unreadable reply reads as not
 connected and gives no warning, so a host without the tier casts as before.
 
 A supervisor that does hold a global address gets one startup duty after the
-ruling 84 echo: call `wait_for_message` once, and report a bus error from it to
-`global://director` as a reach failure. It sends no reach test; its first real
+ruling 84 echo: call `wait_for_message` once. An error from it, or a
+`global_warning` that the global inbox could not be read, is a reach failure:
+report it on this cluster and to the director by any path you have. It sends no reach test; its first real
 message is the test. It never gates routing.
 
 ## Cast preconditions (wardrobe `recommended-shape.md` 4.12), state at S0

@@ -2190,7 +2190,9 @@ fi
 note_missing() { # what the startup note lacks, or carries and should not
   local miss=""
   grep -q "call wait_for_message once" "$root/out/claude.args"            || miss+=" wait-once"
-  grep -q "bus error from it to global://director as a reach failure" "$root/out/claude.args" || miss+=" bus-error-report"
+  grep -q "An error from it, or" "$root/out/claude.args"                   || miss+=" error"
+  grep -q "a global_warning that the global inbox could not be read, is a reach failure" "$root/out/claude.args" || miss+=" global-warning"
+  grep -q "by any path you have" "$root/out/claude.args"                 || miss+=" any-path"
   grep -q "Send no reach test" "$root/out/claude.args"                    || miss+=" no-test"
   grep -q "send one reach test" "$root/out/claude.args"                   && miss+=" still-sends-a-test"
   printf '%s' "$miss"

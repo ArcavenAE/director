@@ -524,7 +524,7 @@ fi
 # its first real message is the test. One wait keeps a broken bus visible. It
 # is a duty, not a gate on routing.
 if [[ "$GROLE" == supervisor && -n "$GLOBAL_ADDR" ]]; then
-  startup_note="After the ruling 84 echo, as a startup duty: call wait_for_message once, and report a bus error from it to global://director as a reach failure. Send no reach test (director#180)."
+  startup_note="After the ruling 84 echo, as a startup duty: call wait_for_message once. An error from it, or a global_warning that the global inbox could not be read, is a reach failure: report it on this cluster and to the director by any path you have. Send no reach test (director#180)."
 fi
 
 mcp_json="$(printf '{"mcpServers":{"director":{"command":"%s","env":{"DIRECTOR_AGENT_ID":"%s","DIRECTOR_ROLE":"%s","DIRECTOR_TEAM":"%s","DIRECTOR_WORKSPACE":"%s","NATS_URL":"%s"%s%s%s}}}}' \
