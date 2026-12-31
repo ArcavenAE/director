@@ -124,6 +124,17 @@ answer fine 2026-11-12T13:00:00Z succeeded@2026-11-12T13:00:00Z
 P="$root/alert-future.md"; render "$P"
 whole "a good run in the future reads as not known" "Phone alert: not known" "$P"
 
+# the two hosts' clocks differ a little: a run up to five minutes ahead of the page still counts
+alert_state alert-ahead; alert_set
+answer fine 2026-11-12T12:05:00Z succeeded@2026-11-12T12:05:00Z
+P="$root/alert-ahead.md"; render "$P"
+whole "a run five minutes ahead of the page is working" "Phone alert: working, last run 2026-11-12 13:05 CET" "$P"
+
+alert_state alert-too-far; alert_set
+answer fine 2026-11-12T12:05:01Z succeeded@2026-11-12T12:05:01Z
+P="$root/alert-too-far.md"; render "$P"
+whole "a run more than five minutes ahead is not known" "Phone alert: not known" "$P"
+
 # odd NAME JSON: a reply whose Schedules are JSON reads as not known.
 odd() { alert_state "$1"; alert_set
   printf 'team home/night\n{"Schedules": %s}\n' "$2" >"$DIRECTOR_STATE/marvel.out"
