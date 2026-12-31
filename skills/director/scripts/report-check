@@ -13,7 +13,7 @@ stands alone. A bold label before a sentence or in a bullet starts nothing, so a
 is one section. A section that is one line of eight words or fewer with no id and no known name is an
 acknowledgement and is not counted. Ids are read item by item: a paragraph or a top-level list item,
 where a paragraph that opens with I, It, This, That, These, Those, They, We or You joins the one above.
-Code blocks are skipped. This is not a language parser: it will miss some and flag some that read well.
+Under a heading, a last line or closing bracket that holds only ids,\nafter 'Refs:' or the like if any, is clean: that is where the message form puts them.\nCode blocks are skipped. This is not a language parser: it will miss some and flag some that read well.
 
 Known names, matched as whole words in any case: project, name and also of each [[feature]] in
 $DIRECTOR_STATE/features.toml, and each line of $DIRECTOR_STATE/repo-names.txt. With neither, only
@@ -39,6 +39,10 @@ HEADING = re.compile(r"^\s*(#{1,6}\s+\S.*|\*\*[^*]+\*\*:?)\s*$")
 BULLET = re.compile(r"^([-*+]|\d+[.)])\s+")
 CONTINUES = re.compile(r"^\*{0,2}(I|It|This|That|These|Those|They|We|You)(?=[\s,'\u2019])")
 ACK_WORDS = 8
+ID_LIST = r"%s(?:[ \t]*(?:[,;/&|]|\band\b)[ \t]*%s)*" % (ID.pattern, ID.pattern)
+REFS = r"(?:(?:References?|Refs?|Ids?)\b:?[ \t]*)?"
+# A line, or a closing bracket, that holds nothing but ids: the message form puts ids there.
+ID_TAIL = re.compile(r"(?:(?:^|\n)[ \t]*(?:[-*+] )?%s%s|\([ \t]*%s%s[ \t]*\))[ \t]*\.?\s*\Z" % (REFS, ID_LIST, REFS, ID_LIST))
 
 
 def state(name):
@@ -174,12 +178,17 @@ def check(text, every, features):
     for n, section in enumerate(parts, 1):
         if any_name and not any(any_name.search(body) for _, _, body in section):
             warn(n, section[0][1], section[0][2], "name")
-    for it in items(text):
+    all_items = items(text)
+    for i, it in enumerate(all_items):
         if feature and (feature.search(it["head"]) or feature.search(it["lead"])):
             continue
         n = sum(1 for section in parts if section[0][1] <= it["line"])
+        body = it["text"]
+        ends_section = i + 1 == len(all_items) or any(it["line"] < s[0][1] <= all_items[i + 1]["line"] for s in parts)
+        if ends_section and n and parts[n - 1][0][0] == "heading":
+            body = ID_TAIL.sub("", body)
         seen = set()
-        for sentence in re.split(r"(?<=[.?!])\s+(?=\S)|\n", it["text"]):
+        for sentence in re.split(r"(?<=[.?!])\s+(?=\S)|\n", body):
             for m in ID.finditer(sentence):
                 if m.group(1) not in seen and not named_id(sentence, m, feature):
                     seen.add(m.group(1))
