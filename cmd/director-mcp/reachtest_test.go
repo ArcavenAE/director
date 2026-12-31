@@ -289,3 +289,67 @@ func TestAReachTestIsTriedOnceAndThenIsOrdinaryMail(t *testing.T) {
 		t.Errorf("read %q, want t1 as ordinary mail", id)
 	}
 }
+
+// One message held unacked keeps the ack floor low, so the tests drained after
+// it are still listed above the floor and must not be taken off a second time.
+func TestOrdinaryMailRaisesTheCountPastDrainedTests(t *testing.T) {
+	r := newReachRig(t)
+	b := r.seat(t, roleDirector)
+	r.send(t, b, "m1", "REQUEST", reachSender, nil)
+	held, err := b.global.cons().FetchNoWait(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range held.Messages() {
+	}
+	r.send(t, b, "t1", "REQUEST", reachSender, marked)
+	r.send(t, b, "t2", "REQUEST", reachSender, marked)
+	if id := r.read(t, b); id != "" {
+		t.Fatalf("read %q, want the tests answered and skipped", id)
+	}
+	before := tick(t, r, b)
+	r.send(t, b, "m3", "REQUEST", reachSender, nil)
+	if after := tick(t, r, b); before != 1 || after != 2 {
+		t.Errorf("the count went %d to %d, want 1 to 2", before, after)
+	}
+}
+
+// A guard: an ack and an arrival between two polls, nothing held.
+func TestTheCountAfterAnAckAndAnArrivalKeepsTheNewMail(t *testing.T) {
+	r := newReachRig(t)
+	b := r.seat(t, roleDirector)
+	r.send(t, b, "m1", "REQUEST", reachSender, nil)
+	r.send(t, b, "t1", "REQUEST", reachSender, marked)
+	tick(t, r, b)
+	if first, second := r.read(t, b), r.read(t, b); first != "m1" || second != "" {
+		t.Fatalf("read %q then %q, want m1 then nothing", first, second)
+	}
+	r.send(t, b, "m2", "REQUEST", reachSender, nil)
+	if n := tick(t, r, b); n != 1 {
+		t.Errorf("the tick counts %d waiting, want 1", n)
+	}
+}
+
+func TestAReachTestMetAfterTheDeadlineIsTriedAgain(t *testing.T) {
+	r := newReachRig(t)
+	b := r.seat(t, roleDirector)
+	r.send(t, b, "t1", "REQUEST", reachSender, marked)
+	ended, cancel := context.WithCancel(r.ctx)
+	cancel()
+	b.global.reach.answer(ended, b.global, &Envelope{MessageID: "t1", ReachTest: true, Performative: "REQUEST",
+		Sender: Sender{AgentID: "sup-g1", Instance: reachSender}})
+	tick(t, r, b)
+	if n := len(r.answers(t)); n != 1 {
+		t.Errorf("%d answers, want 1", n)
+	}
+}
+
+func TestAnsweredReachTestsAreNotReportedAsFilterDrops(t *testing.T) {
+	r := newReachRig(t)
+	b := r.seat(t, roleDirector)
+	r.send(t, b, "t1", "REQUEST", reachSender, marked)
+	r.read(t, b)
+	if got := b.forFilterSummary()["dropped"]; got != int64(0) {
+		t.Errorf("for_filter dropped = %v, want 0", got)
+	}
+}
