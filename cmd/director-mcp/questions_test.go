@@ -767,3 +767,48 @@ func TestQuestionsRepeats(t *testing.T) {
 		}
 	}
 }
+
+func TestQuestionsLaterImportOrder(t *testing.T) {
+	s := testQStore(t)
+	closed := func(text string) string { return `{"event":"closed","id":"Q-1","text":"` + text + `"}` }
+	if _, err := qImport(t, s, closed("b")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := qImport(t, s, closed("a"), closed("b"))
+	if err != nil || r.Closed != 0 || !slices.Equal(r.ClosedAgain, []string{"Q-1"}) || strings.Contains(qRead(t, s), `"reason":"a"`) {
+		t.Errorf("an older line above the imported one: %+v, %v; %s", r, err, qRead(t, s))
+	}
+}
+
+func TestQuestionsNewDirSyncBounded(t *testing.T) {
+	root := t.TempDir()
+	s := newQStore(filepath.Join(root, "seat"), qWriter{Agent: "a"})
+	s.writeWait = 100 * time.Millisecond
+	release, done := make(chan struct{}), make(chan error, 1)
+	s.syncFile = func(f *os.File) error {
+		if f.Name() == root {
+			<-release
+		}
+		return f.Sync()
+	}
+	go func() {
+		_, err := s.record(recordInput{Op: "o", Text: "t"})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "not confirmed") {
+			t.Errorf("err = %v", err)
+		}
+		close(release)
+	case <-time.After(3 * time.Second):
+		t.Error("a stuck sync of the parent holds the write with no limit")
+		close(release)
+		<-done
+	}
+	// wait for the first write to drop the lock before the folder is removed
+	s.lockWait, s.writeWait = 5*time.Second, 5*time.Second
+	if _, err := s.record(recordInput{Op: "o", Text: "t"}); err != nil {
+		t.Errorf("retry: %v", err)
+	}
+}
