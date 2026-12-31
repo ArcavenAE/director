@@ -81,7 +81,7 @@ func toolCatalog(gcfg *globalConfig, cueOn bool) []toolDef {
 				"type": "object",
 				"properties": map[string]any{
 					"timeout_seconds": map[string]any{"type": "integer", "description": "how long to wait when nothing is already waiting (default 30, max 120)"},
-					"max":             map[string]any{"type": "integer", "description": "most messages to return in one call (default 1, max 50). Above 1, waiting messages return at once, oldest first."},
+					"max":             map[string]any{"type": "integer", "description": "most messages to return in one call (default 1, max 50). Above 1, waiting messages return at once, oldest first. On a seat with the strict hold (DIRECTOR_CUE_STRICT=1), a call with no max returns everything waiting that fits, and remaining says what is left."},
 				},
 			},
 		},
@@ -409,17 +409,25 @@ func toolSend(ctx context.Context, bus *Bus, raw json.RawMessage) (any, error) {
 type waitArgs struct {
 	TimeoutSeconds int `json:"timeout_seconds"`
 	Max            int `json:"max"`
+	// MaxUnset records that the caller named no max.
+	MaxUnset bool `json:"-"`
 }
 
 func parseWaitArgs(raw json.RawMessage) waitArgs {
 	var a waitArgs
 	_ = json.Unmarshal(raw, &a)
+	// Presence, not value: an explicit 0 or -1 is a max, and means one.
+	// A max of any type, null included, was named.
+	var named map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &named)
 	if a.TimeoutSeconds <= 0 {
 		a.TimeoutSeconds = 30
 	}
 	if a.TimeoutSeconds > 120 {
 		a.TimeoutSeconds = 120
 	}
+	_, maxNamed := named["max"]
+	a.MaxUnset = !maxNamed
 	if a.Max <= 0 {
 		a.Max = 1
 	}
@@ -514,12 +522,21 @@ func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (result any, e
 	}()
 	ctx = context.WithValue(ctx, lookedByCaller{}, true)
 	a := parseWaitArgs(raw)
+	// Under the strict rule held mail must not stay behind: a wait that names
+	// no max returns everything waiting, in the batch shape.
+	everything := a.MaxUnset && bus.strictDrain
+	if everything {
+		a.Max = maxDrain
+	}
 	// Mail whose reply nobody read (a late cancel) comes back first.
 	if items := bus.takeReturned(a.Max); len(items) > 0 {
 		if al := ackLaterFrom(ctx); al != nil {
 			al.carry(items)
 		}
 		return returnedResult(ctx, bus, a, items), nil
+	}
+	if everything {
+		return toolWaitAll(ctx, bus, a)
 	}
 	if a.Max > 1 {
 		return toolWaitBatch(ctx, bus, a)
@@ -579,6 +596,7 @@ func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (result any, e
 		out["tier"] = res.Tier
 		// Inherited mail is read outside res; its tier was read all the same.
 		res.Polled.note(res.Tier)
+		bus.addHeld(out, []drained{{Env: res.Env, Tier: res.Tier, Seq: res.Seq}})
 		if bus.handled != nil {
 			// The handled mode needs the sequence to record the message.
 			out["sequence"] = res.Seq
@@ -625,6 +643,7 @@ func returnedResult(ctx context.Context, bus *Bus, a waitArgs, items []drained) 
 		if line := bus.tierDrain(items, discarded); line != "" {
 			out["fact_line"] = line
 		}
+		bus.addHeld(out, items)
 		return out
 	}
 	out := map[string]any{
@@ -645,6 +664,11 @@ func toolWaitBatch(ctx context.Context, bus *Bus, a waitArgs) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return batchResultOf(ctx, bus, res)
+}
+
+// batchResultOf shapes what a batch drain returned.
+func batchResultOf(ctx context.Context, bus *Bus, res batchResult) (any, error) {
 	items := res.Items
 	if items == nil {
 		items = []drained{}
@@ -666,6 +690,7 @@ func toolWaitBatch(ctx context.Context, bus *Bus, a waitArgs) (any, error) {
 	if line != "" {
 		out["fact_line"] = line
 	}
+	bus.addHeld(out, items)
 	if len(items) == 0 {
 		out["note"] = "no message within the window; this is silence, not failure"
 		if e := bus.expiredUnread(ctx); e != "" {

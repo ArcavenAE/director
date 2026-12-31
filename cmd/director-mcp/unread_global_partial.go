@@ -186,7 +186,7 @@ func selfReportedReports(reads []keyRead, now time.Time) []unreadReport {
 		case self.age == nil:
 			seat.AgeState = ageStateAgeUnreadable
 		default:
-			seat.OverBound = *self.age > pendingAgeBound.Seconds() && (!haveD || d > 0)
+			seat.OverBound = *self.age > boundFor(self.hold, pendingAgeBound).Seconds() && (!haveD || d > 0)
 		}
 		byCluster[cluster] = append(byCluster[cluster], seat)
 	}
