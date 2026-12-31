@@ -170,6 +170,8 @@ install_skill_script "$SRC/skills/director/scripts/introspect" "$DIRECTOR_HOME/b
 install_skill_script "$SRC/skills/director/scripts/unattached" "$DIRECTOR_HOME/bin/unattached"
 # never-polled lists seats that connected and never called wait_for_message (read-only); the sweep runs it after unattached.
 install_skill_script "$SRC/skills/director/scripts/never-polled" "$DIRECTOR_HOME/bin/never-polled"
+# status-publish puts the `dws status-page` output into one private issue; it runs dws from beside itself.
+install_skill_script "$SRC/skills/director/scripts/status-publish" "$DIRECTOR_HOME/bin/status-publish"
 # composer-check looks at a pane before an inject that ends in Enter; standing-hook prints the drain age before each answer.
 # SKILL.md tells the session to run both by name, so a host without them cannot follow it.
 install_skill_script "$SRC/skills/director/scripts/composer-check" "$DIRECTOR_HOME/bin/composer-check"
