@@ -3581,7 +3581,8 @@ def cmd_page(a):
 # from Desk cards while the snapshot is inside its age limit (DIRECTOR_DESK=0 leaves the Desk out). A source that cannot be read is named,
 # never shown as "none". Decisions overdue or due within two days come first and in full; the rest are
 # one line each. Both are in order of the earliest date in reply_by or "Re-check by", undated last. A date
-# field with text that cannot be read puts its decision among the due ones, with a warning. Entries are separated by blank lines, which status-publish relies on.
+# field with text that cannot be read, or that names a near time or a loose clock time beside its date,
+# puts its decision among the due ones, with a warning. Entries are separated by blank lines, which status-publish relies on.
 FEATURES = os.path.join(STATE, "features.toml")
 DESK_CARDS = os.path.join(STATE, "desk", "cards.jsonl")
 CARD_BATCHES = os.path.join(STATE, "card-ingest")
@@ -3842,10 +3843,29 @@ def shown_date(value):
     return md(DATE_TEXT.sub(local, str(value)))
 
 
-def unread_warnings(fields):
-    """A line for each (name, value) that holds text in which no date can be read."""
-    return [f"No readable date in `{name}`, so it is listed as due."
-            for name, v in fields if str(v or "").strip() and not due_key(v)]
+# Words and clock times that can mean today. KNOWN LIMIT: near-time wording outside this list is not caught.
+NEAR_TIME = re.compile(r"(?i)\b(today|tonight|tomorrow|now|noon|midnight|asap|monday|tuesday|wednesday|thursday"
+                       r"|friday|saturday|sunday)\b|(?<![\d:])\d\d:\d\d(?!\d)")
+# A date with any clock time that directly follows it.
+DATE_AND_CLOCK = re.compile(r"(?<!\d)(\d{4}-\d\d-\d\d)(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?")
+
+
+def near_time(value):
+    """True when the text left after its readable dates are taken out names a near time."""
+    return bool(NEAR_TIME.search(DATE_AND_CLOCK.sub(lambda m: " " if due_key(m[1]) else m[0], str(value))))
+
+
+def due_warnings(fields):
+    """A line for each (name, value) that puts its decision among the due whatever its dates say."""
+    out = []
+    for name, v in fields:
+        if not str(v or "").strip():
+            continue
+        if not due_key(v):
+            out.append(f"No readable date in `{name}`, so it is listed as due.")
+        elif near_time(v):
+            out.append(f"A near time stands beside the date in `{name}`, so it is listed as due.")
+    return out
 
 
 def due_key(value):
@@ -3881,7 +3901,7 @@ def status_page_text():
     rows, torn = fold()
     features, features_why, stray = status_features()
 
-    decisions = []  # (due key or None, the entry in full, the entry as one line, a date not read)
+    decisions = []  # (due key or None, the entry in full, the entry as one line, listed as due by a warning)
     asked = status_questions()
     times = question_times()
     for q in asked[0] if asked else []:
@@ -3905,7 +3925,7 @@ def status_page_text():
         lines.append(f"{label}: {local_time(since, '%Y-%m-%d %H:%M %Z')}" if since else f"Waiting since: {NOT_RECORDED}")
         keys = (due_key(got(name) or "") for name in ("reply_by", "valid_until"))
         key = min((k for k in keys if k), default=None)
-        warn = unread_warnings((name, got(name)) for name in ("reply_by", "valid_until"))
+        warn = due_warnings((name, got(name)) for name in ("reply_by", "valid_until"))
         lines[1:1] = warn
         one = due_line(head, q.get("text") or "text not recorded here", ident, key, got("reply_by"))
         decisions.append((key, lines, one, bool(warn)))
@@ -3938,7 +3958,7 @@ def status_page_text():
                     f"Recommendation: {md(data.get('rec') or NOT_RECORDED)}",
                     f"If you do nothing: nothing happens on its own{expiry}.",
                     f"Waiting since: {said_time(data.get('opened')) if data.get('opened') else NOT_RECORDED}"]
-            warn = unread_warnings([("expiry", data.get("expiry"))])
+            warn = due_warnings([("expiry", data.get("expiry"))])
             full[1:1] = warn
             one = due_line(head, data["question"], f"Desk card {md(card)}", key)
             decisions.append((key, full, one, bool(warn)))
@@ -3955,12 +3975,13 @@ def status_page_text():
         except (OSError, ValueError, KeyError, TypeError):
             blocks.append(["not read: desk-snapshot.json"])
     # Due within two days first and in full; the rest one line each, undated last. A date that is there
-    # and cannot be read may be today, so its decision is due, ahead of the others.
+    # and cannot be read, or names a near time beside its date, may be today, so its decision is due, ahead of the
+    # others.
     limit = local_day(instant(t_now)) + datetime.timedelta(days=2)
-    decisions.sort(key=lambda d: (0,) if d[3] else (1, d[0] is None, d[0] or ()))  # unread: record order
+    decisions.sort(key=lambda d: (0,) if d[3] else (1, d[0] is None, d[0] or ()))  # warned: record order
     due, later = [], []
-    for key, full, one, unread_date in decisions:
-        if unread_date or (key and key[0] <= limit):
+    for key, full, one, warned in decisions:
+        if warned or (key and key[0] <= limit):
             due.append(full)
         else:
             later.append(one)
