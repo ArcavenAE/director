@@ -3855,21 +3855,30 @@ def phone_alert_row(table):
 
 def phone_alert_line(t_now):
     """The page's line about the phone alert, or None when there is no profile or no [phone_alert]
-    table. "working" needs a good run inside the last day; the run itself fails without a good test."""
+    table. A profile that cannot be parsed counts as having one if it says phone_alert. "working" needs a good run inside the last day; the run itself fails without a good test."""
     try:
         names = profile_names()
         path = names["find_file"](None)[0]
-        if path is None or not os.path.lexists(path):
+        if path is None:
             return None
+        try:
+            os.lstat(path)  # only a true "not found" means no profile; a broken link is one
+        except FileNotFoundError:
+            return None
+        with open(path, "rb") as fh:
+            text = fh.read()
+    except Exception:
+        return PHONE_ALERT_UNKNOWN
+    try:
         data = names["load"](None)[0]
-        if data is None:
-            return PHONE_ALERT_UNKNOWN
-        table = data.get("phone_alert")
-        if table is None:
-            return None
-        if names["validate_phone_alert"](table):
-            return PHONE_ALERT_UNKNOWN
-    except Exception:  # an old python3 has no TOML reader: the profile may hold the table
+    except Exception:  # an old python3 has no TOML reader
+        data = None
+    if data is None:
+        return PHONE_ALERT_UNKNOWN if b"phone_alert" in text else None
+    table = data.get("phone_alert")
+    if table is None:
+        return None
+    if names["validate_phone_alert"](table):
         return PHONE_ALERT_UNKNOWN
     row = phone_alert_row(table)
     if row is None:
@@ -3883,6 +3892,8 @@ def phone_alert_line(t_now):
         # newest first
         runs = [(r["outcome"], instant(r["ended_at"])) for r in row["runs"]]
         if type(stale) is not bool or any(o not in RUN_OUTCOMES or not t for o, t in runs):
+            return PHONE_ALERT_UNKNOWN
+        if any(newer[1] < older[1] for newer, older in zip(runs, runs[1:])):
             return PHONE_ALERT_UNKNOWN
         last_good = instant(row.get("last_succeeded_at"))
     except (KeyError, TypeError, AttributeError):

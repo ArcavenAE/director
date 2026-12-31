@@ -42,7 +42,7 @@ Settings (environment): DIRECTOR_WATCH_ROSTER (~/.director/bin/director-mcp), DI
 DIRECTOR_WATCH_INTERVAL (seconds between runs, 300), DIRECTOR_WATCH_STALL_MINUTES (30),
 DIRECTOR_WATCH_BUS_MINUTES (15), DIRECTOR_WATCH_UNWELL_MINUTES (60), DIRECTOR_WATCH_RECOVER_MINUTES (10),
 DIRECTOR_WATCH_EXPIRY_DROP_MINUTES (180), DIRECTOR_WATCH_LOG_BYTES (5000000), DIRECTOR_WATCH_WARN_DAYS (3), DIRECTOR_WATCH_NOW (epoch seconds, for tests),
-TZ (the zone shown). Exit 0; 1 when a push failed, the path test failed, the topic file is unusable or the reader could not take a reading for a reason on
+TZ (the zone shown). Exit 0; 1 when a push failed, the path test failed, another run held the lock, the topic file is unusable or the reader could not take a reading for a reason on
 its own host; 2 for a usage error.
 """
 import datetime
@@ -348,7 +348,7 @@ def run():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             record(sdir, now, "locked", trim=False)
-            return 0
+            return 1  # nothing was tested, so the run must not count as a good one
         return reading(sdir, now)
 
 
