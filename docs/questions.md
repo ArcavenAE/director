@@ -5,6 +5,8 @@ an open question stays in view until something closes it. It is off unless the
 shim starts with `DIRECTOR_QUESTIONS=1`. Unset, the tools are not offered and
 nothing is written.
 
+This page is the authority on the format of the file.
+
 ## Where it is
 
 `questions.jsonl` in the seat's state directory: the directory the seat keeps
