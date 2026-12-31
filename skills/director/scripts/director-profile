@@ -34,7 +34,8 @@ three watch lists, intakes_since and roster_since.
 
 Four optional top-level keys set how director-session launches the director:
 compact_window (a whole number of tokens, 100000 to 1000000), cue_hold_seconds (a whole
-number of seconds, 30 to 86400), cue_strict and questions (true or false).
+number of seconds, 30 to 86400), cue_strict and questions (true or false). cue_hold_seconds
+and cue_strict work only with the class-aware cue on.
 launch-env judges only these: exit 4 names the first bad one, exit 3 says the file could
 not be read, and each is one line.
 
@@ -46,7 +47,8 @@ The last part ends on one line that repeats the counts; a text past PARTS parts 
 Paths in handoff, rules_text, doc_domain and write_domain expand ~ and
 $DIRECTOR_STATE only; a relative path is relative to the profile file's directory.
 
-Exit: 0 ok, 1 a refusal, 2 usage or an interpreter that is too old.
+Exit: 0 ok, 1 a refusal, 2 usage or an interpreter that is too old; launch-env also
+returns 3 (the profile cannot be read) and 4 (a bad value).
 
 This file is parsed by every python3 a host may have, so it uses no syntax newer
 than 3.9 before the version check, and the whole file keeps to that.

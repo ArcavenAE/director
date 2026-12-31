@@ -109,8 +109,11 @@ For the director's session, `director-session` can set these from your operating
 (top-level keys): `cue_hold_seconds` (30 to 86400) for `DIRECTOR_CUE_HOLD_SECONDS`, `cue_strict`
 (`true` or `false`) for `DIRECTOR_CUE_STRICT`, `questions` (`true` or `false`) for
 `DIRECTOR_QUESTIONS`, and `compact_window` (100000 to 1000000 tokens) for how full the context
-gets before Claude Code compacts it. A variable already set in the shell wins, and a value
-outside these limits stops the launch.
+gets before Claude Code compacts it. A variable already set in the shell wins (except one equal to what the last director
+launch set, which only a shell inside that Claude process holds, and which is dropped), and a
+value outside these limits stops the launch. A `CLAUDE_CODE_AUTO_COMPACT_WINDOW` already in the
+shell is not such a variable: `compact_window` replaces it, and the launcher says so.
+`cue_hold_seconds` and `cue_strict` work only with the class-aware cue on.
 
 The presence watch. Off unless `DIRECTOR_PRESENCE_WATCH` is `1` and the seat holds the
 global director role; with it on the shim offers `cancel_held` and holds some global

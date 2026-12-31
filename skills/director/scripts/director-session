@@ -97,7 +97,9 @@
 #   questions         DIRECTOR_QUESTIONS
 # Limits are in docs/shim-reference.md, and a value outside them stops the launch with
 # one line (director-profile check finds it too). A DIRECTOR_* variable already set in
-# the shell, even to nothing, wins over its key, and the launcher says so. With no key
+# the shell, even to nothing, wins over its key, and the launcher says so, except a
+# value equal to the one the last director launch set, which counts as that launch's
+# and is dropped (only a shell inside that Claude process can hold it). With no key
 # set nothing changes. In the default mode the shim gets them from this shell, so an
 # env value in your own server entry in the Claude config still replaces them.
 #
@@ -298,7 +300,7 @@ profile_settings() {
   tool="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/director-profile"
   out="$(python3 -I "$tool" launch-env 2>&1)" || rc=$?
   if [[ $rc -eq 4 ]]; then
-    echo "director-session: refusing the operating profile: ${out##*director-profile: }" >&2
+    echo "director-session: refusing the operating profile: ${out#*director-profile: }" >&2
     exit 1
   fi
   if [[ $rc -ne 0 ]]; then
@@ -357,7 +359,7 @@ if [[ $marvel_role -eq 0 && ( -z "$own_id" || "$own_id" == director ) ]]; then
       exit 1
     fi
     if [[ -n "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" && "$CLAUDE_CODE_AUTO_COMPACT_WINDOW" != "$DIRECTOR_AUTO_COMPACT_WINDOW" ]]; then
-      echo "director-session: DIRECTOR_AUTO_COMPACT_WINDOW replaces the CLAUDE_CODE_AUTO_COMPACT_WINDOW already in the environment" >&2
+      echo "director-session: $compact_from replaces the CLAUDE_CODE_AUTO_COMPACT_WINDOW already in the environment" >&2
     fi
     export CLAUDE_CODE_AUTO_COMPACT_WINDOW="$DIRECTOR_AUTO_COMPACT_WINDOW" DIRECTOR_AUTO_COMPACT_SET="$DIRECTOR_AUTO_COMPACT_WINDOW"
     echo "director-session: compaction size for this session: $DIRECTOR_AUTO_COMPACT_WINDOW tokens ($compact_from)" >&2
