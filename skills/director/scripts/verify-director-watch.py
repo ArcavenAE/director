@@ -203,6 +203,21 @@ class WatchCase(unittest.TestCase):
         self.ticks(1)
         self.assertEqual(len(self.pushed()), 2, "no recovery after 10 good minutes: %r" % self.pushed())
 
+    def test_a_good_reading_clears_a_stall_that_was_not_pushed(self):
+        for _ in range(3):
+            self.bus("stalled")
+            self.ticks(5)  # 20 minutes
+            self.bus("live")
+            self.tick()
+        self.assertEqual(self.pushed(), [], "separate short stalls were added into one outage")
+        self.bus("stalled")
+        self.tick()
+        began = self.now
+        self.ticks(6)
+        import datetime
+        since = datetime.datetime.fromtimestamp(began, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        self.assertEqual(self.pushed(), ["director has not read its mail since " + since])
+
     def test_expiry_is_dropped_after_three_hours_of_rows_without_it(self):
         self.bus("live", expiry="2027-01-19T08:00:00Z")  # four days ahead
         self.tick()
