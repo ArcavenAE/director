@@ -45,11 +45,17 @@ Every line carries:
 | `schema` | yes | format number, now 1 |
 | `event` | yes | what happened, below |
 | `at` | written lines | RFC 3339 time, UTC |
-| `by` | written lines | who wrote it: `agent_id`, `instance`, `cluster` (empty when no cluster is set) |
+| `by` | written lines | who wrote it, below |
+
+`by` is taken from the writer's own environment, never from the caller's
+arguments: `agent_id`, `instance`, `cluster` (empty when no cluster is set). A
+write by the subcommand has no shim: it carries `via: "cli"`, and its
+`instance` is one made for that process.
 
 Events. `record`, `revise`, `close`, `reopen` and `baseline` are written by the
 tools and the subcommand. `open`, `cancel`, `ack`, `reply` and `run` are for
-rows taken from mail; a reader handles them, and nothing writes them yet.
+rows taken from mail; a reader handles them, and nothing writes them yet. The
+names `claim` and `release` are reserved: nothing writes them now.
 
 | event | required | optional |
 |---|---|---|
@@ -69,7 +75,8 @@ rows taken from mail; a reader handles them, and nothing writes them yet.
 `superseded` or `not-a-question`.
 
 A reader that meets a field or an event it does not know keeps it and goes on.
-It never fails on one. A line that is not a JSON object is counted and skipped.
+It never fails on one. A row of an unknown event is left out of the state and
+counted (`unknown_rows`). A line that is not a JSON object is counted and skipped.
 A higher `schema` is read the same way.
 
 ## Ids

@@ -36,6 +36,9 @@ type qWriter struct {
 	Agent    string `json:"agent_id"`
 	Instance string `json:"instance"`
 	Cluster  string `json:"cluster"`
+	// Via is "cli" for a write by the subcommand, which has no shim: its
+	// instance is one made for that process.
+	Via string `json:"via,omitempty"`
 }
 
 type qSender struct {
@@ -225,6 +228,9 @@ func foldQuestions(b []byte) *qFold {
 	var order []string
 	runs := map[string][]uint64{}
 	for _, e := range evs {
+		if !qKnownEvents[e.Event] {
+			f.UnknownRows++
+		}
 		if seen[e.identity()] {
 			// A message id seen again with other text: the first stands, and the row says so.
 			if first := byID[e.Key]; e.Event == "open" && len(first) > 0 && slices.ContainsFunc(first, func(o qLine) bool {
@@ -840,7 +846,7 @@ type qList struct {
 }
 
 func listQuestions(f *qFold) qList {
-	out := qList{UnmatchedReplies: f.UnmatchedReplies, MissingRows: f.Missing, Unreadable: f.Unreadable}
+	out := qList{UnknownRows: f.UnknownRows, UnmatchedReplies: f.UnmatchedReplies, MissingRows: f.Missing, Unreadable: f.Unreadable}
 	open := func(r *qRow) bool {
 		return r.State == "open" || r.State == "asked_back" || r.State == "acknowledged"
 	}

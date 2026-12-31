@@ -156,7 +156,7 @@ func runQuestionsCmd(args []string, stdout, stderr io.Writer) int {
 		return fail(2, errors.New("usage: "+questionsUsage))
 	}
 	writes := verb == "record" || verb == "close" || verb == "import" || (verb == "repair" && to >= 0)
-	by := qWriter{Agent: seatAgentID(), Instance: newInstanceID(), Cluster: os.Getenv("DIRECTOR_CLUSTER")}
+	by := qWriter{Agent: seatAgentID(), Instance: newInstanceID(), Cluster: os.Getenv("DIRECTOR_CLUSTER"), Via: "cli"}
 	if writes && by.Agent == "" {
 		return fail(2, errors.New("no DIRECTOR_AGENT_ID and no MARVEL_SESSION, so a row would not say who wrote it"))
 	}
@@ -223,6 +223,6 @@ func printQuestions(w io.Writer, l qList, asJSON bool) {
 	section("Waiting on the operator", l.WaitingOperator)
 	section("Answered, asker not told", l.AskerNotTold)
 	section("Waiting on this seat", l.WaitingHere)
-	fmt.Fprintf(w, "Open gates: %d\nOpen notices: %d\nUnmatched replies: %d\nUnreadable lines: %d\nMissing rows: %s\n",
-		l.OpenGates, l.OpenNotices, l.UnmatchedReplies, l.Unreadable, strings.Join(l.MissingRows, "; "))
+	fmt.Fprintf(w, "Open gates: %d\nOpen notices: %d\nUnmatched replies: %d\nUnreadable lines: %d\nRows of an unknown event: %d\nMissing rows: %s\n",
+		l.OpenGates, l.OpenNotices, l.UnmatchedReplies, l.Unreadable, l.UnknownRows, strings.Join(l.MissingRows, "; "))
 }
