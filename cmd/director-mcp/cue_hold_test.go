@@ -296,6 +296,8 @@ func TestHeldMailAfterAReadDoesNotReadStalled(t *testing.T) {
 	r.c.waitBegin()
 	r.drop(1)
 	r.c.waitEnd()
+	// The tick after the wait sees nothing left; the routine mail comes later.
+	r.step(time.Second)
 	r.arrive("INFORM", "held")
 	r.step(10 * time.Second)
 	r.step(11 * time.Minute)
