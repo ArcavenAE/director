@@ -84,5 +84,17 @@ set +e; sout="$("$S" --roster "$root/absent.json" --now "$NOW" --strict 2>/dev/n
 set +e; "$S" --roster "$root/empty.json" --now "$NOW" --strict >/dev/null 2>&1; crc=$?; set -e
 [[ "$crc" == 0 ]] && ok "--strict exits 0 on a readable roster" || bad "--strict exits 0 on a readable roster" "rc=$crc"
 
+# Without DIRECTOR_MCP_BIN: PATH, then the installed path.
+fake() { mkdir -p "$(dirname "$1")"; printf '#!/bin/sh\necho %s\n' "'{\"rows\":[{\"agent_id\":\"$2\",\"instance\":\"i\",\"state\":\"catching-up\",\"waiting\":0,\"connected_at\":\"2026-11-18T06:00:00Z\"}]}'" >"$1"; chmod +x "$1"; }
+pydir="$(dirname "$(command -v python3)")"
+fake "$root/h/.director/bin/director-mcp" installed; fake "$root/dh/bin/director-mcp" homevar
+fake "$root/onpath/director-mcp" onpath; fake "$root/env-mcp" fromenv
+np() { env -i HOME="$root/h" PATH="$pydir:/usr/bin:/bin" "$@" "$S" --now "$NOW" 2>&1 || true; }
+np2() { local label=$1 want=$2 got; shift 2; got="$(np "$@")"; [[ "$got" == *"never polled: $want "* ]] && ok "$label" || bad "$label" "$got"; }
+np2 "not on PATH, the installed path is used" installed
+np2 "DIRECTOR_HOME moves the installed path" homevar DIRECTOR_HOME="$root/dh"
+np2 "PATH comes before the installed path" onpath PATH="$root/onpath:$pydir:/usr/bin:/bin"
+np2 "DIRECTOR_MCP_BIN comes first" fromenv DIRECTOR_MCP_BIN="$root/env-mcp" PATH="$root/onpath:$pydir:/usr/bin:/bin"
+
 echo "never-polled: $pass passed, $fail failed"
 [[ "$fail" == 0 ]]

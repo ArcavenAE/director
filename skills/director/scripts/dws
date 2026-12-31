@@ -3985,6 +3985,132 @@ def due_line(head, text, ident, key, answer=None):
     return [f"{head}: {md(first)} ({ident}), {when}"]
 
 
+HOOK = []  # standing-hook's names, loaded once from beside this script
+
+
+def hook_names():
+    """standing-hook holds the one parser of followups.jsonl, so the page and the hook agree on what is due."""
+    if not HOOK:
+        path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "standing-hook")
+        names = {"__name__": "standing_hook", "__file__": path}
+        with open(path, encoding="utf-8") as fh:
+            exec(compile(fh.read(), path, "exec"), names)
+        HOOK.append(names)
+    return HOOK[0]
+
+
+def followups_path():
+    return os.path.join(STATE, "followups.jsonl")
+
+
+def read_followups():
+    try:
+        return hook_names()["followup_records"](followups_path())
+    except FileNotFoundError:
+        return {}, {}, 0
+
+
+def highest_followup():
+    """The highest n of any F-n standing anywhere in the file, in a readable row or not, so no id is reused. A
+    word that only ends in F-n (PDF-2026) is not one; an id written with a JSON escape is read parsed."""
+    try:
+        with open(followups_path(), "rb") as f:
+            data = f.read()
+    except FileNotFoundError:
+        return 0
+    seen = [int(n) for n in re.findall(rb"(?<![A-Za-z0-9])F-([0-9]{1,12})(?![0-9])", data)]
+    for raw in data.split(b"\n"):
+        try:
+            m = re.fullmatch(r"F-([0-9]{1,12})", json.loads(raw.decode("utf-8"))["id"])
+        except Exception:
+            continue
+        if m:
+            seen.append(int(m.group(1)))
+    return max(seen, default=0)
+
+
+def cmd_followup(a):
+    """add, close and list over $DIRECTOR_STATE/followups.jsonl. The ids are minted and checked under one lock.
+    A refusal before the write begins writes nothing; a fault after it says that the row may have been written."""
+    begun = None  # the id, from the moment its row may reach the file
+    def read():
+        try:
+            return read_followups()
+        except OSError as err:
+            raise Refused(f"{followups_path()} cannot be read ({err.strerror or err}); nothing written")
+    if a.followup_cmd == "list":
+        found, closed, bad = read()
+        rows = sorted((v for k, v in found.items() if a.all or k not in closed), key=lambda v: (v[0], v[1]["id"]))
+        out = [dict({k: r[k] for k in ("id", "at", "what", "owner", "due") if k in r},
+                    **({"closed": closed[r["id"]].get("at"), "note": closed[r["id"]].get("note")} if r["id"] in closed else {}))
+               for _, r in rows]
+        if a.json:
+            print(json.dumps(out, ensure_ascii=False))
+        else:
+            for r in out:
+                print(f"{r['id']}  due {r['due']}  {r['owner']}  {r['what']}" + (f"  (closed {r['closed']})" if "closed" in r else ""))
+        if bad:
+            print(f"dws followup: followups.jsonl: {bad} unreadable line(s) skipped", file=sys.stderr)
+        return
+    if a.followup_cmd == "add":
+        what, owner, due = a.what.strip(), a.owner.strip(), a.due.strip()
+        if not what or not owner:
+            raise Refused("--what and --owner must not be empty; nothing written")
+        try:
+            hook_names()["due_shown"](hook_names()["due_time"](due), due)
+        except (ValueError, OverflowError):
+            raise Refused(f"--due {due!r} cannot be read; use YYYY-MM-DD, or a time such as 2026-12-31T12:47Z "
+                          "(seconds optional, Z or an offset required); nothing written")
+    try:
+        os.makedirs(STATE, exist_ok=True)
+        with Locked(followups_path() + ".lock"):
+            found, closed, _ = read()
+            if a.followup_cmd == "add":
+                n = 1 + highest_followup()
+                if len(str(n)) > 12 or f"F-{n}" in found or f"F-{n}" in closed:
+                    raise Refused(f"no id can be given: the next one, F-{n}, is past 12 digits or already used. F-{n - 1} "
+                                  "stands in the text of a row in followups.jsonl; change it there by hand; nothing written")
+                row = {"event": "add", "id": f"F-{n}", "at": now(), "what": what, "owner": owner, "due": due}
+            else:
+                if a.id not in found:
+                    raise Refused(f"{a.id} is not a follow-up; nothing written")
+                if a.id in closed:
+                    raise Refused(f"{a.id} is already closed; nothing written")
+                row = {"event": "close", "id": a.id, "at": now()}
+                if a.note:
+                    row["note"] = a.note
+            open(followups_path(), "ab").close()  # a file that will not open is still "nothing written"
+            begun = row["id"]
+            append(row, followups_path())
+    except Exception as err:
+        if begun:
+            why = getattr(err, "strerror", None) or type(err).__name__
+            raise Refused(f"{begun} may have been written; check with dws followup list ({why})")
+        if not isinstance(err, OSError):
+            raise
+        raise Refused(f"{followups_path()} cannot be written ({err.strerror or err}); nothing written")
+    print(row["id"] if a.followup_cmd == "add" else f"{a.id} closed")
+
+
+def status_followups(t_now):
+    """The page's blocks for overdue follow-ups: nothing when none is overdue."""
+    try:
+        found, closed, bad = read_followups()
+    except OSError:
+        return [["not read: followups.jsonl"]]
+    hook = hook_names()
+    rows = hook["open_overdue"](found, closed, instant(t_now))
+    blocks = []
+    if rows:
+        blocks.append(["## Overdue follow-ups"])
+        # one block each: status-publish withholds a whole block, and one withheld name must not hide the rest
+        blocks += [[f"- {md(r['id'])} ({md(r['owner'])}, due {hook['due_shown'](due, r['due'])}) {md(' '.join(r['what'].split()))}"]
+                   for due, r in rows]
+    if bad:
+        blocks.append([f"not read: followups.jsonl has {bad} unreadable line{'' if bad == 1 else 's'}"])
+    return blocks
+
+
 def status_page_text():
     t_now = now()
     rows, torn = fold()
@@ -4098,7 +4224,7 @@ def status_page_text():
             f"<!-- made: {t_now} -->"],
            [f"Features in progress: {in_progress}. Recorded decisions waiting: {waiting}."]]
     out += [[alert]] if alert else []
-    out += [["## Waiting for you"]] + blocks + [["## Features"]]
+    out += [["## Waiting for you"]] + blocks + status_followups(t_now) + [["## Features"]]
     if not os.path.isfile(LEDGER):
         out.append(["not read: the workstream ledger"])
     if stray:
@@ -4397,6 +4523,20 @@ def main(argv):
     sk = sub.add_parser("asks", help="join each ask to its card, answer time, relay entry and row; writes nothing")
     sk.add_argument("--json", action="store_true")
     sk.set_defaults(fn=cmd_asks)
+
+    fp = sub.add_parser("followup", help="things due at a time: add, close and list them; the hook and the page show the overdue ones")
+    fsub = fp.add_subparsers(dest="followup_cmd", required=True)
+    fa = fsub.add_parser("add", help="record one; prints its id")
+    fa.add_argument("--what", required=True)
+    fa.add_argument("--owner", required=True)
+    fa.add_argument("--due", required=True, help="YYYY-MM-DD, or a time with Z or an offset")
+    fc = fsub.add_parser("close", help="close one by id")
+    fc.add_argument("id")
+    fc.add_argument("--note")
+    fl = fsub.add_parser("list", help="the open ones, earliest due first")
+    fl.add_argument("--all", action="store_true")
+    fl.add_argument("--json", action="store_true")
+    fp.set_defaults(fn=cmd_followup)
 
     wt = sub.add_parser("waiting", help="the PR cache the standing hook's waiting line reads")
     wsub = wt.add_subparsers(dest="waiting_cmd", required=True)

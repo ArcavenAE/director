@@ -432,6 +432,16 @@ questions crowds them out. Three scripts in `scripts/` give them one.
   answers come from `desk-snapshot write --answers`; the PR half comes from `dws waiting write`, which the
   sweep runs after `dws refresh --local` and which is the only step that may call gh.
   `verify-standing-hook.sh` proves it.
+- A source the session does not use can be listed in the operating profile, and the hook then prints no line
+  for it: `unused = ["desk", "dashboard", "idea_scan", "loop"]`, any of the four. `desk` also takes the Desk
+  and page-pick part out of the first checklist line, the card lines and the Desk half of `due:` and
+  `waiting:`; `DIRECTOR_DESK=0` counts as `desk`. A listed `loop` silences the loop lines, and the Desk and
+  dashboard are then judged from their own files. A source that is not listed still says when it is broken.
+  A profile that fails its own check still silences the source names it knows.
+  Install this version before the key goes into a profile: an older `director-profile` refuses it.
+- The hook also prints overdue follow-ups from `$DIRECTOR_STATE/followups.jsonl`: a count, the three oldest
+  and the number of the rest; the status page lists them all under their own heading. `dws followup add --what --owner --due`, `close F-n` and `list` write and read
+  that record; `due` is a date (due when the day ends) or a time with `Z` or an offset.
 - `reference/relay-template.md` is the form to fill before a relay.
 - `${DIRECTOR_HOME:-$HOME/.director}/bin/composer-check` looks at a pane before an inject that ends in Enter. It
   refuses when the composer holds typed text (a dim suggestion is fine), and

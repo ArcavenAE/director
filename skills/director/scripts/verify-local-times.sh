@@ -205,5 +205,12 @@ printf '%s\n' "$sec" | tr '\n' ' ' | grep -Fq 'time_zone' && ok "SKILL.md names 
 printf '%s\n' "$sec" | tr '\n' ' ' | grep -Eiq 'records, logs, ledgers and bus text stay UTC' && ok "SKILL.md keeps records, logs, ledgers and bus text UTC" || bad "SKILL.md keeps stored text UTC"
 tr '\n' ' ' <"$SKILL" | grep -Eiq 'times shown here are local' && ok "the sweep shape points at the local-time rule" || bad "the sweep shape points at the local-time rule"
 
+# the zone and the unused list are asked for in one call: a slow newer python is waited for once
+setzone 'time_zone = "Europe/Paris"'
+mkdir -p "$root/oncebin"
+printf '#!/bin/sh\n/bin/sleep 1.2\nexec "%s" "$@"\n' "$(command -v "$PY")" >"$root/oncebin/python3.13"; chmod +x "$root/oncebin/python3.13"
+got="$(old_hook "$root/oncebin")"; want="$(hookline "$WIN")"
+[[ "$got" == "$want" ]] && ok "a slow newer python still gives the zone" || bad "a slow newer python still gives the zone" "want: $want got: $got"
+
 echo "passed $pass, failed $fail"
 [[ "$fail" == 0 ]]

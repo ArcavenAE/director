@@ -11,6 +11,7 @@
                                               profile sets, for director-session
   director-profile time-zone                  print the zone to show times in as a JSON pair
                                               [name or null, reason or null]; exit 0
+  director-profile settings                   print that pair and the unused list as one JSON object
 
 The first build (aae-orc-d2sol, sim/design/director-bootstrap.md section 2.3): a
 profile is a pointer, not the model. It checks structure only. What the first
@@ -102,10 +103,12 @@ NOT_YET = ("roles-from", "same-cluster", "check")
 TOP_KEYS = (
     "schema_version", "name", "fleet_sources", "handoff", "doc_domain",
     "write_domain", "rules_text", "model", "team", "loop", "time_zone",
-    "compact_window", "cue_hold_seconds", "cue_strict", "questions", "phone_alert",
+    "compact_window", "cue_hold_seconds", "cue_strict", "questions", "phone_alert", "unused",
 )
 # [phone_alert]: the scheduled role that runs director-watch, which `dws status-page` asks marvel about.
 PHONE_ALERT_KEYS = ("cluster", "team", "role")
+# The sources a session does not use; standing-hook prints no line for one that is listed.
+UNUSED_NAMES = ("desk", "dashboard", "idea_scan", "loop")
 # The launch settings, with the limits docs/shim-reference.md gives for each.
 LAUNCH_INTS = (("compact_window", 100000, 1000000), ("cue_hold_seconds", 30, 86400))
 LAUNCH_BOOLS = ("cue_strict", "questions")
@@ -203,6 +206,12 @@ def validate(data):
                 errs.append("model[%d].%s must be a string" % (i, key))
     if "loop" in data:
         errs.extend(validate_loop(data["loop"]))
+    if "unused" in data:
+        if not isinstance(data["unused"], list):
+            errs.append("unused must be a list of source names")
+        else:
+            errs.extend("unused entry must be one of %s (got %r)" % (", ".join(UNUSED_NAMES), v)
+                        for v in data["unused"] if v not in UNUSED_NAMES)
     errs.extend(validate_launch(data))
     if "phone_alert" in data:
         errs.extend(validate_phone_alert(data["phone_alert"]))
@@ -337,6 +346,7 @@ def zone_named(name, what):
 
 
 NEWER_WAIT = 2.0  # seconds in all for newer pythons; this runs inside a hook on every turn
+_ASKED = []  # a newer python's one answer for the zone and the unused list, so they share one call and one wait
 # A TZ value written as a POSIX rule, such as EST5EDT,M3.2.0,M11.1.0, names no file.
 POSIX_TZ = re.compile(r"([A-Za-z]{3,}|<[A-Za-z0-9+-]{3,}>)[+-]?\d{1,2}(:\d\d){0,2}"
                       r"(([A-Za-z]{3,}|<[A-Za-z0-9+-]{3,}>)([+-]?\d{1,2}(:\d\d){0,2})?(,[^,]+,[^,]+)?)?")
@@ -371,10 +381,12 @@ def host_zone():
     return None, None
 
 
-def zone_from_newer():
-    """display_zone() for a python without tomllib: ask a newer one, which runs this file."""
+def ask_newer():
+    """(what a newer python printed for `settings`, or None; whether the wait ran out). Asked once per run."""
+    if _ASKED:
+        return _ASKED[0]
     end = time.monotonic() + NEWER_WAIT
-    late = False
+    answer, late = None, False
     for minor in range(15, MIN[1] - 1, -1):
         found = shutil.which("python3.%d" % minor)
         if not found:
@@ -384,14 +396,23 @@ def zone_from_newer():
             late = True
             break
         try:
-            run = subprocess.run([found, os.path.abspath(__file__), "time-zone"],
+            run = subprocess.run([found, os.path.abspath(__file__), "settings"],
                                  capture_output=True, text=True, timeout=left)
-            name, reason = json.loads(run.stdout)
+            answer = json.loads(run.stdout)
+            break
         except subprocess.TimeoutExpired:
             late = True
-            continue
         except (OSError, ValueError, subprocess.SubprocessError):
             continue
+    _ASKED.append((answer, late))
+    return _ASKED[0]
+
+
+def zone_from_newer():
+    """display_zone() for a python without tomllib: ask a newer one, which runs this file."""
+    answer, late = ask_newer()
+    if answer is not None:
+        name, reason = answer["zone"]
         return (zoneinfo.ZoneInfo(name) if name else None), reason
     if late:
         return None, "time_zone not read: no newer python3 answered in time"
@@ -586,6 +607,8 @@ def cmd_check(arg):
     for key, _, _ in LAUNCH_INTS:
         if key in data:
             print("%s: %d" % (key, data[key]))
+    for v in data.get("unused", []):
+        print("unused: %s" % v)
     for key in LAUNCH_BOOLS:
         if key in data:
             print("%s: %s" % (key, "true" if data[key] else "false"))
@@ -632,11 +655,28 @@ def cmd_launch_env(arg):
     return 0
 
 
+def unused_sources():
+    """The known names in the profile's `unused` list. Empty when there is no profile or it cannot be read, so a
+    failure to read it silences nothing."""
+    if tuple(sys.version_info[:2]) < MIN:
+        if find_file(None)[0] is None:
+            return []
+        answer = ask_newer()[0]
+        return [n for n in answer["unused"] if n in UNUSED_NAMES] if answer is not None else []
+    data = load(None)[0]
+    listed = data.get("unused") if data else None
+    return [n for n in listed if n in UNUSED_NAMES] if isinstance(listed, list) else []
+
+
 def main(argv):
     if len(argv) >= 1 and argv[0] == "check" and len(argv) <= 2:
         return cmd_check(argv[1] if len(argv) == 2 else None)
     if argv == ["time-zone"]:
         return cmd_time_zone()
+    if argv == ["settings"]:
+        zone, reason = display_zone()
+        print(json.dumps({"zone": [zone.key if zone else None, reason], "unused": unused_sources()}))
+        return 0
     if len(argv) >= 1 and argv[0] == "launch-env" and len(argv) <= 2:
         return cmd_launch_env(argv[1] if len(argv) == 2 else None)
     if len(argv) >= 1 and argv[0] == "rules":
