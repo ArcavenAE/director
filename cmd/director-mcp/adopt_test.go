@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"sort"
 	"strconv"
@@ -116,7 +117,7 @@ func TestSoleSeatGetsRoleMailAfterLastAck(t *testing.T) {
 
 // A replica added beside a live seat stays at the newest mail, and is told how
 // much it skipped.
-func TestNewTeamAndScaleUpStayAtHead(t *testing.T) {
+func TestAnAddedReplicaIsToldWhatItSkippedOnTheRoleInbox(t *testing.T) {
 	r := newAdoptRig(t)
 	r.seat("ops-builder-g1-0", "builder", "", "")
 	r.send(lineRole("builder"), "role", 1, 2)
@@ -138,7 +139,7 @@ func TestSoleSeatTakesDepartedOwnMail(t *testing.T) {
 
 // The linked successor still gets everything when an unlinked seat took the
 // mail first: each reads its own copy.
-func TestScanDoesNotReduceLinkedSuccessor(t *testing.T) {
+func TestAnUnlinkedTakeoverLeavesTheLinkedSuccessorItsCopy(t *testing.T) {
 	r := newAdoptRig(t)
 	a, stop := r.seat(adoptA, "supervisor", "", "")
 	r.send(lineInbox(adoptA), "own", 1, 2)
@@ -291,8 +292,8 @@ func TestInheritedMailCarriesAge(t *testing.T) {
 		t.Fatalf("setup: read %d items, %v", len(res.Items), err)
 	}
 	raw, _ := json.Marshal(res.Items[0])
-	if !strings.Contains(string(raw), `"age_seconds":`) {
-		t.Errorf("inherited item %s carries no age_seconds", raw)
+	if got := res.Items[0]; got.Env.SentAt == "" || got.AgeSeconds == nil || *got.AgeSeconds < 3500 {
+		t.Errorf("inherited item %s does not carry the age of a message sent an hour ago", raw)
 	}
 }
 
@@ -535,4 +536,234 @@ func TestGlobalMailOfAKilledSeatReachesItsReplacement(t *testing.T) {
 	if got := ids(res.Items); !slices.Equal(got, []string{"global:g1"}) {
 		t.Errorf("the replacement read %v, want [global:g1]", got)
 	}
+}
+
+// call runs one receive as a tool call does, with the ack held for the reply,
+// which is then written or cancelled.
+func (r *adoptRig) call(b *Bus, n int, written bool) []string {
+	r.t.Helper()
+	ctx, al := withAckLater(r.ctx)
+	res, err := b.receiveBatch(ctx, 2*time.Second, n)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var out []string
+	for _, it := range res.Items {
+		out = append(out, it.Env.MessageID)
+	}
+	if written {
+		al.ack(b, r.t.Logf)
+	} else {
+		al.nak()
+		out = nil
+	}
+	return out
+}
+
+func (r *adoptRig) waitTakeover(b *Bus) {
+	r.t.Helper()
+	if !waitFor(5*time.Second, func() bool { return len(b.inheritSources()) > 0 }) {
+		r.t.Fatal("setup: nothing was taken over")
+	}
+}
+
+func TestMailALinkedSeatReadIsNotHandedOutAgain(t *testing.T) {
+	r := newAdoptRig(t)
+	a, astop := r.seat(adoptA, "supervisor", "", "")
+	r.send(lineInbox(adoptA), "own", 1, 2)
+	r.exit(a, astop)
+	b, bstop := r.seat(adoptB, "supervisor", adoptA, "")
+	wantIDs(t, "the linked seat", r.collect(b), seq("own", 1, 2))
+	r.exit(b, bstop)
+	c, _ := r.seat(adoptC, "supervisor", "", "head")
+	wantIDs(t, "the next only seat", r.collect(c), nil)
+}
+
+func TestACancelledOlderReadLosesNothing(t *testing.T) {
+	r := newAdoptRig(t)
+	r.capped()
+	b, _ := r.seat(adoptB, "supervisor", "", "head")
+	wantIDs(t, "the capped seat", r.collect(b), seq("own", 111, 160))
+	ctx, al := withAckLater(r.ctx)
+	if _, err := toolWait(ctx, b, json.RawMessage(`{"timeout_seconds":1,"max":50,"older":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	al.nak()
+	wantIDs(t, "the read after the cancel", r.olderIDs(b), seq("own", 101, 110))
+}
+
+func TestARetriedConnectKeepsItsHead(t *testing.T) {
+	r := newAdoptRig(t)
+	t.Setenv("DIRECTOR_STATE", t.TempDir())
+	t.Setenv("DIRECTOR_START", "head")
+	self := Sender{AgentID: adoptA, Role: "supervisor", Workspace: lineWS, Team: lineTeam}
+	plan := newConnectPlan()
+	first, err := connectPlanned(r.ctx, r.url, self, nil, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.close()
+	r.send(lineInbox(adoptA), "own", 1, 1)
+	again, err := connectPlanned(r.ctx, r.url, self, nil, plan)
+	if err != nil {
+		t.Fatalf("the retry was refused: %v", err)
+	}
+	again.close()
+}
+
+// A wanted message expires and a later one waits past the end of what is owed.
+func TestAnExpiredOwedMessageDoesNotPullALaterOne(t *testing.T) {
+	r := newAdoptRig(t)
+	a, astop := r.seat(adoptA, "supervisor", "", "")
+	r.send(lineRole("supervisor"), "role", 100, 100)
+	lineReadAck(t, r.ctx, a, 1)
+	r.send(lineRole("supervisor"), "role", 1, 2)
+	r.exit(a, astop)
+	b, _ := r.seat(adoptB, "supervisor", "", "head")
+	r.waitTakeover(b)
+	st, err := r.js.Stream(r.ctx, "AGENT_INBOX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := st.Info(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Purge(r.ctx, jetstream.WithPurgeSequence(info.State.LastSeq)); err != nil {
+		t.Fatal(err)
+	}
+	r.send(lineRole("supervisor"), "role", 3, 3)
+	wantIDs(t, "the sole seat", r.collect(b), seq("role", 2, 3))
+	if !waitFor(5*time.Second, func() bool { return len(b.inheritSources()) == 0 }) {
+		t.Errorf("the role source was never finished")
+	}
+}
+
+// hookJS stands between the bus and the broker's JetStream calls.
+type hookJS struct {
+	jetstream.JetStream
+	stream func(context.Context) error
+	create func() error
+}
+
+func (h hookJS) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	if h.stream != nil {
+		if err := h.stream(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return h.JetStream.Stream(ctx, name)
+}
+
+func (h hookJS) CreateOrUpdateConsumer(ctx context.Context, stream string, cfg jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	if h.create != nil {
+		if err := h.create(); err != nil {
+			return nil, err
+		}
+	}
+	return h.JetStream.CreateOrUpdateConsumer(ctx, stream, cfg)
+}
+
+// bare is a connected supervisor seat with no heartbeat, ready to take over.
+func (r *adoptRig) bare(id string) *Bus {
+	r.t.Helper()
+	b := lineConnect(r.t, r.ctx, r.url, id, "supervisor", "")
+	b.adopt.on, b.adopt.budget = true, inheritCap
+	b.adopt.empties, b.adopt.done = map[string]int{}, map[string]bool{}
+	return b
+}
+
+func TestTheTakeoverStepHasOneDeadline(t *testing.T) {
+	r := newAdoptRig(t)
+	b := r.bare(adoptB)
+	bounded := false
+	b.js = hookJS{JetStream: b.js, stream: func(ctx context.Context) error {
+		_, bounded = ctx.Deadline()
+		return nil
+	}}
+	b.adoptTick(context.Background(), nil)
+	if !bounded {
+		t.Errorf("the takeover step calls the broker with no deadline of its own")
+	}
+}
+
+func TestAScanThatStopsShortSaysSo(t *testing.T) {
+	r := newAdoptRig(t)
+	a, astop := r.seat(adoptA, "supervisor", "", "")
+	r.send(lineInbox(adoptA), "own", 1, adoptScanLimit+1)
+	r.exit(a, astop)
+	b, _ := r.seat(adoptB, "supervisor", "", "head")
+	var lines string
+	if !waitFor(60*time.Second, func() bool {
+		lines = strings.Join(b.startLinesCopy(), "\n")
+		return strings.Contains(lines, "were looked at")
+	}) {
+		t.Errorf("start lines %q do not say the scan stopped at %d", lines, adoptScanLimit)
+	}
+}
+
+func TestAHalfMadeTakeoverIsUndone(t *testing.T) {
+	r := newAdoptRig(t)
+	b := r.bare(adoptB)
+	made := 0
+	b.js = hookJS{JetStream: b.js, create: func() error {
+		if made++; made == 2 {
+			return errors.New("refused")
+		}
+		return nil
+	}}
+	b.take(r.ctx, []dueInbox{{subject: lineInbox(adoptA), from: adoptA,
+		plan: subjectPlan{fresh: []unreadMsg{{seq: 2}}, older: []unreadMsg{{seq: 1}}}}}, nil)
+	if n := len(b.inheritSources()); n != 0 {
+		t.Errorf("%d source(s) stay from a takeover that failed, so the next beat hands the mail over again", n)
+	}
+}
+
+func TestAFailedReadAtConnectIsAskedAgain(t *testing.T) {
+	r := newAdoptRig(t)
+	r.predecessorReadOne()
+	b := r.bare(adoptB)
+	real, calls := b.js, 0
+	b.js = hookJS{JetStream: real, stream: func(context.Context) error {
+		if calls++; calls > 1 {
+			return errors.New("no answer")
+		}
+		return nil
+	}}
+	cfg := jetstream.ConsumerConfig{FilterSubject: lineRole("supervisor")}
+	b.headRole(r.ctx, &cfg)
+	b.js = real
+	for i := 0; i < 4; i++ {
+		b.adoptTick(r.ctx, nil)
+	}
+	if len(b.inheritSources()) == 0 {
+		t.Errorf("no heartbeat asked again, so the role mail is never taken")
+	}
+}
+
+// A seat reads some mail and is replaced: across both, every message once.
+func TestAReplacedSeatAndItsSuccessorReadEverythingOnce(t *testing.T) {
+	r := newAdoptRig(t)
+	a, astop := r.seat(adoptA, "supervisor", "", "")
+	r.send(lineRole("supervisor"), "role", 100, 100)
+	lineReadAck(t, r.ctx, a, 1)
+	r.send(lineRole("supervisor"), "role", 1, 3)
+	r.send(lineInbox(adoptA), "own", 1, 4)
+	r.exit(a, astop)
+
+	b, bstop := r.seat(adoptB, "supervisor", "", "head")
+	r.waitTakeover(b)
+	time.Sleep(200 * time.Millisecond) // both inboxes are due on one beat or the next
+	got := r.call(b, 2, true)
+	got = append(got, r.call(b, 3, false)...) // cancelled
+	got = append(got, r.call(b, 2, true)...)
+	r.exit(b, bstop)
+
+	c, _ := r.seat(adoptC, "supervisor", adoptB, "")
+	got = append(got, r.collect(c)...)
+	got = append(got, r.olderIDs(c)...)
+	sort.Strings(got)
+	want := append(seq("role", 1, 3), seq("own", 1, 4)...)
+	sort.Strings(want)
+	wantIDs(t, "both seats together", got, want)
 }

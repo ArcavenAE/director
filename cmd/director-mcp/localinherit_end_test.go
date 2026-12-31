@@ -136,9 +136,9 @@ func TestAPredecessorThatReturnsStopsTheInheritance(t *testing.T) {
 	}
 }
 
-// Design 4: the inherited durable is deleted once it drains with the
-// predecessor still absent.
-func TestTheInheritedDurableIsDeletedAfterItDrains(t *testing.T) {
+// Design 4, changed: once it drains with the predecessor still absent the seat
+// stops reading the inherited durable, and leaves it as the record of the read.
+func TestTheInheritedDurableIsKeptAfterItDrains(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	url := startScratchServer(t)
@@ -161,10 +161,16 @@ func TestTheInheritedDurableIsDeletedAfterItDrains(t *testing.T) {
 	if err != nil || len(res.Items) != 2 {
 		t.Fatalf("drain read %d (err %v), want 2", len(res.Items), err)
 	}
-	if !waitFor(5*time.Second, func() bool { return len(inheritDurables(t, ctx, js, "succ")) == 0 }) {
-		t.Fatal("the inherited durable was not deleted after it drained")
+	var notes string
+	if !waitFor(5*time.Second, func() bool {
+		notes += strings.Join(succ.takeResumed(), "\n")
+		cons, _ := succ.inheritCons()
+		return cons == nil && strings.Contains(notes, "drained")
+	}) {
+		t.Errorf("the inherited durable was not ended after it drained: %q", notes)
 	}
-	if notes := strings.Join(succ.takeResumed(), "\n"); !strings.Contains(notes, "drained") {
+	if d := inheritDurables(t, ctx, js, "succ"); len(d) != 1 {
+		t.Errorf("the record of what was read is gone: %v", d)
 		t.Errorf("the resume note does not say it drained: %q", notes)
 	}
 }
