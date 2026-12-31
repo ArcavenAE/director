@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prove `dws status-page`: one GitHub Markdown page, open decisions first, then one entry for each
-# feature in $DIRECTOR_STATE/features.toml. Open decisions come from `director-mcp questions list`
+# feature in $DIRECTOR_STATE/features.toml. Decisions due within two days come first. Open decisions come from `director-mcp questions list`
 # (a fake here), then from Desk cards while the snapshot is fresh. It reads only; a source that cannot
 # be read says so.
 # All names are made up.
@@ -177,7 +177,7 @@ Z="$(printf '\342\200\213')"
 fresh markup
 snapshot 2026-11-12T11:00:00Z '[]'
 : >"$DIRECTOR_STATE/features.toml"
-questions '[{"q":"Q-7","state":"open","text":"see [here](https://example.test/a) ![p](x.png) www.example.test #12 example/app#3 GH-4 *bold* _it_ `run`","at":"[t](https://example.test/t)"}]' '[]'
+questions '[{"q":"Q-7","state":"open","text":"see [here](https://example.test/a) ![p](x.png) www.example.test #12 example/app#3 GH-4 *bold* _it_ `run`","at":"[t](https://example.test/t)","valid_until":"2026-11-12"}]' '[]'
 P="$root/markup.md"; render "$P"
 has "a link and an image are not live" '\[here\](https:'"$Z"'//example.test/a) !\[p\](x.png)' "$P"
 has "a bare address is not live" "www$Z.example.test" "$P"
@@ -522,6 +522,11 @@ same "with nothing due there is no empty heading" "**Not due within two days**
 project not recorded: no date? (Q-6), no re-check date recorded" "$(waiting "$P")"
 questions '[]' '[]'; P="$root/none-due.md"; render "$P"
 same "with no decision there is no heading at all" "None." "$(waiting "$P")"
+
+for e in c-bad:someday c-none:; do card "${e%%:*}" "${e%%:*}?" "${e#*:}"; done
+snapshot 2026-11-12T11:00:00Z '["c-bad","c-none"]'; P="$root/cards-undated.md"; render "$P"
+has "a card with an unreadable date stays listed" "c-bad? (Desk card c-bad), no readable re-check date (recorded: someday)" "$P"
+has "a card with no date stays listed" "c-none? (Desk card c-none), no re-check date recorded" "$P"
 
 echo "dws status-page: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]
