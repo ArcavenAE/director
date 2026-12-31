@@ -8,7 +8,11 @@
 (package)	JetStream.CreateOrUpdateConsumer	1	AGENT_INBOX
 (package)	JetStream.Stream	1	AGENT_INBOX
 (package)	Stream.ConsumerNames	1	AGENT_INBOX
+Bus.adoptDurable	JetStream.CreateOrUpdateConsumer	1	AGENT_INBOX
+Bus.adoptTick	Consumer.Info	1	AGENT_INBOX
 Bus.armInherit	JetStream.Stream	1	AGENT_INBOX
+Bus.atHead	JetStream.Stream	1	AGENT_INBOX
+Bus.atHead	Stream.Info	1	AGENT_INBOX
 Bus.auditMirrorStored	JetStream.PublishMsg	2	AGENT_AUDIT (subject agent.audit)
 Bus.auditRefusal	JetStream.PublishMsg	1	AGENT_AUDIT (subject agent.audit)
 Bus.broadcastRecipients	KeyValue.Get	1	bucket AGENT_STATE
@@ -16,11 +20,15 @@ Bus.broadcastRecipients	KeyValue.Keys	1	bucket AGENT_STATE
 Bus.checkCollision	KeyValue.Get	1	bucket AGENT_STATE
 Bus.checkCollision	KeyValue.Keys	1	bucket AGENT_STATE
 Bus.deregister	KeyValue.Delete	1	bucket AGENT_STATE
+Bus.drainInherited	Consumer.Info	1	AGENT_INBOX
+Bus.dropSource	JetStream.DeleteConsumer	1	AGENT_INBOX
 Bus.endInherit	JetStream.DeleteConsumer	1	AGENT_INBOX
 Bus.inboxConsumerConfigs	JetStream.Stream	1	AGENT_INBOX
 Bus.inboxConsumerConfigs	Stream.ListConsumers	1	AGENT_INBOX
 Bus.inheritDrained	Consumer.Info	1	AGENT_INBOX
 Bus.lookupLocal	JetStream.Consumer	1	AGENT_INBOX
+Bus.planSubject	JetStream.Stream	1	AGENT_INBOX
+Bus.planSubject	Stream.GetMsg	1	AGENT_INBOX
 Bus.predecessorPresence	KeyValue.Keys	1	bucket AGENT_STATE
 Bus.publishSend	Conn.PublishMsg	1	no stream (core publish of a broadcast)
 Bus.publishSend	JetStream.PublishMsg	1	AGENT_INBOX
@@ -45,6 +53,10 @@ Bus.scanPresence	KeyValue.Get	1	bucket AGENT_STATE
 Bus.startInherit	JetStream.CreateOrUpdateConsumer	1	AGENT_INBOX
 Bus.startInherit	KeyValue.Get	1	bucket AGENT_STATE
 Bus.startStallRing	KeyValue.Get	1	bucket AGENT_STATE
+Bus.tellSupervisor	JetStream.Publish	1	AGENT_INBOX
+Bus.view	JetStream.Stream	1	AGENT_INBOX
+Bus.view	KeyValue.Keys	1	bucket AGENT_STATE
+Bus.view	Stream.ListConsumers	1	AGENT_INBOX
 Bus.writePresenceView	KeyValue.Put	1	bucket AGENT_STATE
 ackLater.ack	Msg.DoubleAck	1	AGENT_INBOX, GLOBAL_TO_<own>
 ackLater.nak	Msg.Nak	1	AGENT_INBOX, GLOBAL_TO_<own>
@@ -74,6 +86,9 @@ askReader.readAudit	Stream.Info	1	AGENT_AUDIT
 attachGlobal	JetStream.KeyValue	1	bucket GLOBAL_PRESENCE
 auditLookup	JetStream.Stream	1	AGENT_AUDIT
 auditLookup	Stream.GetMsg	1	AGENT_AUDIT
+boundedCons.Info	Consumer.Info	1	AGENT_INBOX
+boundedCons.firstSeq	JetStream.Stream	1	AGENT_INBOX
+boundedCons.firstSeq	Stream.Info	1	AGENT_INBOX
 busCueSource.floors	Consumer.Info	2	AGENT_INBOX, GLOBAL_TO_<own>
 busCueSource.floors	JetStream.Stream	2	AGENT_INBOX, GLOBAL_TO_<own>
 busCueSource.floors	Stream.Info	2	AGENT_INBOX, GLOBAL_TO_<own>
@@ -84,9 +99,12 @@ collectBus	Stream.ListConsumers	1	AGENT_INBOX
 connectPlanned	JetStream.KeyValue	1	bucket AGENT_STATE
 connectPlanned	KeyValue.Get	1	bucket AGENT_STATE
 consumerCounts	JetStream.ListStreams	1	every hub stream (admin listing)
+drop	Msg.Ack	1	AGENT_INBOX
+drop	Msg.NakWithDelay	1	AGENT_INBOX
 expiryWatch.checkFrom	Consumer.Info	1	AGENT_INBOX, GLOBAL_TO_<own>
 fetchBy	Consumer.Fetch	2	AGENT_INBOX, GLOBAL_TO_<own>
 finishAdvance	Consumer.Info	1	GLOBAL_TO_<own>
+globalTier.countWaiting	Consumer.Info	1	GLOBAL_TO_<own>
 globalTier.createGlobalDurable	JetStream.CreateOrUpdateConsumer	1	GLOBAL_TO_<own>
 globalTier.deletePresence	KeyValue.Delete	1	bucket GLOBAL_PRESENCE
 globalTier.dropForeignWith	Msg.DoubleAck	1	GLOBAL_TO_<own>

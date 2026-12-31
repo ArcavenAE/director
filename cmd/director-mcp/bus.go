@@ -27,6 +27,8 @@ import (
 )
 
 type Bus struct {
+	headPin *uint64 // the connect plan's head, so every attempt uses one
+	adopt   adoptState
 	// loginExpiry is the director seat's login check, nil on every other seat.
 	loginExpiry *loginExpiry
 
@@ -427,6 +429,7 @@ type connectPlan struct {
 	roleFloor uint64
 	localWhy  string
 	roleWhy   string
+	head      uint64 // where a head start begins, read once
 }
 
 func newConnectPlan() *connectPlan { return &connectPlan{instance: newInstanceID()} }
@@ -554,6 +557,10 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 		}
 		nc.Close()
 	}
+	b.headPin = &plan.head
+	if spec.mode == startHead {
+		b.atHead(ctx, &cfg)
+	}
 	cons, err := createConsumer(ctx, js, "AGENT_INBOX", cfg)
 	if err != nil {
 		giveUp()
@@ -561,6 +568,7 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 	}
 	b.consumer = cons
 	b.local = localState{cfg: baseCfg, acked: floor, checked: time.Now()}
+	var headLine string
 	var roleCons jetstream.Consumer
 	if b.self.Role != "" {
 		baseRole := roleCfg
@@ -574,6 +582,9 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 			if spec.mode == startAfter {
 				roleFloor = spec.seq
 			}
+		}
+		if spec.mode == startHead {
+			headLine = b.headRole(ctx, &roleCfg)
 		}
 		roleCons, err = createConsumer(ctx, js, "AGENT_INBOX", roleCfg)
 		if err != nil {
@@ -589,12 +600,22 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 		b.seedExpiry(floor, roleFloor)
 	}
 	b.armInherit(ctx)
+	b.adopt.on = b.self.Role != "" && (spec.mode == startHead || predecessorID(b.self.AgentID) != "")
+	b.adopt.empties, b.adopt.done = map[string]int{}, map[string]bool{}
+	b.adopt.budget = inheritCap
+	if !spec.set() && predecessorID(b.self.AgentID) != "" {
+		b.adopt.roleUpto = roleFloor // the own role durable starts after it
+	}
 	if spec.set() {
 		b.noteStart(spec.note("local"))
 		b.noteStartLine(spec.line("local"))
 		if roleCons != nil {
 			b.noteStart(spec.note("local role"))
-			b.noteStartLine(spec.line("local role"))
+			if headLine != "" {
+				b.noteStartLine(headLine)
+			} else {
+				b.noteStartLine(spec.line("local role"))
+			}
 		}
 	} else {
 		b.noteResumed("local", floor, cons, localWhy, floorSource{})
@@ -1848,6 +1869,7 @@ func fetchErr(ctx context.Context, err error) error {
 func (b *Bus) noteTierAcked(tier string, seq uint64) {
 	if tier == "local" {
 		b.noteLocalAcked(seq)
+		b.noteBoundedAcked(seq)
 		return
 	}
 	if tier != "global" {
@@ -1876,6 +1898,7 @@ func (b *Bus) globalReady(ctx context.Context) (*globalTier, error) {
 		return b.global, nil
 	}
 	gcfg := *b.globalCfg
+	gcfg.resume = b.self.Role != "" && startFromEnv().mode == startHead
 	if b.handled != nil {
 		gcfg.AckWait = b.handled.ackWait
 	}
@@ -1893,6 +1916,14 @@ func (b *Bus) globalReady(ctx context.Context) (*globalTier, error) {
 		})
 	}
 	b.global = g
+	b.adopt.mu.Lock()
+	b.adopt.budget -= min(g.waiting, inheritCap)
+	b.adopt.mu.Unlock()
+	if g.waiting > 0 {
+		msg := fmt.Sprintf("%d message(s) waiting on the global inbox; all are delivered", g.waiting)
+		b.noteStart(msg)
+		b.noteStartLine(msg)
+	}
 	if g.startNote != "" {
 		b.noteStart(g.startNote)
 		b.noteStartLine(g.startLine)
@@ -2352,6 +2383,8 @@ func (b *Bus) heartbeat(ctx context.Context, every time.Duration, logf func(stri
 				b.beat.send(ctx)
 			}
 			b.reportGlobalWarn(b.writeGlobalPresenceView(ctx, s, view), logf)
+			// After the write: taking departed seats' mail must not age the row.
+			b.adoptTick(ctx, logf)
 			b.watchTick(ctx)
 			b.stallTick(ctx)
 		}

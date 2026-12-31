@@ -68,6 +68,9 @@ var durableCheckEvery = 30 * time.Second
 // globalConfig is the launcher-assigned global identity. Like the local
 // identity levers it is validated and rejected, never rewritten (R-76).
 type globalConfig struct {
+	// resume marks a head start of a role: it begins at the role's last read
+	// position when one is found, whether or not that reader's row has expired.
+	resume  bool
 	Domain  string // the hub's JetStream domain, e.g. "global"
 	Cluster string // this cluster's subject token, e.g. "mokuzai" (R-94)
 	Role    string // supervisor | director
@@ -509,7 +512,9 @@ type globalTier struct {
 	// the stream held for the seat's inbox up to headSeq, the stream's last
 	// sequence when it was read, and skippedKnown is false when the credential
 	// could not read it (the durable then starts at the head by policy).
-	freshHead    bool
+	freshHead bool
+	// waiting is the mail a sole seat found here at its start (adopt.go).
+	waiting      int
 	earlier      []earlierInst // instances the earlier-durable probe found
 	startNote    string        // set when DIRECTOR_START chose where the durable began
 	startLine    string        // set with startNote: the one-line "global start: ..." form of the same start
@@ -585,7 +590,7 @@ func (g *globalTier) ensureConsumer(ctx context.Context, agentID, instance strin
 		g.mu.Unlock()
 		return nil
 	}
-	if spec := startFromEnv(); spec.set() {
+	if spec := startFromEnv(); spec.set() && !(spec.mode == startHead && g.cfg.resume && g.hasPosition(ctx, agentID, instance)) {
 		// An explicit start replaces every lookup: the seat was told where to
 		// begin, so no floor is read and the probe does not run.
 		cfg := g.consumerConfig(agentID, instance, 0)
@@ -657,7 +662,13 @@ func (g *globalTier) ensureConsumer(ctx context.Context, agentID, instance strin
 			}
 		}
 	}
-	return g.createGlobalDurable(ctx, cfg, floor)
+	if err := g.createGlobalDurable(ctx, cfg, floor); err != nil {
+		return err
+	}
+	if g.cfg.resume && floor > 0 {
+		g.countWaiting(ctx)
+	}
+	return nil
 }
 
 // createGlobalDurable creates the durable from cfg and records where it began.
@@ -743,6 +754,9 @@ func (g *globalTier) seatFloor(ctx context.Context, agentID, self string) (uint6
 	filters := []string{g.cfg.inboxSubject()}
 	liveGlobal := func(c context.Context) func(string) bool {
 		return func(inst string) bool {
+			if g.cfg.resume {
+				return false // a floor is a read position, live or not
+			}
 			_, err := g.kv.Get(c, g.cfg.presenceKey(inst))
 			return err == nil
 		}
@@ -1307,3 +1321,27 @@ func preflightGlobal(ctx context.Context, nc *nats.Conn, cfg globalConfig) error
 // afterHeadRead runs between the seat's read of the stream head and the
 // creation of its durable. A var so a test can publish in that window.
 var afterHeadRead = func() {}
+
+// hasPosition reports that the role's last read position can be found, so the
+// only live seat of it starts there and not at the head.
+func (g *globalTier) hasPosition(ctx context.Context, agentID, instance string) bool {
+	if f, _ := g.seatFloor(ctx, agentID, instance); f > 0 {
+		return true
+	}
+	if g.predecessorFloor(ctx, agentID, instance) > 0 {
+		return true
+	}
+	f, _ := g.generationFloor(ctx, agentID, instance)
+	return f > 0
+}
+
+// countWaiting reads how much global mail waits at the start. Nothing is
+// limited or skipped on this tier.
+func (g *globalTier) countWaiting(ctx context.Context) {
+	info, err := g.cons().Info(ctx)
+	if err != nil {
+		g.startNote = fmt.Sprintf("global inbox: the waiting count could not be read (%v)", err)
+		return
+	}
+	g.waiting = int(info.NumPending) + info.NumAckPending
+}

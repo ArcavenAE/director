@@ -388,8 +388,8 @@ func (b *Bus) pendingTiersFor(ctx context.Context, counted bool) (tierCounts, er
 // use (expiry.go), and nothing else.
 func (b *Bus) readLocalTier(ctx context.Context) (*jetstream.ConsumerInfo, error) {
 	cons := b.localConsumers()
-	if ic, _ := b.inheritCons(); ic != nil {
-		cons = append(cons, ic)
+	for _, src := range b.inheritSources() {
+		cons = append(cons, src.cons)
 	}
 	if len(cons) == 1 {
 		return b.readTier(ctx, "local", b.js, "AGENT_INBOX", cons[0])

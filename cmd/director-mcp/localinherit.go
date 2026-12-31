@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -81,6 +82,9 @@ func (c *lineageCounter) observe(r lineageRead) bool {
 	return c.empties >= lineageEmptyReads
 }
 
+// seatSuffix is what may follow the instance in a seat durable's name.
+var seatSuffix = regexp.MustCompile(`-(role|inherit|[ao][0-9]+)$`)
+
 // inheritMaxAge is how long an arm lasts when the stream's max age cannot be
 // read: the 72h of AGENT_INBOX.
 const inheritMaxAge = 72 * time.Hour
@@ -148,17 +152,17 @@ func (b *Bus) inheritTick(ctx context.Context, logf func(string, ...any)) {
 		return
 	}
 	if time.Since(armed) > maxAge {
-		b.endInherit(ctx, "the arm ran out at the stream's max age", logf)
+		b.endInherit(ctx, "the arm ran out at the stream's max age", false, logf)
 		return
 	}
 	read := b.predecessorPresence(ctx, pred)
 	if started {
 		switch read {
 		case readLive:
-			b.endInherit(ctx, fmt.Sprintf("predecessor %s is live again, so two readers of one mailbox would collide", pred), logf)
+			b.endInherit(ctx, fmt.Sprintf("predecessor %s is live again, so two readers of one mailbox would collide", pred), false, logf)
 		case readGone:
 			if b.inheritDrained(ctx) {
-				b.endInherit(ctx, "the inherited durable drained with the predecessor still absent", logf)
+				b.endInherit(ctx, "the inherited durable drained with the predecessor still absent", true, logf)
 			}
 		}
 		return
@@ -187,12 +191,7 @@ func seatDurableInstance(name, prefix string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	for _, suf := range []string{"-role", "-inherit"} {
-		if r, cut := strings.CutSuffix(rest, suf); cut {
-			rest = r
-			break
-		}
-	}
+	rest = seatSuffix.ReplaceAllString(rest, "")
 	if len(rest) != 26 {
 		return "", false
 	}
@@ -326,9 +325,10 @@ func (b *Bus) inheritDrained(ctx context.Context) bool {
 	return info.NumPending == 0 && info.NumAckPending == 0
 }
 
-// endInherit deletes the inherited durable and says why in the next resume note.
-// It runs once: a later tick sees ended and does nothing.
-func (b *Bus) endInherit(ctx context.Context, why string, logf func(string, ...any)) {
+// endInherit stops reading the inherited durable and says why in the next resume
+// note. keep leaves the durable on the broker, as the record of what was read;
+// otherwise it is deleted.
+func (b *Bus) endInherit(ctx context.Context, why string, keep bool, logf func(string, ...any)) {
 	b.inh.mu.Lock()
 	if b.inh.ended != "" {
 		b.inh.mu.Unlock()
@@ -341,7 +341,7 @@ func (b *Bus) endInherit(ctx context.Context, why string, logf func(string, ...a
 	b.resumedMu.Lock()
 	b.resumed = append(b.resumed, fmt.Sprintf("the inherited mail of predecessor %s ended: %s", pred, why))
 	b.resumedMu.Unlock()
-	if durable != "" {
+	if durable != "" && !keep {
 		if err := b.js.DeleteConsumer(ctx, "AGENT_INBOX", durable); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) && logf != nil {
 			logf("inherit: deleting %s failed: %v", durable, err)
 		}
@@ -381,10 +381,6 @@ func (b *Bus) ownWaiting(ctx context.Context, res *pollResult) *drained {
 // res, each marked with the predecessor. It never fails the call: the seat's own
 // mail is already in hand, so a failure here becomes a warning.
 func (b *Bus) drainInherited(ctx context.Context, n int, res *batchResult) {
-	cons, pred := b.inheritCons()
-	if cons == nil || n <= 0 {
-		return
-	}
 	// Noted before settle can ack: in the handled mode a message already in the
 	// ledger is acked on the pull and never returned, so noting only returned
 	// items would let that ack credit the own counter (director#684, review of
@@ -395,16 +391,39 @@ func (b *Bus) drainInherited(ctx context.Context, n int, res *batchResult) {
 		}
 		return false
 	}
-	items, disc, err := drainAll(func(k int) ([]drained, int, error) {
-		return pullNoWait(ctx, cons, k, "local", b.handled, noteInherited)
-	}, n)
-	for i := range items {
-		items[i].InheritedFrom = pred
-	}
-	res.Items = append(res.Items, items...)
-	res.Discarded += disc
-	if err != nil {
-		res.LocalWarn = joinWarn(res.LocalWarn, fmt.Sprintf("inherited inbox drain stopped early: %v", err))
+	for _, src := range b.inheritSources() {
+		if n <= 0 {
+			return
+		}
+		cons, want := src.cons, n
+		if _, ok := cons.(*boundedCons); ok {
+			info, ierr := cons.Info(ctx)
+			if ierr != nil {
+				res.LocalWarn = joinWarn(res.LocalWarn, fmt.Sprintf("inherited inbox drain stopped early: %v", ierr))
+				continue
+			}
+			want = min(n, int(info.NumPending)+info.NumAckPending)
+		}
+		filter := drop(cons, noteInherited)
+		items, disc, err := drainAll(func(k int) ([]drained, int, error) {
+			return pullNoWait(ctx, cons, k, "local", b.handled, filter)
+		}, want)
+		if c, ok := cons.(*boundedCons); ok && b.handled == nil && ackLaterFrom(ctx) == nil {
+			for _, it := range items {
+				if !it.AckUnconfirmed {
+					c.done(it.Seq)
+				}
+			}
+		}
+		for i := range items {
+			items[i].InheritedFrom, items[i].AgeSeconds = src.pred, sentAge(items[i].Env)
+		}
+		n -= len(items)
+		res.Items = append(res.Items, items...)
+		res.Discarded += disc
+		if err != nil {
+			res.LocalWarn = joinWarn(res.LocalWarn, fmt.Sprintf("inherited inbox drain stopped early: %v", err))
+		}
 	}
 }
 
@@ -416,12 +435,7 @@ func anySeatDurable(name string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	for _, suf := range []string{"-role", "-inherit"} {
-		if r, cut := strings.CutSuffix(rest, suf); cut {
-			rest = r
-			break
-		}
-	}
+	rest = seatSuffix.ReplaceAllString(rest, "")
 	if len(rest) < 27 || rest[len(rest)-27] != '_' {
 		return "", false
 	}

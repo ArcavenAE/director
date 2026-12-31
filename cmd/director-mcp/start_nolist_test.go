@@ -57,8 +57,10 @@ func TestLocalFloorListingsRunWhenStartIsUnset(t *testing.T) {
 
 // DIRECTOR_START replaces the floors, so the local tier does not list the
 // stream's durables to find them (the setting ignored the result anyway).
+// head is the exception: a role seat started there lists them to see whether
+// it is the only live seat of its role and how much it skips (adopt.go).
 func TestLocalStartSetSkipsTheFloorListings(t *testing.T) {
-	for _, v := range []string{"head", "all", "after:3", "since:2030-01-02T03:04:05Z"} {
+	for _, v := range []string{"all", "after:3", "since:2030-01-02T03:04:05Z"} {
 		t.Run(v, func(t *testing.T) {
 			t.Setenv("DIRECTOR_START", v)
 			t.Setenv("MARVEL_PREDECESSOR", "")
