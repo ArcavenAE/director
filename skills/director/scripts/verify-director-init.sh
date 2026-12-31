@@ -127,6 +127,12 @@ bak="$(ls "$state"/operating-profile.toml.bak-* 2>/dev/null | head -1 || true)"
 run -- --entry-role other --yes
 [[ "$(ls "$state"/operating-profile.toml.bak-* | wc -l | tr -d ' ')" == "2" ]] || miss "I4 a second replace must keep both backups: $(ls "$state")"
 
+# ---- I9: a rewrite keeps the time_zone the old profile had, so no user's shown times change ----
+fresh
+printf 'schema_version = 1\ntime_zone = "Europe/Paris"\n' >"$prof"
+run -- --entry-role supervisor --yes
+[[ $rc -eq 0 ]] && grep -qsx 'time_zone = "Europe/Paris"' "$prof" || miss "I9 time_zone must be carried over: rc=$rc out=$out profile=$(cat "$prof")"
+
 # ---- I5 and I6: atomic write, summary printed ----
 fresh
 run -- --entry-role supervisor
