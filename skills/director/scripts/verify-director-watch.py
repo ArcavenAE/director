@@ -173,20 +173,129 @@ class WatchCase(unittest.TestCase):
         self.assertEqual(len(self.pushes_about("has not read its mail")), 1,
                          "unknown readings must pause the count, not clear it: %r" % self.pushed())
 
-    def test_not_able_to_check_for_two_hours_is_pushed_once_and_recovers(self):
-        mix = [dict(cues=("unverified",)), dict(rc=3), dict(rc=2), dict(rc=1, err="authorization violation")]
-        for i in range(24):
-            kw = dict(mix[i % 4])
-            self.bus(*kw.pop("cues", ()), **kw)
+    UNWELL = r"^the phone alert has not seen director working since "
+
+    def cycle(self, pattern, ticks):
+        kinds = {"stalled": (("stalled",), {}), "unknown": (("unverified",), {}), "absent": ((), {}),
+                 "unreachable": ((), {"rc": 1, "err": "timeout"}), "live": (("live",), {}),
+                 "broker": ((), {"rc": 3}), "reader": ((), {"rc": 2}),
+                 "refused": ((), {"rc": 1, "err": "authorization violation"})}
+        for i in range(ticks):
+            cues, kw = kinds[pattern[i % len(pattern)]]
+            self.bus(*cues, **kw)
             self.tick()
-        self.assertEqual(self.pushed(), [], "pushed before 120 observed minutes")
-        self.ticks(6)
-        self.assertEqual(len(self.pushed()), 1, "no push after two hours of no check: %r" % self.pushed())
-        self.assertRegex(self.pushed()[0], r"^the phone alert has not been able to check director since ")
-        self.bus("live")
-        self.ticks(3)
-        self.assertEqual(len(self.pushed()), 2, "one recovery: %r" % self.pushed())
-        self.assertIn("can check director again", self.pushed()[1])
+
+    def assert_one_unwell_push(self, pattern, ticks=36):
+        self.cycle(pattern, ticks)
+        self.assertEqual(len(self.pushed()), 1, "mixed bad readings must give one push: %r" % self.pushed())
+        self.assertRegex(self.pushed()[0], self.UNWELL)
+
+    def test_no_healthy_reading_stalled_and_unknown_in_turn(self):
+        self.assert_one_unwell_push(["stalled", "unknown"])
+
+    def test_no_healthy_reading_stalled_or_unknown_and_unreachable_in_turn(self):
+        self.assert_one_unwell_push(["stalled", "unreachable", "unknown", "unreachable"])
+
+    def test_no_healthy_reading_unknown_unknown_stalled(self):
+        self.assert_one_unwell_push(["unknown", "unknown", "stalled"])
+
+    def test_no_healthy_reading_reader_faults_alone_after_sixty_minutes(self):
+        faults = ["broker", "reader", "refused"]
+        self.cycle(faults, 12)  # 55 observed minutes
+        self.assertEqual(self.pushed(), [], "pushed before 60 observed minutes")
+        self.cycle(faults, 6)
+        self.assertEqual(len(self.pushed()), 1, "no push after an hour of reader faults: %r" % self.pushed())
+        self.assertRegex(self.pushed()[0], self.UNWELL)
+        self.cycle(["live"], 3)
+        self.assertEqual(len(self.pushed()), 2, self.pushed())
+        self.assertIn("director is working again at ", self.pushed()[1])
+
+    def test_a_healthy_reading_clears_the_unpushed_no_healthy_count(self):
+        for _ in range(3):
+            self.cycle(["unknown"], 9)
+            self.cycle(["live"], 1)
+        self.assertEqual(self.pushed(), [])
+        self.assertTrue(self.readings())
+        self.cycle(["unknown"], 14)
+        self.assertEqual(len(self.pushed()), 1, "no push after an unbroken hour: %r" % self.pushed())
+
+    def test_a_plain_two_hour_stall_gives_one_push_and_one_recovery(self):
+        self.cycle(["stalled"], 24)
+        self.cycle(["live"], 4)
+        self.assertEqual(len(self.pushed()), 2, self.pushed())
+        self.assertIn("has not read its mail", self.pushed()[0])
+        self.assertIn("reading its mail again", self.pushed()[1])
+
+    def test_the_more_exact_sentence_follows_and_recovery_is_sent_once(self):
+        self.cycle(["stalled", "unknown"], 15)
+        self.cycle(["stalled"], 9)
+        self.assertEqual(len(self.pushed()), 2, self.pushed())
+        self.assertRegex(self.pushed()[0], self.UNWELL)
+        self.assertIn("has not read its mail", self.pushed()[1])
+        self.cycle(["live"], 4)
+        self.assertEqual(len(self.pushed()), 3, "one recovery sentence, not two: %r" % self.pushed())
+        self.assertIn("reading its mail again", self.pushed()[2])
+
+    def test_hub_back_while_director_is_still_not_working(self):
+        self.cycle(["unknown"], 14)
+        self.cycle(["unreachable"], 6)
+        self.cycle(["unknown"], 4)
+        self.assertEqual(len(self.pushed()), 3, self.pushed())
+        self.assertIn("reachable again", self.pushed()[2])
+        self.cycle(["live"], 4)
+        self.assertEqual(len(self.pushed()), 4, self.pushed())
+        self.assertIn("director is working again", self.pushed()[3])
+
+    def test_a_two_hour_hub_outage_then_healthy_gives_two_messages(self):
+        self.cycle(["unreachable"], 24)
+        self.cycle(["live"], 6)
+        self.assertEqual(len(self.pushed()), 2, self.pushed())
+        self.assertIn("has been unreachable", self.pushed()[0])
+        self.assertIn("reachable again", self.pushed()[1])
+
+    def test_still_not_working_after_the_hub_returns_is_then_said(self):
+        self.cycle(["unreachable"], 24)
+        self.cycle(["unknown"], 4)
+        self.assertEqual(len(self.pushed()), 3, self.pushed())
+        self.assertRegex(self.pushed()[2], self.UNWELL)
+
+    def test_a_waiting_login_warning_is_dropped_for_a_new_expiry(self):
+        self.srv.fail = True
+        self.bus("live", expiry="2027-01-17T08:00:00Z")
+        self.tick()
+        self.bus("live", expiry="2027-03-01T08:00:00Z")
+        self.tick()
+        self.srv.fail = False
+        self.tick()
+        self.assertEqual(self.pushed(), [], "a warning for a replaced login was still sent")
+
+    def block_the_log(self):
+        path = os.path.join(self.env["DIRECTOR_WATCH_STATE"], "readings.jsonl")
+        os.makedirs(path)
+
+    def test_a_failed_log_write_does_not_stop_a_run(self):
+        self.block_the_log()
+        self.bus("stalled")
+        out = ""
+        for _ in range(8):
+            r = self.tick()
+            out += r.stdout + r.stderr
+        self.assertEqual(len(self.pushed()), 1, "a failed log write stopped the alert: " + out[-200:])
+        self.assertNotIn("Traceback", out, "a failed log write ended in a traceback")
+
+    def test_a_failed_log_write_does_not_stop_a_run_with_a_failed_push(self):
+        self.block_the_log()
+        self.srv.mode = "garbled"
+        self.bus("stalled")
+        out, r = "", None
+        for _ in range(8):
+            r = self.tick()
+            out += r.stdout + r.stderr
+        self.assertNotIn("Traceback", out, "a failed log write ended in a traceback")
+        self.assertIn("push failed", r.stderr, "the failed push must still be said")
+        self.assertEqual(r.returncode, 1)
+        with open(self.env["DIRECTOR_WATCH_TOPIC_FILE"]) as fh:
+            self.assertNotIn(fh.read().strip(), out, "private value in output")
 
     def test_a_short_good_spell_changes_nothing(self):
         self.bus(rc=1, err="timeout")
@@ -376,7 +485,7 @@ class WatchCase(unittest.TestCase):
         self.ticks(4)
         self.bus("unverified")
         self.ticks(20)
-        self.assertEqual(self.pushed(), [])
+        self.assertEqual([p for p in self.pushed() if "has not read its mail" in p], [])
         self.assertTrue(self.readings(), "nothing recorded")
 
     def test_bus_unreachable_pushes_after_fifteen_minutes_and_recovers(self):
