@@ -91,6 +91,8 @@ func versionLine() string {
 // cliArgs is what the command line asked for. Anything not listed here is
 // refused, rather than ignored and a live shim started (director#75).
 type cliArgs struct {
+	questionsArgs []string // questions: the verb and its arguments
+
 	mode        string // serve, preflight, version, unread, ask-reader, asks, marry
 	json        bool
 	all         bool          // unread: one row per durable, dead ones included (M1)
@@ -132,6 +134,8 @@ func parseArgs(args []string) (cliArgs, error) {
 		return cliArgs{mode: "preflight"}, nil
 	case len(args) == 1 && (args[0] == "--version" || args[0] == "version"):
 		return cliArgs{mode: "version"}, nil
+	case args[0] == "questions":
+		return cliArgs{mode: "questions", questionsArgs: args[1:]}, nil
 	case args[0] == "asks":
 		out := cliArgs{mode: "asks"}
 		idArg := false

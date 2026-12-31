@@ -651,7 +651,9 @@ fleet, and it is one of the reasons director must not be built on the feature:
 
 **Times shown to the operator are local.** Every time you show the operator is local, with the zone
 written, never a bare UTC stamp. Read the zone from the standing hook's first line (the `now` line),
-not from the host clock. With no `now` line, or one that says UTC, take the zone from the rules text or
+not from the host clock. That line uses the operating profile's `time_zone` (an IANA name such as
+`Europe/Paris`), or the host's zone when none is set (a profile without the key used to
+show one fixed zone). With no `now` line, or one that says UTC, take the zone from the rules text or
 the profile if one is named there; ask the operator only when neither names one, and until then show
 the time marked as UTC. The `now` line gives the zone's abbreviation for now; a time on the other side
 of a clock change takes the offset of its own date. The headings of `board-html`, `dws digest` and the
