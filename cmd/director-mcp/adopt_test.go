@@ -980,3 +980,82 @@ func TestAHalfMadeTakeoverIsDeletedAfterTheStepsTimeIsOver(t *testing.T) {
 		}
 	}
 }
+
+// subjectStream hangs the walk of one subject until the caller's time is up.
+type subjectStream struct {
+	jetstream.Stream
+	get func(context.Context, string) error
+}
+
+func (s subjectStream) GetMsg(ctx context.Context, seq uint64, opts ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error) {
+	raw, err := s.Stream.GetMsg(ctx, seq, opts...)
+	if err == nil {
+		if herr := s.get(ctx, raw.Subject); herr != nil {
+			return nil, herr
+		}
+	}
+	return raw, err
+}
+
+type subjectJS struct {
+	jetstream.JetStream
+	get func(context.Context, string) error
+}
+
+func (j subjectJS) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	st, err := j.JetStream.Stream(ctx, name)
+	return subjectStream{st, j.get}, err
+}
+
+func TestASlowInboxDoesNotTakeTheLastBeatsTimeFromTheRest(t *testing.T) {
+	r := newAdoptRig(t)
+	slow, sstop := r.seat(adoptA, "supervisor", "", "")
+	fast, fstop := r.seat(adoptC, "supervisor", "", "")
+	r.send(lineInbox(adoptA), "slow", 1, 1)
+	r.send(lineInbox(adoptC), "fast", 1, 1)
+	r.exit(slow, sstop)
+	r.exit(fast, fstop)
+	b := r.bare(adoptB)
+	hang := false
+	b.js = subjectJS{b.js, func(ctx context.Context, subject string) error {
+		if subject != lineInbox(adoptA) {
+			return nil
+		}
+		if hang {
+			<-ctx.Done()
+		}
+		return errors.New("no answer")
+	}}
+	for i := 0; i < adoptTicks; i++ {
+		// The first beats fail at once, so the other inbox is planned.
+		hang = i >= lineageEmptyReads
+		ctx, cancel := context.WithTimeout(r.ctx, 600*time.Millisecond)
+		b.adoptTick(ctx, nil)
+		cancel()
+	}
+	var res batchResult
+	b.drainInherited(r.ctx, 10, &res)
+	var got []string
+	for _, it := range res.Items {
+		got = append(got, it.Env.MessageID)
+	}
+	wantIDs(t, "the takeover", got, []string{"fast1"})
+	lines := strings.Join(b.startLinesCopy(), "\n")
+	if !strings.Contains(lines, "without the mail of: "+adoptA+";") {
+		t.Errorf("start lines %q do not name the slow inbox alone", lines)
+	}
+}
+
+// Another live seat of the role may read role mail, so a kept role plan is stale.
+func TestTheKeptRolePlanIsDroppedBesideALiveSeat(t *testing.T) {
+	r := newAdoptRig(t)
+	r.seat(adoptA, "supervisor", "", "")
+	b := r.bare(adoptB)
+	role := lineRole("supervisor")
+	b.adopt.roleUpto, b.adopt.ticks = 5, lineageEmptyReads
+	b.adopt.plans = map[string]subjectPlan{role: {}}
+	b.adoptTick(r.ctx, nil)
+	if _, kept := b.adopt.plans[role]; kept {
+		t.Errorf("the role plan is kept while another seat of the role is live")
+	}
+}
