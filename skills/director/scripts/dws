@@ -218,17 +218,22 @@ def now():
 PROFILE = []  # director-profile's names, loaded once from beside this script
 
 
+def profile_names():
+    """director-profile's names, from the script beside this one."""
+    if not PROFILE:
+        path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "director-profile")
+        names = {"__name__": "director_profile", "__file__": path}
+        with open(path, encoding="utf-8") as fh:
+            exec(compile(fh.read(), path, "exec"), names)
+        PROFILE.append(names)
+    return PROFILE[0]
+
+
 def local_time(t, fmt):
     """The aware time t in the user's zone. director-profile, beside this script, is the one reader of
     the setting. If it cannot be loaded the time shows as UTC and says why, never as a guess."""
     try:
-        if not PROFILE:
-            path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "director-profile")
-            names = {"__name__": "director_profile", "__file__": path}
-            with open(path, encoding="utf-8") as fh:
-                exec(compile(fh.read(), path, "exec"), names)
-            PROFILE.append(names)
-        return PROFILE[0]["local_time"](t, fmt)
+        return profile_names()["local_time"](t, fmt)
     except Exception as err:
         utc = t.astimezone(datetime.timezone.utc).strftime(fmt)
         return "%s (time_zone not read: %s)" % (utc, type(err).__name__)
@@ -3827,6 +3832,90 @@ def status_entry(feature, rows, t_now):
     return done, updated, lines
 
 
+PHONE_ALERT_UNKNOWN = "Phone alert: not known"
+RUN_OUTCOMES = ("succeeded", "failed", "cancelled")
+PHONE_ALERT_AHEAD = datetime.timedelta(minutes=5)  # how far marvel's host may run ahead of this one
+
+
+def phone_alert_row(table):
+    """The one row marvel describes for the scheduled role the profile names, or None when it cannot
+    be read. marvel's own words never reach the page: an error or a run's result can hold what is private."""
+    try:
+        out = subprocess.run(["marvel", "--cluster", table["cluster"], "describe", "team", table["team"]],
+                             capture_output=True, text=True, timeout=30)
+        if out.returncode != 0:
+            return None
+        start = out.stdout.index("[", out.stdout.index('"Schedules":'))
+        schedules = json.JSONDecoder().raw_decode(out.stdout, start)[0]
+        rows = [s for s in schedules if s["role"] == table["role"]]
+        return rows[0] if len(rows) == 1 else None
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return None
+
+
+def phone_alert_line(t_now):
+    """The page's line about the phone alert, or None when there is no profile or no [phone_alert]
+    table. A profile that cannot be parsed counts as having one if it says phone_alert. "working" needs a good run inside the last day; the run itself fails without a good test."""
+    try:
+        names = profile_names()
+        path = names["find_file"](None)[0]
+        if path is None:
+            return None
+        try:
+            os.lstat(path)  # only a true "not found" means no profile; a broken link is one
+        except FileNotFoundError:
+            return None
+        with open(path, "rb") as fh:
+            text = fh.read()
+    except Exception:
+        return PHONE_ALERT_UNKNOWN
+    try:
+        data = names["load"](None)[0]
+    except Exception:  # an old python3 has no TOML reader
+        data = None
+    if data is None:
+        return PHONE_ALERT_UNKNOWN if b"phone_alert" in text else None
+    table = data.get("phone_alert")
+    if table is None:
+        return None
+    if names["validate_phone_alert"](table):
+        return PHONE_ALERT_UNKNOWN
+    row = phone_alert_row(table)
+    if row is None:
+        return PHONE_ALERT_UNKNOWN
+
+    def at(t):
+        return local_time(t, "%Y-%m-%d %H:%M %Z")
+
+    try:
+        stale = row["stale"]
+        # newest first
+        runs = [(r["outcome"], instant(r["ended_at"])) for r in row["runs"]]
+        if type(stale) is not bool or any(o not in RUN_OUTCOMES or not t for o, t in runs):
+            return PHONE_ALERT_UNKNOWN
+        if any(newer[1] < older[1] for newer, older in zip(runs, runs[1:])):
+            return PHONE_ALERT_UNKNOWN
+        last_good = instant(row.get("last_succeeded_at"))
+    except (KeyError, TypeError, AttributeError):
+        return PHONE_ALERT_UNKNOWN
+    decided = [o for o, _ in runs if o != "cancelled"]
+    if decided and decided[0] == "failed":
+        return "Phone alert: failing, " + (f"last good run {at(last_good)}" if last_good else "no good run recorded")
+    if stale:
+        return "Phone alert: stale, " + (f"last good run {at(last_good)}" if last_good else "no good run recorded")
+    # a cancelled run takes a failed run's place in what marvel keeps, so one above the newest
+    # success can hide a failure
+    if not runs or runs[0][0] != "succeeded":
+        return PHONE_ALERT_UNKNOWN
+    ran = runs[0][1]
+    age = instant(t_now) - ran
+    if age < -PHONE_ALERT_AHEAD:
+        return PHONE_ALERT_UNKNOWN
+    if age > datetime.timedelta(days=1):
+        return f"Phone alert: stale, last good run {at(ran)}"
+    return f"Phone alert: working, last run {at(ran)}"
+
+
 DATE_TEXT = re.compile(r"(?<!\d)(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(:\d\d(?:\.\d+)?)?(Z|[+-]\d\d:?\d\d))?")
 
 
@@ -4004,10 +4093,12 @@ def status_page_text():
     whole = sources == 1 + desk and not asked[1]
     waiting = str(count) if whole else f"at least {count}" if sources else "not read"
 
+    alert = phone_alert_line(t_now)
     out = [[f"Checked at {local_text(t_now)}. If that is more than two hours ago, this page has stopped.",
             f"<!-- made: {t_now} -->"],
-           [f"Features in progress: {in_progress}. Recorded decisions waiting: {waiting}."],
-           ["## Waiting for you"]] + blocks + [["## Features"]]
+           [f"Features in progress: {in_progress}. Recorded decisions waiting: {waiting}."]]
+    out += [[alert]] if alert else []
+    out += [["## Waiting for you"]] + blocks + [["## Features"]]
     if not os.path.isfile(LEDGER):
         out.append(["not read: the workstream ledger"])
     if stray:
