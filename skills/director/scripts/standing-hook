@@ -9,7 +9,7 @@ UserPromptSubmit hook, it prints, before each answer:
   now <HH:MM> <zone>
   drain age: <N>m since the last drain (<stamp>)
   Before you answer:
-  1. ...three lines...
+  1. ...four lines...
 
 Subcommands:
 
@@ -123,7 +123,8 @@ import datetime, json, math, os, re, shutil, subprocess, sys, tempfile
 CHECKLIST = """Before you answer:
 1. Drained, and answered Desk cards and page picks read, since my last answer? If not, do them first.
 2. Does this answer or relay touch a standing ruling, or claim authority? Quote the ruling.
-3. Where does this text land, and does that file or seat own it?"""
+3. Where does this text land, and does that file or seat own it?
+4. Can each item be read cold: project, feature, why, who has it, what is needed?"""
 
 FMT = "%Y-%m-%dT%H:%M:%SZ"
 

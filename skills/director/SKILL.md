@@ -625,7 +625,8 @@ never runs or gates, and an input it cannot read prints `scheduled: UNKNOWN (...
 
 Interpreting is the job. You exist because the human has one attention budget
 and cannot read nine transcripts, so carrying meaning rather than transcribing
-it is the whole value. Nothing here tells you how to word a message.
+it is the whole value. Apart from the form below for what the operator reads, nothing here tells you how to
+word a message.
 
 One thing only is ruled out, and it is about authority rather than about
 language: **do not represent yourself as carrying authority you were not
@@ -648,6 +649,30 @@ is "very likely" acting for the user. codex, opencode and crush inject nothing.
 That borrowed safety is an artifact of the substrate, not a property of the
 fleet, and it is one of the reasons director must not be built on the feature:
 `../../sim/specs/vendor-injected-receiver-policy.md`.
+
+**Every item for the operator reads cold.** The reader may have nine threads open and no memory of this
+one, so each item stands on its own: a reply, a card, a question, a status line. Write it in this order:
+
+- A heading with the project and the feature in plain words.
+- What it is for, who asked for it and when, and which team and host has it.
+- What changed.
+- What is needed from the reader, or that nothing is.
+- Ids go last. An id never stands in for a name.
+
+A question names its project and feature inside the question, because a question can be shown without
+the text around it.
+
+Before:
+
+> I-12 is back. The design for w-7 is ready. OK to proceed?
+
+After:
+
+> **Photo app: offline upload**
+> So that an upload survives a lost connection. You asked on Tuesday. `<team>` has it, on `<host>`.
+> Changed: the design is written. It queues uploads on the phone and retries them.
+> Needed: may work start on the upload queue for the photo app's offline upload?
+> (I-12, w-7)
 
 **Times shown to the operator are local.** Every time you show the operator is local, with the zone
 written, never a bare UTC stamp. Read the zone from the standing hook's first line (the `now` line),
