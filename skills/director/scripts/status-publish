@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""status-publish - put the status page into one existing private GitHub issue.
+
+It runs `dws status-page` beside it (or takes --file), replaces every row that holds a name on the
+withholding list, and writes the issue body with gh. It creates no issue and no repository.
+
+  status-publish [--file PAGE]
+  status-publish --clear        forget a stop, after a person has fixed the cause
+
+Settings come from status-publish.json in $DIRECTOR_STATE (default ~/.director/state). No flag and
+no other variable changes the target, and the host is always github.com.
+
+  {"repo": "owner/name", "issue": 7, "gh": "/full/path/to/gh", "withhold": "/path/to/names"}
+
+The withholding list is one name per line; blank lines and lines that start with # are not names. A
+row is replaced when a listed name is found anywhere in it, so a row can be replaced that did not
+need to be. What is compared: the row as written and after each round of HTML character decoding,
+each also with tags, comment marks and link targets taken out, and with whole comments taken out. The list and the row are folded alike:
+compatibility forms, case, spacing, control and invisible formatting characters, and the marks
+\\ * _ ~ ` [ ]. A name with four or more letters and
+digits is compared a second time as those alone, so joined and punctuated forms are found. A row that
+nests character references more than eight deep stops the run. Not matched: another spelling or an alias, a name split across rows, and formatting
+beyond these in a page given with --file. The list stays on this host: it is never printed, stored or
+published. With no readable list, or an empty one, nothing is published. A page is taken only whole:
+a "Checked at" line, a made time that is a real date, and a last section with something in it.
+
+It writes only to an issue of that repository, only when the repository answers PRIVATE just before
+the write, and when something other than the time changed, else at most once an hour to renew the
+"Checked at" line. Each attempt is counted before any call, and a count that cannot be saved stops
+the run. After three failures in a row it is stopped: it tries once every four hours, counted from
+the last try. A try that works resets the count; one that fails leaves it stopped, with the time of
+the first failure and the newest reason. Between tries it makes no GitHub call, says since when, why
+and when it tries next, and exits nonzero; --clear ends the stop, once any run in progress has finished. A count file that cannot
+be read is a stop too, and its four hours run from the file's own time. One run works at a time.
+What gh prints on a failure is never shown or stored; only its exit number is.
+It never reads, prints or stores a token.
+"""
+import argparse, datetime, fcntl, html, json, os, re, subprocess, sys, tempfile, unicodedata
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+STATE = os.environ.get("DIRECTOR_STATE") or os.path.expanduser("~/.director/state")
+SETTINGS = os.path.join(STATE, "status-publish.json")
+FAILURES = os.path.join(STATE, "status-publish-failures.json")
+BODY_LIMIT = 65536  # GitHub's limit on an issue body, in characters
+RENEW_SECONDS = 3600
+STOP_AFTER = 3
+MAX_DECODINGS = 8  # rounds of HTML character decoding one row may need
+JOINED_MIN = 4  # the fewest letters and digits a name needs to be compared as those alone
+RETRY_SECONDS = 4 * 3600  # how long a stopped publisher waits between tries
+REPO = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*$")
+MADE = re.compile(r"^<!-- made: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) -->$", re.M)
+LOCK = os.path.join(STATE, "status-publish.lock")
+HOST = "github.com"
+MARKS = str.maketrans("", "", "\\*_~`[]")
+UNSAVED = "the failure state could not be saved; publication stopped"
+UNFINISHED = "the previous run did not finish"
+# Only these texts are printed again from the count file.
+SAID = re.compile(
+    r"could not (read|write) GitHub \(exit -?\d+\)|GitHub command (could not start|timed out)|"
+    r"dws status-page failed \(exit -?\d+\)|unexpected error \(\w+\)|the page is \d+ characters; GitHub takes \d+|"
+    r"status-publish\.json( has no (repo|issue|gh|withhold)| cannot be read|: [A-Za-z/ ]+)|"
+    r"the withholding list (cannot be read|is empty); nothing published|the page cannot be read|"
+    r"the page is not whole; nothing published|that number is not an issue of that repository; nothing published|"
+    r"HTML character references are nested too deeply; nothing published|"
+    r"another repository answered; nothing published|the repository is not PRIVATE; nothing published|"
+    + UNFINISHED + "|the failure count cannot be read")
+
+
+class Failed(Exception):
+    pass
+
+
+def now():
+    """UTC now; DWS_NOW overrides it only with DWS_TEST_CLOCK=1, as in dws."""
+    fixed = os.environ.get("DWS_NOW") if os.environ.get("DWS_TEST_CLOCK") == "1" else None
+    return fixed or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def stamp(text):
+    return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+
+
+def told(when):
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def settings():
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            s = json.load(f)
+        repo, issue, gh, names = s["repo"], s["issue"], s["gh"], s["withhold"]
+    except KeyError as err:
+        raise Failed(f"status-publish.json has no {err.args[0]}")
+    except (OSError, ValueError, TypeError):
+        raise Failed("status-publish.json cannot be read")
+    if not (isinstance(repo, str) and REPO.match(repo) and type(issue) is int and issue > 0):
+        raise Failed("status-publish.json: repo must be owner/name and issue a number")
+    if not (isinstance(gh, str) and os.path.isabs(gh)):
+        raise Failed("status-publish.json: gh must be a full path")
+    if not isinstance(names, str):
+        raise Failed("status-publish.json: withhold must be the path of the list")
+    return repo, str(issue), gh, names
+
+
+def key(text):
+    """One form for a listed name and for the text it is looked for in, with whitespace and control
+    characters treated as dws treats them."""
+    text = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
+    text = " ".join(text.split())
+    text = "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf"))
+    return " ".join(text.translate(MARKS).split())
+
+
+def letters(text):
+    """The letters and digits of a key alone."""
+    return "".join(c for c in text if c.isalnum())
+
+
+def decodings(text):
+    """The text as written and after each round of HTML character decoding."""
+    steps = [text]
+    while html.unescape(steps[-1]) != steps[-1]:
+        if len(steps) > MAX_DECODINGS:  # each round keeps a copy, so the rounds are bounded
+            raise Failed("HTML character references are nested too deeply; nothing published")
+        steps.append(html.unescape(steps[-1]))
+    return steps
+
+
+def withholding(path):
+    """The listed names, as keys."""
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            lines = [line.strip() for line in f]
+    except (OSError, ValueError):
+        raise Failed("the withholding list cannot be read; nothing published")
+    names = list(dict.fromkeys(k for x in lines if not x.startswith("#") for k in map(key, decodings(x)) if k))
+    if not names:  # a list emptied by accident must not publish everything
+        raise Failed("the withholding list is empty; nothing published")
+    return names
+
+
+def held(text, names):
+    """Whether a row holds a name, in any of the forms compared."""
+    views = []
+    for step in decodings(text):
+        bare = re.sub(r"\]\((?:[^()\s]|\([^()\s]*\))*(\s+\"[^\"]*\")?\)", "]", step)
+        uncommented = re.sub(r"<!--.*?-->", "", bare, flags=re.S)
+        views += [key(step), key(re.sub(r"<!--|-->|<[^<>]*>", "", bare)), key(re.sub(r"<[^<>]*>", "", uncommented))]
+    joined = [letters(v) for v in views]
+    return (any(n in v for n in names for v in views)
+            or any(n in v for n in map(letters, names) if len(n) >= JOINED_MIN for v in joined))
+
+
+def withheld(page, names):
+    """The page with every row that holds a listed name replaced. A row is one blank-line block."""
+    blocks = page.rstrip("\n").split("\n\n")
+    hits = [held(b, names) for b in blocks]
+    out = ["one row withheld" if hit else b for b, hit in zip(blocks, hits)]
+    n = sum(hits)
+    if n:
+        out.append(f"{n} row{'' if n == 1 else 's'} withheld.")
+    return "\n\n".join(out) + "\n"
+
+
+def run_gh(gh, args, doing):
+    """gh's stdout. What gh says on a failure is dropped: it can hold paths, addresses or accounts."""
+    env = {k: v for k, v in os.environ.items() if k != "GH_REPO"}
+    env["GH_HOST"] = HOST
+    try:
+        out = subprocess.run([gh, *args], capture_output=True, text=True, timeout=60, env=env)
+    except subprocess.TimeoutExpired:
+        raise Failed("GitHub command timed out")
+    except (OSError, subprocess.SubprocessError):
+        raise Failed("GitHub command could not start")
+    if out.returncode != 0:
+        raise Failed(f"could not {doing} GitHub (exit {out.returncode})")
+    return out.stdout
+
+
+def generate(tmp):
+    path = os.path.join(tmp, "page.md")
+    out = subprocess.run([sys.executable, os.path.join(HERE, "dws"), "status-page", "--out", path],
+                         capture_output=True, text=True, timeout=300)
+    if out.returncode != 0:
+        raise Failed(f"dws status-page failed (exit {out.returncode})")
+    return path
+
+
+def timeless(body):
+    """The body without the two lines that change on every run."""
+    return [x for x in body.replace("\r\n", "\n").strip().split("\n")
+            if not (x.startswith("Checked at ") or MADE.match(x))]
+
+
+def whole(page):
+    """A "Checked at" line, a made time that is a real date, and a last section that is not empty."""
+    made = MADE.search(page)
+    try:
+        stamp(made.group(1) if made else "")
+    except ValueError:
+        return False
+    return bool(re.search(r"^Checked at ", page, re.M) and re.search(r"^## Features\n\s*\S", page, re.M))
+
+
+def publish(source):
+    repo, issue, gh, listed = settings()
+    names = withholding(listed)
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            with open(source or generate(tmp), encoding="utf-8") as f:
+                page = f.read()
+        except (OSError, ValueError):
+            raise Failed("the page cannot be read")
+        if not whole(page):
+            raise Failed("the page is not whole; nothing published")
+        body = withheld(page, names)
+        if len(body) > BODY_LIMIT:
+            raise Failed(f"the page is {len(body)} characters; GitHub takes {BODY_LIMIT}")
+        target, address = f"{HOST}/{repo}", f"https://{HOST}/{repo}".lower()
+        got = run_gh(gh, ["issue", "view", issue, "--repo", target, "--json", "url,body", "-q", '.url + "\\n" + .body'], "read")
+        url, _, current = got.partition("\n")
+        # A pull request answers to an issue number too, and an edit would replace its description.
+        if url.strip().lower() != f"{address}/issues/{issue}":
+            raise Failed("that number is not an issue of that repository; nothing published")
+        made = MADE.search(current.replace("\r\n", "\n"))
+        if made and timeless(current) == timeless(body):
+            try:
+                age = (stamp(now()) - stamp(made.group(1))).total_seconds()
+            except ValueError:
+                age = -1  # a date that is none is due
+            if 0 <= age < RENEW_SECONDS:  # so is one that is still to come
+                return
+        path = os.path.join(tmp, "body.md")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(body)
+        # Asked last, so the answer is as fresh as it can be when the write is made.
+        seen = run_gh(gh, ["repo", "view", target, "--json", "visibility,url", "-q", '.visibility + " " + .url'], "read")
+        visibility, _, where = seen.strip().partition(" ")
+        if where.lower() != address:
+            raise Failed("another repository answered; nothing published")
+        if visibility != "PRIVATE":
+            raise Failed("the repository is not PRIVATE; nothing published")
+        run_gh(gh, ["issue", "edit", issue, "--repo", target, "--body-file", path], "write")
+
+
+def failures():
+    """The count file. One that exists and cannot be read reads as stopped, never as clean, and was
+    last tried at the file's own time."""
+    try:
+        with open(FAILURES, encoding="utf-8") as f:
+            d = json.load(f)
+        d = {"count": int(d["count"]), "since": str(d["since"]), "why": str(d["why"]), "tried": str(d.get("tried", ""))}
+        if d["since"] not in ("", "unknown"):
+            try:
+                stamp(d["since"])
+            except ValueError:
+                d["since"] = "unknown"
+        if not SAID.fullmatch(d["why"]):
+            d["why"] = "previous failure details withheld"
+        if d["count"] >= STOP_AFTER:
+            stamp(d["tried"])
+        return d
+    except FileNotFoundError:
+        return {"count": 0, "since": "", "why": "", "tried": ""}
+    except (OSError, ValueError, KeyError, TypeError):
+        try:
+            tried = told(datetime.datetime.fromtimestamp(os.stat(FAILURES).st_mtime, datetime.timezone.utc))
+        except OSError:
+            tried = now()
+        return {"count": STOP_AFTER, "since": "unknown", "why": "the failure count cannot be read", "tried": tried}
+
+
+def record(count, since="", why="", tried=""):
+    fd, tmp = tempfile.mkstemp(dir=STATE, prefix="status-publish-failures.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"count": count, "since": since, "why": why, "tried": tried}, f)
+        os.replace(tmp, FAILURES)
+    except OSError:
+        os.unlink(tmp)  # this run made it
+        raise
+
+
+def stopped(d):
+    """True, after saying so, when a stopped publisher is not due for its next try."""
+    # A last try later than now is a clock that moved; try once rather than wait for it.
+    if not 0 <= (stamp(now()) - stamp(d["tried"])).total_seconds() < RETRY_SECONDS:
+        return False
+    due = told(stamp(d["tried"]) + datetime.timedelta(seconds=RETRY_SECONDS))
+    print(f"status-publish: stopped since {d['since']}: {d['why']}; "
+          f"next try at {due}, or clear with status-publish --clear", file=sys.stderr)
+    return True
+
+
+def say(why):
+    print(f"status-publish: {why}", file=sys.stderr)
+    return 1
+
+
+def attempt(source):
+    """One counted run, under the lock."""
+    before = failures()
+    if before["count"] >= STOP_AFTER and stopped(before):
+        return 1
+    at = now()
+    count, since = before["count"] + 1, before["since"] or at
+    try:
+        record(count, since, UNFINISHED, at)  # counted before any call, so no later fault can lose it
+    except OSError:
+        return say(UNSAVED)
+    try:
+        publish(source)
+    except Exception as err:
+        # An error nobody wrote a message for is named by its type alone, since its text can hold a
+        # path or part of the page.
+        why = str(err) if isinstance(err, Failed) else f"unexpected error ({type(err).__name__})"
+        try:
+            record(count, since, why, at)
+        except OSError:
+            why = f"{why}; {UNSAVED}"
+        return say(why)
+    try:
+        record(0)
+    except OSError:
+        return say(f"published, but {UNSAVED}")
+    return 0
+
+
+def main(argv):
+    p = argparse.ArgumentParser(prog="status-publish", allow_abbrev=False, description="put the status page into one private issue")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--file", help="publish this page instead of what dws status-page prints")
+    g.add_argument("--clear", action="store_true", help="forget the failures and the stop")
+    a = p.parse_args(argv)
+    try:
+        os.makedirs(STATE, exist_ok=True)
+        lock = open(LOCK, "a")
+    except OSError:
+        return say(UNSAVED)
+    with lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if a.clear else fcntl.LOCK_NB))
+            if a.clear:
+                record(0)
+                return 0
+        except BlockingIOError:
+            return say("another run is publishing; nothing done")
+        except OSError:
+            return say(UNSAVED)
+        return attempt(a.file)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
