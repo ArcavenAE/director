@@ -15,7 +15,6 @@ after editing board.md, run this if board.html already exists (opt-in by
 existence; a director that never made the page pays nothing).
 """
 import datetime
-import zoneinfo
 import html as htmlmod
 import json
 import os
@@ -57,20 +56,29 @@ LEDGER_CSS = """<style>
 </style>"""
 
 
-# Every time the page shows the operator is local, America/Chicago (CST or CDT), read from the tz database
-# by name and never from the host clock's zone. DIRECTOR_TZ is a test-only override, honored only with
-# DWS_TEST_CLOCK=1. Stored values stay UTC.
-LOCAL_ZONE = "America/Chicago"
+# Every time the page shows the operator is local: the operating profile's time_zone, else the host's
+# zone. Stored values stay UTC.
+PROFILE = []  # director-profile's names, loaded once from beside this script
+
+
+def local_time(t, fmt):
+    """The aware time t in the user's zone. director-profile, beside this script, is the one reader of
+    the setting. If it cannot be loaded the time shows as UTC and says why, never as a guess."""
+    try:
+        if not PROFILE:
+            path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "director-profile")
+            names = {"__name__": "director_profile", "__file__": path}
+            with open(path, encoding="utf-8") as fh:
+                exec(compile(fh.read(), path, "exec"), names)
+            PROFILE.append(names)
+        return PROFILE[0]["local_time"](t, fmt)
+    except Exception as err:
+        utc = t.astimezone(datetime.timezone.utc).strftime(fmt)
+        return "%s (time_zone not read: %s)" % (utc, type(err).__name__)
 
 
 def local_stamp(t: datetime.datetime) -> str:
-    name = LOCAL_ZONE
-    if os.environ.get("DWS_TEST_CLOCK") == "1" and os.environ.get("DIRECTOR_TZ"):
-        name = os.environ["DIRECTOR_TZ"]
-    try:
-        return t.astimezone(zoneinfo.ZoneInfo(name)).strftime("%Y-%m-%d %H:%M %Z")
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError, KeyError, OSError) as err:
-        return t.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC") + f" ({name} unreadable: {type(err).__name__})"
+    return local_time(t, "%Y-%m-%d %H:%M %Z")
 
 
 def now_utc() -> datetime.datetime:
@@ -727,7 +735,7 @@ def main() -> None:
         tail = "\n</details>"
     # One pass over the template, so text a placeholder is replaced with (a
     # ledger row, board.md) is never scanned for placeholders again.
-    subs = {"__LEDGER_HEAD__": head, "__LEDGER_TAIL__": tail, "__GENERATED__": generated,
+    subs = {"__LEDGER_HEAD__": head, "__LEDGER_TAIL__": tail, "__GENERATED__": htmlmod.escape(generated, quote=False),
             "__SRC__": htmlmod.escape(src_label), "__BOARD_JSON__": payload}
     html = re.sub("|".join(map(re.escape, subs)), lambda m: subs[m.group(0)], TEMPLATE)
     helper = pathlib.Path(__file__).resolve().with_name("page-namespace")

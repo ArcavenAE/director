@@ -172,7 +172,7 @@ printf '%s\n' "$OUT" | grep -q 'firing 20261105T110000Z' \
   && ok "a cron with day-of-month and day-of-week reads Thursday 11-05 as due" || bad "a cron with day-of-month and day-of-week reads Thursday 11-05 as due" "$OUT"
 
 # 12. what it cannot read becomes a GAP, exit 0.
-describe othertz "0 11 * * 1-5" America/Chicago "[]"
+describe othertz "0 11 * * 1-5" Europe/Paris "[]"
 sweep othertz "$THU_1305"; check "a timezone other than UTC is a gap, not a guess" 0 1
 describe badcron "0 11 * * MON" Etc/UTC "[]"
 sweep badcron "$THU_1305"; check "a cron it cannot read is a gap" 0 1

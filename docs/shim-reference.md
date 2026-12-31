@@ -102,6 +102,8 @@ The channel cue (#166). On when `DIRECTOR_CUE` is unset and off for any value ot
 |---|---|
 | `DIRECTOR_CUE` | `1` makes the shim send its Claude Code a `notifications/claude/channel` notice when mail arrives (arrivals close together fold into one), so an idle seat is woken; an unset variable does too, and any other value turns it off. It needs `--dangerously-load-development-channels server:director` on the `claude` command line, and that flag brings a one-time startup prompt that needs a person (`docs/getting-started.md`, section 4). A seat without the cue reads mail only when it polls |
 | `DIRECTOR_CUE_CLASS` | the class-aware cue: mail that needs an act is cued at once, and routine mail is held up to the cue window (300 s), so a seat that reads it first gets no cue for it. On when unset for the seat whose `DIRECTOR_GLOBAL_ROLE` is `director`, off when unset for every other seat; `1` turns it on and any other value, `0` included, turns it off. An `AGREE` counts as routine unless its body has a `GATE`, `Pre-GATE` or `WORD` line, it sets `wake: now`, or its `reply_by` has passed or cannot be read; such a routine `AGREE` does not use up the ask, so the answer after it is still cued at once. Held mail whose `reply_by` passes is cued on the next poll, not at the window's end. The drain's `proposed_tier` reads the same rule on every seat, cue or no cue |
+| `DIRECTOR_CUE_HOLD_SECONDS` | how long the class-aware cue holds mail before one cue covers it. A whole number of seconds from 30 to 86400; default 300. Anything else is logged in one line and the default applies. A longer hold is published in the presence row as `hold_s`, and readers flag such a row at twice that; a reader older than this field still flags it at its own bound. |
+| `DIRECTOR_CUE_STRICT` | `1` narrows what is cued at once under the class-aware cue to `wake: now`, a `FAILURE`, a message of any kind whose `reply_by` falls within the hold, and anything unreadable. Any cue then covers all held mail, and `wait_for_message` with no `max` returns everything waiting that fits, in the batch shape, with `remaining`. A startup reach test should set `wake: now`. Off by default. |
 
 The presence watch. Off unless `DIRECTOR_PRESENCE_WATCH` is `1` and the seat holds the
 global director role; with it on the shim offers `cancel_held` and holds some global
@@ -1192,3 +1194,10 @@ no longer answers `kill -0` is a shim that died inside the TTL.
 - It does not hold a hub credential. In global mode the leaf link holds the
   cluster credential and the broker holds the leaf link.
 - It does not rename. An id is validated and used as given, or refused.
+
+## The question record
+
+Off unless `DIRECTOR_QUESTIONS=1`, read once at start. It adds the
+`record_question` and `close_question` tools and the `director-mcp questions`
+subcommand. The file, its rows and the commands are in
+[questions.md](questions.md).

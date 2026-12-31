@@ -419,7 +419,7 @@ their own: they run only inside turns the operator starts, so a fast run of
 questions crowds them out. Three scripts in `scripts/` give them one.
 
 - `standing-hook` is a prompt hook. Wired as a Claude Code `UserPromptSubmit`
-  hook, it prints the drain age and the three-line checklist before each
+  hook, it prints the drain age and the four-line checklist before each
   answer. The director-mcp shim records a drain itself: a `wait_for_message` with `max` above 1 that returns with `remaining` 0 writes `last-drain`. Run `${DIRECTOR_HOME:-$HOME/.director}/bin/standing-hook beat` by hand only after a drain that ended another way (the silence note, or a single-message wait). With no
   heartbeat it says the age is unknown; it never invents one. Its last line gives
   the age of the last stalled-ideas scan (`dbi`, run by the sweep, then
@@ -446,7 +446,7 @@ The hook entry, in the session's settings:
 ```
 
 The sweep order on the tick, which is the drain and the Desk read that the
-hook's three-line checklist asks about:
+hook's four-line checklist asks about:
 
 1. Drain the bus inbox: `inbox_summary`, then `wait_for_message` with `max`
    above 1 until `remaining` is 0 or the reply is the silence note. This gives
@@ -625,7 +625,8 @@ never runs or gates, and an input it cannot read prints `scheduled: UNKNOWN (...
 
 Interpreting is the job. You exist because the human has one attention budget
 and cannot read nine transcripts, so carrying meaning rather than transcribing
-it is the whole value. Nothing here tells you how to word a message.
+it is the whole value. Apart from the form below for what the operator reads, nothing here tells you how to
+word a message.
 
 One thing only is ruled out, and it is about authority rather than about
 language: **do not represent yourself as carrying authority you were not
@@ -649,9 +650,38 @@ That borrowed safety is an artifact of the substrate, not a property of the
 fleet, and it is one of the reasons director must not be built on the feature:
 `../../sim/specs/vendor-injected-receiver-policy.md`.
 
+**Every item for the operator reads cold.** The reader may have nine threads open and no memory of this
+one, so each item stands on its own: a reply, a card, a question, a status line. Write it in this order:
+
+- A heading with the project and the feature in plain words.
+- What it is for, who asked for it and when, and which team and host has it.
+- What changed.
+- What is needed from the reader, or that nothing is.
+- Ids go last. An id never stands in for a name.
+
+A question names its project and feature inside the question, because a question can be shown without
+the text around it.
+
+A shape that is fixed elsewhere, such as the card standard or the sweep's lines, stays as it is; names in
+plain words apply inside it.
+
+Before:
+
+> I-12 is back. The design for w-7 is ready. OK to proceed?
+
+After:
+
+> **Photo app: offline upload**
+> So that an upload survives a lost connection. You asked on Tuesday. `<team>` has it, on `<host>`.
+> Changed: the design is written. It queues uploads on the phone and retries them.
+> Needed: may work start on the upload queue for the photo app's offline upload?
+> (I-12, w-7)
+
 **Times shown to the operator are local.** Every time you show the operator is local, with the zone
 written, never a bare UTC stamp. Read the zone from the standing hook's first line (the `now` line),
-not from the host clock. With no `now` line, or one that says UTC, take the zone from the rules text or
+not from the host clock. That line uses the operating profile's `time_zone` (an IANA name such as
+`Europe/Paris`), or the host's zone when none is set (a profile without the key used to
+show one fixed zone). With no `now` line, or one that says UTC, take the zone from the rules text or
 the profile if one is named there; ask the operator only when neither names one, and until then show
 the time marked as UTC. The `now` line gives the zone's abbreviation for now; a time on the other side
 of a clock change takes the offset of its own date. The headings of `board-html`, `dws digest` and the

@@ -82,7 +82,9 @@ type Server struct {
 	// testBeforeReply runs after a call's tool returns and before its reply is
 	// written; tests use it to land a cancel there.
 	testBeforeReply func(context.Context)
-	wg              sync.WaitGroup
+	// questions is DIRECTOR_QUESTIONS, read once at start.
+	questions bool
+	wg        sync.WaitGroup
 }
 
 // callEntry is one tools/call. After its reply is written, items holds the mail
@@ -108,7 +110,8 @@ func newServer(bus *Bus, logf func(string, ...any), cueOn bool) *Server {
 			logf("threshold table: %v; the late-cancel window keeps its default", err)
 		}
 	}
-	s.tools = withHoldTools(toolCatalogHandled(bus.globalCfg, cueOn, bus.handled != nil), bus.watch != nil)
+	s.questions = questionsOn()
+	s.tools = withQuestionTools(withHoldTools(toolCatalogHandled(bus.globalCfg, cueOn, bus.handled != nil), bus.watch != nil), s.questions)
 	return s
 }
 
@@ -128,7 +131,8 @@ func newPendingServer(gcfg *globalConfig, logf func(string, ...any), cueOn, hand
 			logf("threshold table: %v; the late-cancel window keeps its default", err)
 		}
 	}
-	s.tools = withHoldTools(toolCatalogHandled(gcfg, cueOn, handledOn), watchOn)
+	s.questions = questionsOn()
+	s.tools = withQuestionTools(withHoldTools(toolCatalogHandled(gcfg, cueOn, handledOn), watchOn), s.questions)
 	return s
 }
 
@@ -168,6 +172,9 @@ func (s *Server) dispatch2(ctx context.Context, name string, args json.RawMessag
 	}
 	if err := b.closedError(); err != nil {
 		return nil, err
+	}
+	if s.questions && (name == "record_question" || name == "close_question") {
+		return questionTool(ctx, b, name, args)
 	}
 	return dispatchTool(ctx, b, name, args)
 }

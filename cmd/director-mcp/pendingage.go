@@ -48,3 +48,13 @@ func ageSeconds(v any) (float64, bool) {
 	}
 	return 0, false
 }
+
+// boundFor is the bound for a row whose seat publishes how long it holds mail
+// (hold_s): twice that, when it is more than the reader's own bound. A value
+// past the longest hold a seat accepts is cut to it.
+func boundFor(holdS *float64, base time.Duration) time.Duration {
+	if holdS == nil || !(*holdS > 0) {
+		return base
+	}
+	return max(base, 2*time.Duration(min(*holdS, maxCueHoldSeconds))*time.Second)
+}

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Prove standing-hook shows drain age and the three-line checklist, and that the
+# Prove standing-hook shows drain age and the four-line checklist, and that the
 # heartbeat comes from the clock:
 #   - with no heartbeat it says the age is unknown instead of inventing one;
 #   - after `beat` the age reads 0m and the stamp lies between two `date -u` readings;
 #   - an old heartbeat reads its age in minutes;
 #   - a future stamp and a garbled file read as unknown;
-#   - the checklist is printed after the age line, three numbered lines;
+#   - the checklist is printed after the age line, four numbered lines, the fourth on whether each item reads cold;
+#   - SKILL.md states the form of an operator-facing item under Relaying;
 #   - `beat` takes no argument that could set the time;
 #   - the heartbeat is replaced by rename (an old hard link keeps the old bytes);
 #   - "dash last applied: T" is the last_run in dash-writer.json, sits between the checklist and the stalled-ideas
@@ -56,7 +57,12 @@ hook | sed -n 1p | grep -q '^drain age: unknown' && ok "a garbled file reads as 
 
 out="$(hook)"
 [[ "$(printf '%s\n' "$out" | sed -n 2p)" == "Before you answer:" ]] && ok "the checklist follows the age line" || bad "the checklist follows the age line"
-[[ "$(printf '%s\n' "$out" | grep -c '^[123]\. ')" == 3 ]] && ok "the checklist has three numbered lines" || bad "the checklist has three numbered lines"
+[[ "$(printf '%s\n' "$out" | grep -c '^[0-9]\. ')" == 4 ]] && ok "the checklist has four numbered lines" || bad "the checklist has four numbered lines"
+printf '%s\n' "$out" | grep -qx '4\. Can each item be read cold: project, feature, why, who has it, what is needed?' && ok "line 4 is the read-cold check" || bad "line 4 wording"
+relay="$(sed -n '/^## Relaying/,/^## Warning orders/p' "$here/../SKILL.md" | tr '\n' ' ' | tr -s ' ')"
+for want in 'Every item for the operator reads cold.' 'A heading with the project and the feature in plain words' 'who asked for it and when' 'which team and host has it' 'Ids go last' 'A question names its project and feature inside the question'; do
+  [[ "$relay" == *"$want"* ]] && ok "SKILL.md Relaying says: $want" || bad "SKILL.md Relaying says: $want"
+done
 printf '%s\n' "$out" | grep -q '^1\. Drained, and answered Desk cards and page picks read, since my last answer' && ok "line 1 is the drain, cards and page picks check" || bad "line 1 wording"
 
 if "$H" beat 2000-01-01T00:00:00Z >/dev/null 2>&1; then bad "beat refuses a time argument"; else ok "beat refuses a time argument"; fi
@@ -85,7 +91,7 @@ fi
 rm -f "$DIRECTOR_STATE/last-stalled-scan"
 last="$(tail1)"
 [[ "$last" == "stalled ideas: unknown, no scan recorded"* ]] && ok "no scan recorded reads as unknown" || bad "no scan recorded reads as unknown" "$last"
-[[ "$(hook | sed -n 2p)" == "Before you answer:" && "$(hook | grep -c '^[123]\. ')" == 3 ]] && ok "the cue sits after the checklist and leaves it as it was" || bad "the cue leaves the checklist as it was"
+[[ "$(hook | sed -n 2p)" == "Before you answer:" && "$(hook | grep -c '^[0-9]\. ')" == 4 ]] && ok "the cue sits after the checklist and leaves it as it was" || bad "the cue leaves the checklist as it was"
 t0="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 "$H" scan-beat
 t1="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -108,8 +114,8 @@ out="$(hook)"
 echo '{"last_run": "2026-10-22T09:30:00Z", "runs": 4, "days": []}' >"$DIRECTOR_STATE/dash-writer.json"
 [[ "$(hook | grep '^dash last applied: ')" == "dash last applied: 2026-10-22T09:30:00Z" ]] && ok "the line carries the last_run dash-writer ack recorded" || bad "the line carries last_run" "$(hook | grep '^dash last applied: ')"
 out="$(hook)"
-[[ "$(printf '%s\n' "$out" | sed -n 2p)" == "Before you answer:" && "$(printf '%s\n' "$out" | grep -c '^[123]\. ')" == 3 ]] && ok "the dash line leaves the age line and the checklist as they were" || bad "the dash line moved the checklist"
-n_dash="$(printf '%s\n' "$out" | grep -n '^dash last applied: ' | cut -d: -f1)"; n_chk="$(printf '%s\n' "$out" | grep -n '^3\. ' | cut -d: -f1)"; n_scan="$(printf '%s\n' "$out" | grep -n '^stalled ideas: ' | cut -d: -f1)"
+[[ "$(printf '%s\n' "$out" | sed -n 2p)" == "Before you answer:" && "$(printf '%s\n' "$out" | grep -c '^[0-9]\. ')" == 4 ]] && ok "the dash line leaves the age line and the checklist as they were" || bad "the dash line moved the checklist"
+n_dash="$(printf '%s\n' "$out" | grep -n '^dash last applied: ' | cut -d: -f1)"; n_chk="$(printf '%s\n' "$out" | grep -n '^4\. ' | cut -d: -f1)"; n_scan="$(printf '%s\n' "$out" | grep -n '^stalled ideas: ' | cut -d: -f1)"
 [[ "$n_dash" -gt "$n_chk" && "$n_scan" -gt "$n_dash" ]] && ok "the dash line sits after the checklist and before the stalled-ideas line" || bad "the dash line order" "$n_chk $n_dash $n_scan"
 echo '{not json' >"$DIRECTOR_STATE/dash-writer.json"
 hook | grep -q '^dash last applied: unknown' && ok "a garbled dash-writer.json reads as unknown" || bad "a garbled dash-writer.json reads as unknown"
@@ -142,7 +148,7 @@ mkask I-5 3       # gets a ledger row link
 out="$(hook)"
 [[ "$(printf '%s\n' "$out" | grep "$ASKLINE")" == "asks in the last 24 h with no relay or row: 2 (oldest I-3)" ]] && ok "counts the unlinked asks of the last 24 h and names the oldest" || bad "counts the unlinked asks" "$(printf '%s\n' "$out" | grep "$ASKLINE")"
 [[ "$(printf '%s\n' "$out" | grep -c "$ASKLINE")" == 1 ]] && ok "the asks line is printed once" || bad "the asks line is printed once"
-[[ "$(printf '%s\n' "$out" | sed -n 2p)" == "Before you answer:" && "$(printf '%s\n' "$out" | grep -c '^[123]\. ')" == 3 ]] && ok "the asks line leaves the age line and the checklist as they were" || bad "the asks line moved the checklist"
+[[ "$(printf '%s\n' "$out" | sed -n 2p)" == "Before you answer:" && "$(printf '%s\n' "$out" | grep -c '^[0-9]\. ')" == 4 ]] && ok "the asks line leaves the age line and the checklist as they were" || bad "the asks line moved the checklist"
 n_scan="$(printf '%s\n' "$out" | grep -n '^stalled ideas: ' | cut -d: -f1 || true)"; n_asks="$(printf '%s\n' "$out" | grep -n "$ASKLINE" | cut -d: -f1 || true)"
 [[ -n "$n_asks" && "$n_asks" -gt "$n_scan" ]] && ok "the asks line sits after the stalled-ideas line" || bad "the asks line order" "$n_scan $n_asks"
 # linking the two remaining asks takes the count to 0 and the line away
@@ -279,7 +285,8 @@ mv "$root/digest.hold" "$DIRECTOR_STATE/digest.md"; mv "$root/ledger.hold" "$DIR
 # (a quiet Desk, a 50-hour-old digest.md and workstreams.jsonl, no loop-status.json, no drain, dash or scan stamp),
 # made with: env -i HOME=<scratch> PATH=/opt/homebrew/bin:/usr/bin:/bin LANG=C DIRECTOR_STATE=<scratch state>
 # DWS_TEST_CLOCK=1 DWS_NOW=2026-11-18T12:00:00Z <main's skills/director/scripts>/standing-hook
-DWS_TEST_CLOCK=1 DWS_NOW=2026-11-18T12:00:00Z "$H" >"$root/no-status.out"
+# Its first line is the clock in the zone the run below names, Europe/Paris.
+DWS_TEST_CLOCK=1 DWS_NOW=2026-11-18T12:00:00Z DIRECTOR_TZ=Europe/Paris "$H" >"$root/no-status.out"
 # The due line now says the status file is missing, and the shelf line reads UNKNOWN with no relay log path
 # (ask 01M9XGCJ9M-B); every other byte is main's.
 grep -qx 'due: UNKNOWN (loop-status.json missing)' "$root/no-status.out" && ok "no status file: the due line says so" || bad "no status file: no due line"
