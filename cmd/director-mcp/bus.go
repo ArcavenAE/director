@@ -27,7 +27,8 @@ import (
 )
 
 type Bus struct {
-	adopt adoptState
+	headPin *uint64 // the connect plan's head, so every attempt uses one
+	adopt   adoptState
 	// waitMu guards waitSince, the start of the one open wait_for_message
 	// (zero when none). A second wait is refused while it is set (toolWait).
 	waitMu    sync.Mutex
@@ -425,6 +426,7 @@ type connectPlan struct {
 	roleFloor uint64
 	localWhy  string
 	roleWhy   string
+	head      uint64 // where a head start begins, read once
 }
 
 func newConnectPlan() *connectPlan { return &connectPlan{instance: newInstanceID()} }
@@ -552,6 +554,7 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 		}
 		nc.Close()
 	}
+	b.headPin = &plan.head
 	if spec.mode == startHead {
 		b.atHead(ctx, &cfg)
 	}
@@ -1862,6 +1865,7 @@ func fetchErr(ctx context.Context, err error) error {
 func (b *Bus) noteTierAcked(tier string, seq uint64) {
 	if tier == "local" {
 		b.noteLocalAcked(seq)
+		b.noteBoundedAcked(seq)
 		return
 	}
 	if tier != "global" {

@@ -33,38 +33,126 @@ const (
 	adoptTicks = 10
 	// adoptScanLimit bounds one walk of a subject's unread messages.
 	adoptScanLimit = 5000
+	// adoptStepLimit bounds one heartbeat's takeover work, under presenceTTL
+	// less one beat.
+	adoptStepLimit = 20 * time.Second
 	// adoptPerBeat bounds the inboxes taken in one heartbeat.
 	adoptPerBeat = 100
 )
 
-// boundedCons is the role inbox as taken over: it holds the sequences in want
-// and nothing that arrives later, which the seat's own role durable delivers.
+// boundedCons is a source that owes a fixed set of sequences. Anything else on
+// its subject belongs to another reader.
 type boundedCons struct {
 	jetstream.Consumer
-	want map[uint64]bool
+	js   jetstream.JetStream
+	last uint64          // the highest sequence owed
+	all  map[uint64]bool // every sequence owed
+	mu   sync.Mutex
+	gone map[uint64]bool // of those, read and acked
 }
 
-// Info reports as pending only the wanted messages not yet delivered.
+func newBoundedCons(cons jetstream.Consumer, js jetstream.JetStream, msgs []unreadMsg) *boundedCons {
+	c := &boundedCons{Consumer: cons, js: js, all: map[uint64]bool{}, gone: map[uint64]bool{}}
+	for _, m := range msgs {
+		c.all[m.seq] = true
+		c.last = max(c.last, m.seq)
+	}
+	return c
+}
+
+func (c *boundedCons) done(seq uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.all[seq] {
+		c.gone[seq] = true
+	}
+}
+
+// unread is the owed sequences not yet acked. A sequence below first has
+// expired out of the stream.
+func (c *boundedCons) unread(first uint64) []uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []uint64
+	for seq := range c.all {
+		if !c.gone[seq] && seq >= first {
+			out = append(out, seq)
+		}
+	}
+	return out
+}
+
+func (c *boundedCons) firstSeq(ctx context.Context) (uint64, error) {
+	st, err := c.js.Stream(ctx, "AGENT_INBOX")
+	if err != nil {
+		return 0, err
+	}
+	info, err := st.Info(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return info.State.FirstSeq, nil
+}
+
+// Info counts only what is owed and unread, whatever else the durable holds.
 func (c *boundedCons) Info(ctx context.Context) (*jetstream.ConsumerInfo, error) {
 	info, err := c.Consumer.Info(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var left uint64
-	for seq := range c.want {
-		if seq > info.Delivered.Stream {
-			left++
-		}
+	first, err := c.firstSeq(ctx)
+	if err != nil {
+		return nil, err
 	}
 	out := *info
-	out.NumPending = min(out.NumPending, left)
+	out.NumPending, out.NumAckPending = 0, 0
+	for _, seq := range c.unread(first) {
+		if seq > info.Delivered.Stream {
+			out.NumPending++
+		} else {
+			out.NumAckPending++
+		}
+	}
 	return &out, nil
 }
 
-// beyond reports that cons is bounded and seq is not part of it.
+// drop keeps a pull to what cons owes. A message between two owed ones was
+// read by another seat, so it is acked here. One past the end is put off and
+// left unacked, so this durable never counts as having read it.
+func drop(cons jetstream.Consumer, next func(context.Context, jetstream.Msg, *Envelope, uint64) bool) func(context.Context, jetstream.Msg, *Envelope, uint64) bool {
+	c, ok := cons.(*boundedCons)
+	if !ok {
+		return next
+	}
+	return func(ctx context.Context, m jetstream.Msg, e *Envelope, seq uint64) bool {
+		switch {
+		case seq > c.last:
+			_ = m.NakWithDelay(localConsumerInactive)
+		case !c.all[seq]:
+			_ = m.Ack()
+		default:
+			return next(ctx, m, e, seq)
+		}
+		return true
+	}
+}
+
+// beyond reports that cons is bounded and does not owe seq.
 func beyond(cons jetstream.Consumer, seq uint64) bool {
 	c, ok := cons.(*boundedCons)
-	return ok && !c.want[seq]
+	return ok && !c.all[seq]
+}
+
+// noteBoundedAcked takes an acked sequence out of what the sources owe.
+func (b *Bus) noteBoundedAcked(seq uint64) {
+	b.adopt.mu.Lock()
+	sources := append(slices.Clone(b.adopt.fresh), b.adopt.older...)
+	b.adopt.mu.Unlock()
+	for _, s := range sources {
+		if c, ok := s.cons.(*boundedCons); ok {
+			c.done(seq)
+		}
+	}
 }
 
 // inheritSource is one durable on another seat's inbox, and whose it is.
@@ -72,7 +160,6 @@ type inheritSource struct {
 	cons    jetstream.Consumer
 	pred    string
 	durable string
-	want    map[uint64]bool // older mail only: the sequences still to show
 }
 
 type adoptState struct {
@@ -82,6 +169,7 @@ type adoptState struct {
 	n        int
 	budget   int    // inherited messages still to hand over at this start
 	roleUpto uint64 // role mail up to here is owed to this seat, 0 for none
+	roleAsk  uint64 // roleUpto to be, while whether the role was read is unknown
 	setAside int    // messages left unread above the cap
 	empties  map[string]int
 	done     map[string]bool
@@ -129,6 +217,7 @@ type unreadMsg struct {
 type subjectPlan struct {
 	acked        bool // some reader has acked something on the subject
 	older, fresh []unreadMsg
+	cut          bool // the scan stopped at adoptScanLimit
 }
 
 // covered reports that the durable read this message: it is at or below the
@@ -177,7 +266,11 @@ func (b *Bus) planSubject(ctx context.Context, v busView, subject string, upto u
 	}
 	top = from
 	var unread []unreadMsg
-	for seq, n := from, 0; n < adoptScanLimit; n++ {
+	for seq, n := from, 0; ; n++ {
+		if n == adoptScanLimit {
+			p.cut = true
+			break
+		}
 		raw, err := st.GetMsg(ctx, seq+1, jetstream.WithGetMsgSubject(subject))
 		if errors.Is(err, jetstream.ErrMsgNotFound) {
 			break
@@ -249,6 +342,12 @@ func (b *Bus) soleIn(v busView) bool {
 // config, so a later reader can tell what it skipped. A position that cannot be
 // read leaves DeliverNew, which covered reads by the durable's creation time.
 func (b *Bus) atHead(ctx context.Context, cfg *jetstream.ConsumerConfig) {
+	// A retried connect asks for the position it asked for before: a create
+	// that landed cannot be moved.
+	if b.headPin != nil && *b.headPin != 0 {
+		cfg.DeliverPolicy, cfg.OptStartSeq, cfg.OptStartTime = jetstream.DeliverByStartSequencePolicy, *b.headPin, nil
+		return
+	}
 	st, err := b.js.Stream(ctx, "AGENT_INBOX")
 	if err != nil {
 		return
@@ -258,6 +357,9 @@ func (b *Bus) atHead(ctx context.Context, cfg *jetstream.ConsumerConfig) {
 		return
 	}
 	cfg.DeliverPolicy, cfg.OptStartSeq, cfg.OptStartTime = jetstream.DeliverByStartSequencePolicy, info.State.LastSeq+1, nil
+	if b.headPin != nil {
+		*b.headPin = cfg.OptStartSeq
+	}
 }
 
 // headRole applies to a role durable under DIRECTOR_START=head, which starts at
@@ -272,6 +374,9 @@ func (b *Bus) headRole(ctx context.Context, cfg *jetstream.ConsumerConfig) strin
 		p, err = b.planSubject(ctx, v, cfg.FilterSubject, 0)
 	}
 	if err != nil {
+		if cfg.OptStartSeq > 1 {
+			b.adopt.roleAsk = cfg.OptStartSeq - 1
+		}
 		return fmt.Sprintf("local role start: head (DIRECTOR_START=head; the unread count could not be read: %v)", err)
 	}
 	// A killed seat's presence row outlives it, so who is live is asked again on
@@ -337,31 +442,23 @@ type dueInbox struct {
 	plan          subjectPlan
 }
 
-func (b *Bus) source(ctx context.Context, kind, subject, from string, msgs []unreadMsg) error {
+func (b *Bus) source(ctx context.Context, kind, subject, from string, msgs []unreadMsg) (*inheritSource, error) {
 	cons, name, err := b.adoptDurable(ctx, kind, subject, msgs[0].seq)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	src := &inheritSource{cons: cons, pred: from, durable: name}
+	if kind == "o" || subject == b.roleSubject(b.self.Workspace, b.self.Team, b.self.Role) {
+		src.cons = newBoundedCons(cons, b.js, msgs)
+	}
 	b.adopt.mu.Lock()
 	defer b.adopt.mu.Unlock()
 	if kind == "a" {
-		if subject == b.roleSubject(b.self.Workspace, b.self.Team, b.self.Role) {
-			want := map[uint64]bool{}
-			for _, m := range msgs {
-				want[m.seq] = true
-			}
-			src.cons = &boundedCons{cons, want}
-		}
 		b.adopt.fresh = append(b.adopt.fresh, src)
-		return nil
+	} else {
+		b.adopt.older = append(b.adopt.older, src)
 	}
-	src.want = map[uint64]bool{}
-	for _, m := range msgs {
-		src.want[m.seq] = true
-	}
-	b.adopt.older = append(b.adopt.older, src)
-	return nil
+	return src, nil
 }
 
 // take hands over at most what is left of this start's cap, newest first across
@@ -392,20 +489,26 @@ func (b *Bus) take(ctx context.Context, due []dueInbox, logf func(string, ...any
 			}
 		}
 		var err error
+		var made *inheritSource
 		if len(fresh) > 0 {
-			if err = b.source(ctx, "a", d.subject, d.from, fresh); err == nil {
-				took += len(fresh)
-			}
+			made, err = b.source(ctx, "a", d.subject, d.from, fresh)
 		}
 		if err == nil && len(older) > 0 {
-			err = b.source(ctx, "o", d.subject, d.from, older)
-			aside, inboxes = aside+len(older), inboxes+1
+			_, err = b.source(ctx, "o", d.subject, d.from, older)
 		}
 		if err != nil {
+			// The next beat plans the subject again, so nothing may stay of this one.
+			if made != nil {
+				b.dropSource(ctx, made)
+			}
 			if logf != nil {
 				logf("adopt: reading %s's mail failed: %v", d.from, err)
 			}
 			continue
+		}
+		took += len(fresh)
+		if len(older) > 0 {
+			aside, inboxes = aside+len(older), inboxes+1
 		}
 		b.adopt.mu.Lock()
 		b.adopt.done[d.subject] = true
@@ -486,6 +589,9 @@ func (b *Bus) candidates(v busView) map[string]string {
 // the same run of empty reads that starts a linked inheritance. A source whose
 // seat is live again is dropped.
 func (b *Bus) adoptTick(ctx context.Context, logf func(string, ...any)) {
+	// The next presence write waits on this step, so the whole of it has one limit.
+	ctx, cancel := context.WithTimeout(ctx, adoptStepLimit)
+	defer cancel()
 	b.adopt.mu.Lock()
 	on, ticks := b.adopt.on, b.adopt.ticks
 	b.adopt.ticks++
@@ -518,6 +624,15 @@ func (b *Bus) adoptTick(ctx context.Context, logf func(string, ...any)) {
 	if ticks >= adoptTicks {
 		return
 	}
+	role := b.roleSubject(b.self.Workspace, b.self.Team, b.self.Role)
+	if b.adopt.roleAsk > 0 {
+		if p, err := b.planSubject(ctx, v, role, b.adopt.roleAsk); err == nil {
+			if p.acked {
+				b.adopt.roleUpto = b.adopt.roleAsk
+			}
+			b.adopt.roleAsk = 0
+		}
+	}
 	var due []dueInbox
 	add := func(subject, from string, upto uint64) {
 		p, err := b.planSubject(ctx, v, subject, upto)
@@ -527,13 +642,17 @@ func (b *Bus) adoptTick(ctx context.Context, logf func(string, ...any)) {
 			}
 			return
 		}
+		if p.cut {
+			msg := fmt.Sprintf("only the first %d message(s) on %s were looked at; the rest stay unread", adoptScanLimit, from)
+			b.noteStart(msg)
+			b.noteStartLine(msg)
+		}
 		due = append(due, dueInbox{subject, from, p})
 	}
 	// A linked successor is owed what its predecessor took over from the role
 	// inbox, up to where its own role durable starts.
 	lower := b.takenOver(v)
 	// The role inbox is due on the beat the departed seats' inboxes are.
-	role := b.roleSubject(b.self.Workspace, b.self.Team, b.self.Role)
 	// A linked successor is owed it whoever else is live.
 	if b.adopt.roleUpto > 0 && !b.adopt.done[role] && ticks+1 >= lineageEmptyReads &&
 		(predecessorID(b.self.AgentID) != "" || b.soleIn(v)) {
@@ -604,29 +723,57 @@ func (b *Bus) readOlder(ctx context.Context, n int) (map[string]any, error) {
 	sources := slices.Clone(b.adopt.older)
 	b.adopt.mu.Unlock()
 	items, left := []drained{}, 0
+	al := ackLaterFrom(ctx)
+read:
 	for _, s := range sources {
-		for len(items) < n && len(s.want) > 0 {
-			got, _, err := pullNoWait(ctx, s.cons, min(n-len(items), len(s.want)), "local", b.handled, func(_ context.Context, _ jetstream.Msg, _ *Envelope, seq uint64) bool {
+		c, ok := s.cons.(*boundedCons)
+		if !ok {
+			continue
+		}
+		first, err := c.firstSeq(ctx)
+		if err != nil {
+			if len(items) > 0 {
+				break
+			}
+			return nil, err
+		}
+		got := 0
+		for len(items) < n && got < len(c.unread(first)) {
+			dropped := 0
+			next := drop(c, func(_ context.Context, _ jetstream.Msg, _ *Envelope, seq uint64) bool {
 				b.noteInheritedDelivered(seq)
 				return false
 			})
+			batch, _, err := pullNoWait(ctx, c, min(n-len(items), len(c.unread(first))), "local", b.handled,
+				func(ctx context.Context, m jetstream.Msg, e *Envelope, seq uint64) bool {
+					d := next(ctx, m, e, seq)
+					if d {
+						dropped++
+					}
+					return d
+				})
 			if err != nil {
+				// What is already in hand is returned, not lost with the error.
+				if len(items) > 0 {
+					break read
+				}
 				return nil, err
 			}
-			if len(got) == 0 {
+			if len(batch) == 0 && dropped == 0 {
 				break
 			}
-			for _, it := range got {
-				// A sequence not wanted was read by an earlier seat.
-				if !s.want[it.Seq] {
-					continue
+			for _, it := range batch {
+				// With the reply still to be written, the ack takes it out.
+				if b.handled != nil || (al == nil && !it.AckUnconfirmed) {
+					c.done(it.Seq)
+				} else {
+					got++
 				}
-				delete(s.want, it.Seq)
 				it.InheritedFrom, it.AgeSeconds = s.pred, sentAge(it.Env)
 				items = append(items, it)
 			}
 		}
-		left += len(s.want)
+		left += max(len(c.unread(first))-got, 0)
 	}
 	return map[string]any{"messages": items, "count": len(items), "remaining_older": left}, nil
 }

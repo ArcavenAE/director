@@ -152,17 +152,17 @@ func (b *Bus) inheritTick(ctx context.Context, logf func(string, ...any)) {
 		return
 	}
 	if time.Since(armed) > maxAge {
-		b.endInherit(ctx, "the arm ran out at the stream's max age", logf)
+		b.endInherit(ctx, "the arm ran out at the stream's max age", false, logf)
 		return
 	}
 	read := b.predecessorPresence(ctx, pred)
 	if started {
 		switch read {
 		case readLive:
-			b.endInherit(ctx, fmt.Sprintf("predecessor %s is live again, so two readers of one mailbox would collide", pred), logf)
+			b.endInherit(ctx, fmt.Sprintf("predecessor %s is live again, so two readers of one mailbox would collide", pred), false, logf)
 		case readGone:
 			if b.inheritDrained(ctx) {
-				b.endInherit(ctx, "the inherited durable drained with the predecessor still absent", logf)
+				b.endInherit(ctx, "the inherited durable drained with the predecessor still absent", true, logf)
 			}
 		}
 		return
@@ -325,9 +325,10 @@ func (b *Bus) inheritDrained(ctx context.Context) bool {
 	return info.NumPending == 0 && info.NumAckPending == 0
 }
 
-// endInherit deletes the inherited durable and says why in the next resume note.
-// It runs once: a later tick sees ended and does nothing.
-func (b *Bus) endInherit(ctx context.Context, why string, logf func(string, ...any)) {
+// endInherit stops reading the inherited durable and says why in the next resume
+// note. keep leaves the durable on the broker, as the record of what was read;
+// otherwise it is deleted.
+func (b *Bus) endInherit(ctx context.Context, why string, keep bool, logf func(string, ...any)) {
 	b.inh.mu.Lock()
 	if b.inh.ended != "" {
 		b.inh.mu.Unlock()
@@ -340,7 +341,7 @@ func (b *Bus) endInherit(ctx context.Context, why string, logf func(string, ...a
 	b.resumedMu.Lock()
 	b.resumed = append(b.resumed, fmt.Sprintf("the inherited mail of predecessor %s ended: %s", pred, why))
 	b.resumedMu.Unlock()
-	if durable != "" {
+	if durable != "" && !keep {
 		if err := b.js.DeleteConsumer(ctx, "AGENT_INBOX", durable); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) && logf != nil {
 			logf("inherit: deleting %s failed: %v", durable, err)
 		}
@@ -395,7 +396,6 @@ func (b *Bus) drainInherited(ctx context.Context, n int, res *batchResult) {
 			return
 		}
 		cons, want := src.cons, n
-		drop := noteInherited
 		if _, ok := cons.(*boundedCons); ok {
 			info, ierr := cons.Info(ctx)
 			if ierr != nil {
@@ -403,13 +403,18 @@ func (b *Bus) drainInherited(ctx context.Context, n int, res *batchResult) {
 				continue
 			}
 			want = min(n, int(info.NumPending)+info.NumAckPending)
-			drop = func(ctx context.Context, m jetstream.Msg, e *Envelope, seq uint64) bool {
-				return beyond(cons, seq) || noteInherited(ctx, m, e, seq) // past the end: left unacked
+		}
+		filter := drop(cons, noteInherited)
+		items, disc, err := drainAll(func(k int) ([]drained, int, error) {
+			return pullNoWait(ctx, cons, k, "local", b.handled, filter)
+		}, want)
+		if c, ok := cons.(*boundedCons); ok && (b.handled != nil || ackLaterFrom(ctx) == nil) {
+			for _, it := range items {
+				if !it.AckUnconfirmed {
+					c.done(it.Seq)
+				}
 			}
 		}
-		items, disc, err := drainAll(func(k int) ([]drained, int, error) {
-			return pullNoWait(ctx, cons, k, "local", b.handled, drop)
-		}, want)
 		for i := range items {
 			items[i].InheritedFrom, items[i].AgeSeconds = src.pred, sentAge(items[i].Env)
 		}
