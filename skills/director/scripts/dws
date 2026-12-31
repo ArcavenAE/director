@@ -3590,13 +3590,23 @@ AS_OF = re.compile(r"\s*\(as of [^()]+\)\s*$")  # the date a typed state carries
 
 
 def md(value):
-    """One line of source text, safe in an issue body: no HTML, and no @ that would notify anyone."""
+    """One line of source text that stays text in an issue body: no HTML, no mention, and no link,
+    image, reference, emphasis or code mark. A zero-width space breaks what an escape cannot."""
     v = stored_form(str(value)).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    return v.replace("@", "@\u200b")
+    v = re.sub(r"([\\`*_\[\]~])", r"\\\1", v)
+    v = v.replace("@", "@\u200b").replace("#", "#\u200b").replace("://", ":\u200b//")
+    v = re.sub(r"(?i)\b(www)\.", "\\1\u200b.", v)
+    return re.sub(r"(?i)\b(gh)-(?=\d)", "\\1\u200b-", v)
+
+
+def said_time(value):
+    """A UTC stamp in local time; anything else is text like any other."""
+    shown = local_text(value)
+    return md(value) if shown == value else shown
 
 
 def status_questions():
-    """(rows, lines skipped) from the question record, or None when it cannot be read."""
+    """(rows, what was not read) from the question record, or None when it cannot be read."""
     cmd = os.environ.get("DIRECTOR_MCP") or "director-mcp"
     try:
         out = subprocess.run([cmd, "questions", "list", "--json"], capture_output=True, text=True,
@@ -3607,23 +3617,38 @@ def status_questions():
         rows = [r for k in ("waiting_on_operator", "imported_not_checked") for r in (d[k] or [])]
         if not all(isinstance(r, dict) for r in rows):
             return None
-        return rows, d.get("unreadable_lines") or 0
+        missed = []
+        torn = int(d.get("unreadable_lines") or 0)
+        unknown, other = int(d.get("unknown_rows") or 0), int(d.get("imported_other_rows") or 0)
+        if torn:
+            missed.append(f"not read: {torn} unreadable lines in the question record")
+        if unknown or other:
+            missed.append(f"not read: {unknown} unknown rows and {other} imported rows in the question record")
+        # `list` answers a missing record with no rows.
+        if not rows and not os.path.isfile(os.path.join(STATE, "questions.jsonl")):
+            missed.append("not read: questions.jsonl")
+        return rows, missed
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return None
 
 
 def status_card_text():
-    """Card id to the card's data. cards.jsonl names the batch file that holds the text."""
-    cards = {}
+    """(card id to the card's data, what was not read). cards.jsonl names the batch file that holds
+    the text."""
+    cards, unread, torn = {}, [], 0
     try:
         with open(DESK_CARDS, "rb") as f:
             lines = f.read().splitlines()
     except OSError:
-        return cards
+        return cards, ["not read: desk/cards.jsonl"]
     for line in lines:
         try:
             e = json.loads(line)
             slug, batch = e["slug"], os.path.basename(e["batch"])
+        except (ValueError, KeyError, TypeError):
+            torn += 1
+            continue
+        try:
             with open(os.path.join(CARD_BATCHES, batch), encoding="utf-8") as f:
                 writes = json.load(f)["writes"]
             for w in writes:
@@ -3632,24 +3657,28 @@ def status_card_text():
                 data = cards.get(slug, {}) if w["op"] == "update" else {}
                 cards[slug] = {**{"opened": e.get("at")}, **data, **w["data"]}
         except (OSError, ValueError, KeyError, TypeError):
-            continue
-    return cards
+            unread.append(f"not read: card-ingest/{md(batch)}")
+    if torn:
+        unread.append(f"not read: {torn} unreadable lines in desk/cards.jsonl")
+    return cards, list(dict.fromkeys(unread))
 
 
 def status_features():
-    """(features, None), or (None, why the list was not read)."""
+    """(features, None, stray) where stray says the file holds a key that is not read, or
+    (None, why the list was not read, False)."""
     try:
         import tomllib
     except ImportError:
-        return None, "not read: features.toml (needs Python 3.11 or newer)"
+        return None, "not read: features.toml (needs Python 3.11 or newer)", False
     try:
         with open(FEATURES, "rb") as f:
-            found = tomllib.load(f).get("feature", [])
+            data = tomllib.load(f)
+        found = data.get("feature", [])
         if not isinstance(found, list) or not all(isinstance(x, dict) for x in found):
             raise ValueError("feature is not a list of tables")
     except (OSError, ValueError) as err:
-        return None, f"not read: features.toml ({type(err).__name__})"
-    return found, None
+        return None, f"not read: features.toml ({type(err).__name__})", False
+    return found, None, bool(set(data) - {"feature"})
 
 
 def status_links(feature):
@@ -3676,15 +3705,16 @@ def status_entry(feature, rows):
     if not state and typed:
         state = typed if AS_OF.search(typed) else f"{typed} (typed, date unknown)"
     state = state or ", ".join(sorted({str(s) for s in observed.values() if s})) or NOT_RECORDED
-    if named:
+    judged = named or carriers  # a typed state never outranks a row that carries the feature
+    if judged:
         done = all(r.get("closed_at") or (r["stage"] != "parked" and r["stage"] in STAGES and r["done_at"] in STAGES
-                   and STAGES.index(r["stage"]) >= STAGES.index(r["done_at"])) for r in named)
+                   and STAGES.index(r["stage"]) >= STAGES.index(r["done_at"])) for r in judged)
     else:
         done = AS_OF.sub("", typed).lower() in FEATURE_DONE
     team = md(feature.get("team") or NOT_RECORDED) + (f" on {md(feature['host'])}" if feature.get("host") else "")
     lines = [f"### {status_title(feature)}", f"State: {md(state)}", f"Team: {team}",
              f"Next: {md((lead or {}).get('next') or feature.get('next') or NOT_RECORDED)}",
-             f"Last moved: {local_text(moved) if moved else NOT_RECORDED}",
+             f"Last moved: {said_time(moved) if moved else NOT_RECORDED}",
              f"Done when: {md(feature.get('finish') or NOT_RECORDED)}"]
     lines += [f"{md(x)}: {md(observed.get(x) or 'not observed')}" for x in links if x.startswith(("pr:", "issue:", "bd:"))]
     lines += [f"{md(x)}: not found in the ledger" for x in links if x.startswith("ws:") and x[3:] not in rows]
@@ -3697,7 +3727,7 @@ def status_entry(feature, rows):
 def status_page_text():
     t_now = now()
     rows, torn = fold()
-    features, features_why = status_features()
+    features, features_why, stray = status_features()
 
     blocks = []  # the decisions
     asked = status_questions()
@@ -3716,18 +3746,18 @@ def status_page_text():
                  f"If you do nothing: {md(got('if_nothing') or NOT_RECORDED)}"]
         if got("valid_until"):
             lines.append(f"Re-check by: {md(got('valid_until'))}")
-        lines.append(f"Waiting since: {local_text(since) if since else NOT_RECORDED}")
+        lines.append(f"Waiting since: {said_time(since) if since else NOT_RECORDED}")
         blocks.append(lines)
     count = len(blocks)
     if asked is None:
         blocks.append(["not read: director-mcp questions list"])
     elif asked[1]:
-        blocks.append([f"not read: {int(asked[1])} unreadable lines in the question record"])
+        blocks += [[line] for line in asked[1]]
 
     snap, _why = desk_snapshot()
     desk_read = snap is not None
     if desk_read:
-        text = status_card_text()
+        text, unread = status_card_text() if snap["open"] else ({}, [])
         for card in snap["open"]:
             data = text.get(card)
             if not data or not data.get("question"):
@@ -3741,14 +3771,15 @@ def status_page_text():
                            f"Desk card {md(card)}",
                            f"Recommendation: {md(data.get('rec') or NOT_RECORDED)}",
                            f"If you do nothing: nothing happens on its own{expiry}.",
-                           f"Waiting since: {local_text(data.get('opened')) if data.get('opened') else NOT_RECORDED}"])
+                           f"Waiting since: {said_time(data.get('opened')) if data.get('opened') else NOT_RECORDED}"])
             count += 1
+        blocks += [[line] for line in unread]
     else:
         try:
             with open(SNAPSHOT, encoding="utf-8") as f:
                 read_at = json.load(f)["read_at"]
             parse_time(read_at)
-            blocks.append([f"Decision Desk not read since {local_text(read_at)}."])
+            blocks.append([f"Decision Desk not read since {said_time(read_at)}."])
         except (OSError, ValueError, KeyError, TypeError):
             blocks.append(["not read: desk-snapshot.json"])
     if not blocks:
@@ -3757,17 +3788,22 @@ def status_page_text():
     entries = [status_entry(f, rows) for f in features or []]
     live = sorted((e for e in entries if not e[0]), key=lambda e: e[1], reverse=True)
     done = sorted((e for e in entries if e[0]), key=lambda e: e[1], reverse=True)
-    in_progress = "not read" if features is None else str(len(live))
+    in_progress = "not read" if features is None else f"at least {len(live)}" if stray else str(len(live))
     sources = (asked is not None) + desk_read
-    waiting = str(count) if sources == 2 else f"at least {count}" if sources else "not read"
+    whole = sources == 2 and not asked[1]
+    waiting = str(count) if whole else f"at least {count}" if sources else "not read"
 
     out = [[f"Checked at {local_text(t_now)}. If that is more than two hours ago, this page has stopped.",
             f"<!-- made: {t_now} -->"],
            [f"Features in progress: {in_progress}. Decisions waiting: {waiting}."],
            ["## Waiting for you"]] + blocks + [["## Features"]]
+    if not os.path.isfile(LEDGER):
+        out.append(["not read: the workstream ledger"])
+    if stray:
+        out.append(["not read: features.toml has an unknown key"])
     if features is None:
         out.append([features_why])
-    elif not live:
+    elif not live and not stray:
         out.append(["None."])
     out += [e[2] for e in live]
     unsettled = sum(any(not f.get(k) for k in FEATURE_REQUIRED) for f in features or [])
@@ -3788,9 +3824,13 @@ def cmd_status_page(a):
         sys.stdout.write(text)
         return
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(a.out)), prefix=".status-page.")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, a.out)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, a.out)
+    except OSError:
+        os.unlink(tmp)  # this run made it
+        raise
 
 
 def cmd_migrate_blocked_none(a):
