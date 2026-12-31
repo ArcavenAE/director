@@ -30,12 +30,6 @@ unblocks several streams.
 Steps that need a person are asked for one at a time. Each one interrupts, and
 the streams behind it wait until it is noticed.
 
-## Today's case
-
-One upgrade needs the operator at two computers for about 10 minutes each.
-They offered "maybe noon". Teams checked the scripts in the morning, will hold
-still from 20 minutes before, and have the follow-up work ready.
-
 ## What a step would carry
 
 - What it unblocks.
@@ -50,7 +44,8 @@ still from 20 minutes before, and have the follow-up work ready.
 
 Group steps by place and length, propose a sitting, confirm readiness before
 the person arrives, hand over one step at a time, and record what was done. A
-"maybe" is a valid time, and a missed sitting costs nothing.
+tentative time is valid. Missing a proposed sitting triggers no action; the
+step remains pending.
 
 ## Where marvel might help
 
@@ -61,7 +56,7 @@ it stays a question.
 ## Limits
 
 - It proposes and the person decides.
-- Nothing runs on a clock or on silence.
+- No step starts merely because a proposed time arrives, or on silence.
 - It must not become a chore list. A step a seat can do never goes on it.
 
 ## Open questions
