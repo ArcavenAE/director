@@ -512,17 +512,17 @@ type globalTier struct {
 	// sequence when it was read, and skippedKnown is false when the credential
 	// could not read it (the durable then starts at the head by policy).
 	freshHead bool
-	// handed and aside are what a capped start delivers and leaves (adopt.go).
-	handed, aside int
-	earlier       []earlierInst // instances the earlier-durable probe found
-	startNote     string        // set when DIRECTOR_START chose where the durable began
-	startLine     string        // set with startNote: the one-line "global start: ..." form of the same start
-	earlierVia    string        // how the probe matched an earlier instance: "on the hub" or "by local name only"; empty when not read
-	probeErr      error         // set when the head start was taken because the earlier-durable probe errored
-	skipped       uint64
-	firstSeq      uint64
-	headSeq       uint64
-	skippedKnown  bool
+	// waiting is the mail a sole seat found here at its start (adopt.go).
+	waiting      int
+	earlier      []earlierInst // instances the earlier-durable probe found
+	startNote    string        // set when DIRECTOR_START chose where the durable began
+	startLine    string        // set with startNote: the one-line "global start: ..." form of the same start
+	earlierVia   string        // how the probe matched an earlier instance: "on the hub" or "by local name only"; empty when not read
+	probeErr     error         // set when the head start was taken because the earlier-durable probe errored
+	skipped      uint64
+	firstSeq     uint64
+	headSeq      uint64
+	skippedKnown bool
 
 	// mu guards consumer (read it through cons) and the fields below. acked is the highest hub stream sequence
 	// this session has acked on its durable, or the seat floor it resumed
@@ -665,7 +665,7 @@ func (g *globalTier) ensureConsumer(ctx context.Context, agentID, instance strin
 		return err
 	}
 	if g.cfg.sole && floor > 0 {
-		return g.capStart(ctx, agentID, instance)
+		g.countWaiting(ctx)
 	}
 	return nil
 }
@@ -1331,22 +1331,13 @@ func (g *globalTier) hasPosition(ctx context.Context, agentID, instance string) 
 	return f > 0
 }
 
-// capStart keeps the newest inheritCap of the unread global mail. A durable
-// cannot be moved, so it is remade at the later position.
-func (g *globalTier) capStart(ctx context.Context, agentID, instance string) error {
-	items, _, _, err := peekWaiting(ctx, g.js, g.cons(), "global", adoptScanLimit)
+// countWaiting reads how much global mail waits at the start. Nothing is
+// limited or skipped on this tier.
+func (g *globalTier) countWaiting(ctx context.Context) {
+	info, err := g.cons().Info(ctx)
 	if err != nil {
-		g.startNote = fmt.Sprintf("global inbox: the unread count could not be read (%v), so no cap applies", err)
-		return nil
+		g.startNote = fmt.Sprintf("global inbox: the waiting count could not be read (%v)", err)
+		return
 	}
-	g.handed = min(len(items), inheritCap)
-	if len(items) <= inheritCap {
-		return nil
-	}
-	g.aside = len(items) - inheritCap
-	start := items[g.aside].Seq
-	if err := g.js.DeleteConsumer(ctx, g.cfg.streamName(), g.cons().CachedInfo().Name); err != nil {
-		return err
-	}
-	return g.createGlobalDurable(ctx, g.consumerConfig(agentID, instance, start), start-1)
+	g.waiting = int(info.NumPending) + info.NumAckPending
 }

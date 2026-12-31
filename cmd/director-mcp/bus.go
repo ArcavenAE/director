@@ -592,6 +592,9 @@ func connectPlanned(ctx context.Context, url string, self Sender, gcfg *globalCo
 	b.adopt.on = b.self.Role != "" && (spec.mode == startHead || predecessorID(b.self.AgentID) != "")
 	b.adopt.empties, b.adopt.done = map[string]int{}, map[string]bool{}
 	b.adopt.budget = inheritCap
+	if !spec.set() && predecessorID(b.self.AgentID) != "" {
+		b.adopt.roleUpto = roleFloor // the own role durable starts after it
+	}
 	if spec.set() {
 		b.noteStart(spec.note("local"))
 		b.noteStartLine(spec.line("local"))
@@ -1901,10 +1904,10 @@ func (b *Bus) globalReady(ctx context.Context) (*globalTier, error) {
 	}
 	b.global = g
 	b.adopt.mu.Lock()
-	b.adopt.budget -= g.handed
+	b.adopt.budget -= min(g.waiting, inheritCap)
 	b.adopt.mu.Unlock()
-	if g.aside > 0 {
-		msg := fmt.Sprintf("%d older unread message(s) on the global inbox were not delivered; older=true does not read them: use the operator's stream tools on stream %s", g.aside, g.cfg.streamName())
+	if g.waiting > 0 {
+		msg := fmt.Sprintf("%d message(s) waiting on the global inbox; all are delivered", g.waiting)
 		b.noteStart(msg)
 		b.noteStartLine(msg)
 	}

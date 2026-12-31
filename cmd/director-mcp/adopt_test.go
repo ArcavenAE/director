@@ -447,9 +447,6 @@ func TestASoleSupervisorGetsAllWaitingGlobalMailAndItsCount(t *testing.T) {
 		pubEnv(t, ctx, gjs, "global.c1.supervisor.inbox", "g"+strconv.Itoa(i), "INFORM", "while nobody held the seat")
 	}
 	b := seat(adoptB, "head")
-	if notes := strings.Join(b.startLinesCopy(), "\n"); !strings.Contains(notes, "60 message(s) waiting on the global inbox") {
-		t.Errorf("start lines %q do not show 60 waiting global messages", notes)
-	}
 	got := 0
 	for end := time.Now().Add(5 * time.Second); got < 60 && time.Now().Before(end); {
 		res, err := b.receiveBatch(ctx, time.Second, 50)
@@ -460,5 +457,9 @@ func TestASoleSupervisorGetsAllWaitingGlobalMailAndItsCount(t *testing.T) {
 	}
 	if got != 60 {
 		t.Errorf("the new sole supervisor read %d global messages, want all 60", got)
+	}
+	// The global tier attaches on first use, and says then what was waiting.
+	if notes := strings.Join(b.startLinesCopy(), "\n"); !strings.Contains(notes, "60 message(s) waiting on the global inbox") {
+		t.Errorf("start lines %q do not show 60 waiting global messages", notes)
 	}
 }

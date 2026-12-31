@@ -29,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -746,6 +747,8 @@ func peekWaiting(ctx context.Context, js jetstream.JetStream, cons jetstream.Con
 		_ = js.DeleteConsumer(dctx, info.Stream, cfg.Name)
 		cancel()
 	}()
+	// A bounded source lists none of what is past its end.
+	defer func() { items = slices.DeleteFunc(items, func(i summaryItem) bool { return beyond(cons, i.Seq) }) }()
 	var last uint64
 	for len(items) < limit {
 		batch, err := oc.FetchNoWait(limit - len(items))

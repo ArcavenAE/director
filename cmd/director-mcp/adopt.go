@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -35,6 +36,36 @@ const (
 	// adoptPerBeat bounds the inboxes taken in one heartbeat.
 	adoptPerBeat = 100
 )
+
+// boundedCons is the role inbox as taken over: it holds the sequences in want
+// and nothing that arrives later, which the seat's own role durable delivers.
+type boundedCons struct {
+	jetstream.Consumer
+	want map[uint64]bool
+}
+
+// Info reports as pending only the wanted messages not yet delivered.
+func (c *boundedCons) Info(ctx context.Context) (*jetstream.ConsumerInfo, error) {
+	info, err := c.Consumer.Info(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var left uint64
+	for seq := range c.want {
+		if seq > info.Delivered.Stream {
+			left++
+		}
+	}
+	out := *info
+	out.NumPending = min(out.NumPending, left)
+	return &out, nil
+}
+
+// beyond reports that cons is bounded and seq is not part of it.
+func beyond(cons jetstream.Consumer, seq uint64) bool {
+	c, ok := cons.(*boundedCons)
+	return ok && !c.want[seq]
+}
 
 // inheritSource is one durable on another seat's inbox, and whose it is.
 type inheritSource struct {
@@ -316,6 +347,13 @@ func (b *Bus) source(ctx context.Context, kind, subject, from string, msgs []unr
 	b.adopt.mu.Lock()
 	defer b.adopt.mu.Unlock()
 	if kind == "a" {
+		if subject == b.roleSubject(b.self.Workspace, b.self.Team, b.self.Role) {
+			want := map[uint64]bool{}
+			for _, m := range msgs {
+				want[m.seq] = true
+			}
+			src.cons = &boundedCons{cons, want}
+		}
 		b.adopt.fresh = append(b.adopt.fresh, src)
 		return nil
 	}
@@ -343,7 +381,7 @@ func (b *Bus) take(ctx context.Context, due []dueInbox, logf func(string, ...any
 	for _, m := range all[:n] {
 		handed[m.seq] = true
 	}
-	aside, inboxes := 0, 0
+	took, aside, inboxes := 0, 0, 0
 	for _, d := range due {
 		older := slices.Clone(d.plan.older)
 		var fresh []unreadMsg
@@ -356,7 +394,9 @@ func (b *Bus) take(ctx context.Context, due []dueInbox, logf func(string, ...any
 		}
 		var err error
 		if len(fresh) > 0 {
-			err = b.source(ctx, "a", d.subject, d.from, fresh)
+			if err = b.source(ctx, "a", d.subject, d.from, fresh); err == nil {
+				took += len(fresh)
+			}
 		}
 		if err == nil && len(older) > 0 {
 			err = b.source(ctx, "o", d.subject, d.from, older)
@@ -372,8 +412,11 @@ func (b *Bus) take(ctx context.Context, due []dueInbox, logf func(string, ...any
 		b.adopt.done[d.subject] = true
 		b.adopt.mu.Unlock()
 	}
-	if n > 0 {
-		b.noteStart(fmt.Sprintf("took over %d unread message(s), marked inherited_from. Check for replies before acting on them: delivery is at least once", n))
+	b.adopt.mu.Lock()
+	b.adopt.budget += n - took // a durable that was not made spends nothing
+	b.adopt.mu.Unlock()
+	if took > 0 {
+		b.noteStart(fmt.Sprintf("took over %d unread message(s), marked inherited_from. Check for replies before acting on them: delivery is at least once", took))
 	}
 	if aside > 0 {
 		b.adopt.setAside += aside
@@ -383,6 +426,29 @@ func (b *Bus) take(ctx context.Context, due []dueInbox, logf func(string, ...any
 		b.tellSupervisor(ctx, b.self.AgentID+": "+msg)
 	}
 }
+
+// takenOver is the first role sequence the predecessor's inherited durables
+// started at, 0 when it took nothing over from the role inbox.
+func (b *Bus) takenOver(v busView) uint64 {
+	pred := predecessorID(b.self.AgentID)
+	if pred == "" {
+		return 0
+	}
+	role := b.roleSubject(b.self.Workspace, b.self.Team, b.self.Role)
+	var first uint64
+	for _, i := range v.infos {
+		if _, ok := seatDurableInstance(i.Name, "mcp_"+pred+"_"); !ok || !inheritedName.MatchString(i.Name) || !containsSubject(filterSubjects(i.Config), role) {
+			continue
+		}
+		if s := i.Config.OptStartSeq; first == 0 || s < first {
+			first = s
+		}
+	}
+	return first
+}
+
+// inheritedName matches a durable adoptDurable made.
+var inheritedName = regexp.MustCompile(`-[ao][0-9]+$`)
 
 // candidates are the inboxes this seat should read for seats that left: every
 // holder of its role when it is the only live one, and what its predecessor had
@@ -437,6 +503,15 @@ func (b *Bus) adoptTick(ctx context.Context, logf func(string, ...any)) {
 		return
 	}
 	for _, s := range sources {
+		if _, ok := s.cons.(*boundedCons); ok {
+			// Drained: stop reading it. The durable stays, as the record of what was read.
+			if info, err := s.cons.Info(ctx); err == nil && info.NumPending == 0 && info.NumAckPending == 0 {
+				b.adopt.mu.Lock()
+				b.adopt.fresh = slices.DeleteFunc(b.adopt.fresh, func(o *inheritSource) bool { return o == s })
+				b.adopt.mu.Unlock()
+				continue
+			}
+		}
 		if !b.gone(v, s.pred) {
 			b.dropSource(ctx, s)
 		}
@@ -455,10 +530,20 @@ func (b *Bus) adoptTick(ctx context.Context, logf func(string, ...any)) {
 		}
 		due = append(due, dueInbox{subject, from, p})
 	}
+	// A linked successor is owed what its predecessor took over from the role
+	// inbox, up to where its own role durable starts.
+	lower := b.takenOver(v)
 	// The role inbox is due on the beat the departed seats' inboxes are.
 	role := b.roleSubject(b.self.Workspace, b.self.Team, b.self.Role)
 	if b.adopt.roleUpto > 0 && !b.adopt.done[role] && ticks+1 >= lineageEmptyReads {
 		add(role, "the role inbox", b.adopt.roleUpto)
+		if lower > 0 && len(due) > 0 {
+			// Mail below what the predecessor read on its own durable is owed
+			// too, so none of it counts as older. The cap still applies.
+			p := &due[len(due)-1].plan
+			p.fresh = slices.DeleteFunc(append(p.older, p.fresh...), func(m unreadMsg) bool { return m.seq < lower })
+			p.older = nil
+		}
 	}
 	for subject, id := range b.candidates(v) {
 		if !b.gone(v, id) {

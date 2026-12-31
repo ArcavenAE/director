@@ -394,10 +394,22 @@ func (b *Bus) drainInherited(ctx context.Context, n int, res *batchResult) {
 		if n <= 0 {
 			return
 		}
-		cons := src.cons
+		cons, want := src.cons, n
+		drop := noteInherited
+		if _, ok := cons.(*boundedCons); ok {
+			info, ierr := cons.Info(ctx)
+			if ierr != nil {
+				res.LocalWarn = joinWarn(res.LocalWarn, fmt.Sprintf("inherited inbox drain stopped early: %v", ierr))
+				continue
+			}
+			want = min(n, int(info.NumPending)+info.NumAckPending)
+			drop = func(ctx context.Context, m jetstream.Msg, e *Envelope, seq uint64) bool {
+				return beyond(cons, seq) || noteInherited(ctx, m, e, seq) // past the end: left unacked
+			}
+		}
 		items, disc, err := drainAll(func(k int) ([]drained, int, error) {
-			return pullNoWait(ctx, cons, k, "local", b.handled, noteInherited)
-		}, n)
+			return pullNoWait(ctx, cons, k, "local", b.handled, drop)
+		}, want)
 		for i := range items {
 			items[i].InheritedFrom, items[i].AgeSeconds = src.pred, sentAge(items[i].Env)
 		}
