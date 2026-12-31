@@ -109,7 +109,7 @@ func startCredsBroker(t *testing.T) (url, userJWT, userSeed string, restart func
 	stop := func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() }
 	start := func() {
 		cmd = exec.Command(bin, "-c", cf)
-		if err := cmd.Start(); err != nil {
+		if err := startNatsProcess(t, cmd); err != nil {
 			t.Fatal(err)
 		}
 		for i := 0; i < 50; i++ {

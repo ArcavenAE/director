@@ -5,9 +5,12 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -15,10 +18,70 @@ import (
 	"time"
 )
 
-// startNatsProcess starts a test's nats-server.
+// scratchWatcher reads the server's pid, then waits for its stdin to close,
+// which happens when the test process goes away, and ends that pid. It runs in
+// its own process group, so a signal sent to the test's group does not end it
+// first.
+const scratchWatcher = `read -r pid || exit 0; read -r _; kill -KILL "$pid" 2>/dev/null`
+
+// startNatsProcess starts a test's nats-server so that it ends when the test
+// binary does, however that happens.
 func startNatsProcess(t testing.TB, cmd *exec.Cmd) error {
 	t.Helper()
-	return cmd.Start()
+	_, _, err := startWatched(t, cmd)
+	return err
+}
+
+// startWatched also returns the watcher and a channel that closes once the
+// watcher is gone. The server holds the write end of a pipe, so the read below
+// returns as soon as the server has ended, however it was stopped, and the
+// watcher is killed before it can signal a pid that is no longer the server's.
+func startWatched(t testing.TB, cmd *exec.Cmd) (*exec.Cmd, <-chan struct{}, error) {
+	t.Helper()
+	watcher := exec.Command("/bin/sh", "-c", scratchWatcher)
+	watcher.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := watcher.StdinPipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	alive, held, err := os.Pipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := watcher.Start(); err != nil {
+		alive.Close()
+		held.Close()
+		return nil, nil, err
+	}
+	disarm := func() { _ = watcher.Process.Kill(); _ = watcher.Wait() }
+	cmd.ExtraFiles = append(cmd.ExtraFiles, held)
+	err = cmd.Start()
+	held.Close()
+	if err != nil {
+		disarm()
+		alive.Close()
+		return nil, nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = io.Copy(io.Discard, alive)
+		disarm()
+		alive.Close()
+	}()
+	// Runs at the end of the test: whatever is still up is ended here.
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Errorf("the watcher of nats-server pid %d did not end", cmd.Process.Pid)
+		}
+	})
+	if _, err := fmt.Fprintln(stdin, cmd.Process.Pid); err != nil {
+		return nil, nil, fmt.Errorf("arming the watcher: %w", err)
+	}
+	return watcher, done, nil
 }
 
 const scratchPidFileEnv = "DIRECTOR_TEST_SCRATCH_PIDFILE"
@@ -102,5 +165,53 @@ func TestScratchServerEndsWithTheTestBinary(t *testing.T) {
 			// This test started that server, by way of its child, so it ends it.
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		})
+	}
+}
+
+// A server that is stopped in the ordinary way takes its watcher with it, and
+// the watcher is killed, not left to run its own kill on that pid.
+func TestScratchWatcherEndsWithItsServer(t *testing.T) {
+	bin, err := exec.LookPath("nats-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "-a", "127.0.0.1", "-p", "-1")
+	watcher, done, err := startWatched(t, cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+		t.Fatal("the watcher ended while its server was running")
+	case <-time.After(300 * time.Millisecond):
+	}
+	_ = cmd.Process.Kill()
+	_, _ = cmd.Process.Wait()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the watcher is still running 5s after its server ended")
+	}
+	if ws, ok := watcher.ProcessState.Sys().(syscall.WaitStatus); !ok || ws.Signal() != syscall.SIGKILL {
+		t.Errorf("the watcher ended as %v, want killed", watcher.ProcessState)
+	}
+}
+
+// A test file that builds a nats-server command starts it with the helper.
+func TestEveryScratchNatsServerUsesTheHelper(t *testing.T) {
+	files, err := filepath.Glob("*_test.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no test files read: %v", err)
+	}
+	serverCmd := regexp.MustCompile(`bin, "-[ac]"`)
+	helper := regexp.MustCompile(`(startNatsProcess|startWatched)\((t|r\.t), `)
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, m := len(serverCmd.FindAll(b, -1)), len(helper.FindAll(b, -1)); n > m {
+			t.Errorf("%s builds %d nats-server commands and starts %d with startNatsProcess", f, n, m)
+		}
 	}
 }

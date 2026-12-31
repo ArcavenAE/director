@@ -482,7 +482,7 @@ func TestHubProcEnvReadsTheRealPs(t *testing.T) {
 	}
 	cmd := exec.Command(bin, "-a", "127.0.0.1", "-p", "-1", "-l", filepath.Join(t.TempDir(), "probe.log"))
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), `LAUNCH_PROBE="a:b"`, "LAUNCH_PLAIN=xyz"}
-	if err := cmd.Start(); err != nil {
+	if err := startNatsProcess(t, cmd); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() }()
