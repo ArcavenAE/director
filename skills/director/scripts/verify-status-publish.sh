@@ -40,7 +40,7 @@ chmod +x "$root/gh"
 
 fresh() { export DIRECTOR_STATE="$root/$1" FAKE="$root/$1.fake"; mkdir -p "$DIRECTOR_STATE" "$FAKE"
   printf '{"repo":"example/private-notes","issue":7,"gh":"%s","withhold":"%s"}\n' "$root/gh" "$DIRECTOR_STATE/names" >"$DIRECTOR_STATE/status-publish.json"
-  : >"$DIRECTOR_STATE/names"
+  echo 'Unused-Name' >"$DIRECTOR_STATE/names"
   echo PRIVATE >"$FAKE/visibility"; : >"$FAKE/body"; : >"$FAKE/calls"; }
 page() { printf '%s\n' "Checked at $2." "<!-- made: $3 -->" '' '# Status' "$1" >"$root/page.md"; }
 edits() { grep -c '^issue edit' "$FAKE/calls" || true; }
@@ -126,6 +126,26 @@ chmod +x "$root/gh-login"
 printf '{"repo":"example/private-notes","issue":7,"gh":"%s","withhold":"%s"}\n' "$root/gh-login" "$DIRECTOR_STATE/names" >"$DIRECTOR_STATE/status-publish.json"
 run 2026-11-12T12:00:00Z --file "$root/page.md"
 if [[ $rc -ne 0 ]] && grep -qF "could not read GitHub: error: login" "$FAKE/err" && ! grep -rqE 'somebody-99|some\.body' "$FAKE/err" "$DIRECTOR_STATE"; then ok "a login failure reads plainly, without the account"; else bad "a login failure reads plainly, without the account" "$(cat "$FAKE/err")"; fi
+
+fresh empty; : >"$DIRECTOR_STATE/names"; page one 12:00 2026-11-12T12:00:00Z
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an empty withholding list publishes nothing" "withholding list is empty"
+
+fresh blank; printf '\n   \n\n' >"$DIRECTOR_STATE/names"
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "a blank withholding list publishes nothing" "withholding list is empty"
+if grep -q '"count": 1' "$DIRECTOR_STATE/status-publish-failures.json" 2>/dev/null; then ok "an empty list counts as a failure"; else bad "an empty list counts as a failure"; fi
+
+# An error nobody expected is counted like any other, and names no path or page text.
+counted() { if [[ $rc -eq 1 && $(wc -l <"$FAKE/err") -eq 1 ]] && grep -qF -- "$2" "$FAKE/err" && grep -q '"count": 1' "$DIRECTOR_STATE/status-publish-failures.json" 2>/dev/null \
+    && ! grep -qF "$root" "$FAKE/err" "$DIRECTOR_STATE/status-publish-failures.json"; then ok "$1"; else bad "$1" "rc=$rc $(tail -2 "$FAKE/err")"; fi; }
+fresh slow; mkdir -p "$root/slowbin"
+sed 's/timeout=300)/timeout=1)/' "$PUB" >"$root/slowbin/status-publish"
+printf '%s\n' 'import time' 'time.sleep(5)' >"$root/slowbin/dws"
+rc=0; DWS_NOW=2026-11-12T12:00:00Z python3 "$root/slowbin/status-publish" >"$FAKE/out" 2>"$FAKE/err" || rc=$?
+counted "a page that takes too long is a counted failure" "TimeoutExpired"
+
+fresh odd; page one 12:00 2026-11-12T12:00:00Z; printf '%s\n' '<!-- made: 2026-99-99T00:00:00Z -->' '' '# Status' 'one' >"$FAKE/body"
+run 2026-11-12T12:00:00Z --file "$root/page.md"
+counted "any other error is a counted failure" "ValueError"
 
 fresh elsewhere; page one 12:00 2026-11-12T12:00:00Z
 GH_REPO=other/place GH_HOST=example.invalid run 2026-11-12T12:00:00Z --file "$root/page.md"
