@@ -450,5 +450,22 @@ moved_is "and its move is not recorded" future-only "$P" "Last moved: not record
 recent "beside a future row, the good row dates the feature" "$P" future-beside
 moved_is "and the good row's time is shown" future-beside "$P" "Last moved: 2026-11-11 10:00 CET"
 
+# --- State, Next and Last moved come from the same row, picked by parsed time ----------------------
+entry_is() { local got; got="$(sed -n "/^### p \/ $2\$/,/^Done when/p" "$3" | grep -E '^(State|Next|Last moved):' | tr '\n' '|' || true)"
+  if [[ "$got" == "$4" ]]; then ok "$1"; else bad "$1" "$got"; fi; }
+row() { at "$2" "$DWS" open "$1" --title "$1" --owner t --stage "$3" --next "$4" >/dev/null; }
+quiet_state lead 2026-11-12T11:00:00Z
+row good 2026-11-11T09:00:00Z building "keep going"
+row ahead 2026-11-14T09:00:00Z designed "much later"
+row offset '2026-11-11T23:00:00+05:00' designed "text says later"
+row plain 2026-11-11T20:00:00Z building "time says later"
+row unread soon designed "no time"
+printf '[[feature]]\nproject = "p"\nname = "%s"\nteam = "t"\nfinish = "x"\nlinks = [%s]\n' \
+  future-lead '"ws:good","ws:ahead"' by-time '"ws:offset","ws:plain"' unreadable '"ws:good","ws:unread"' >"$DIRECTOR_STATE/features.toml"
+P="$root/lead.md"; render "$P"
+entry_is "a future row does not lead" future-lead "$P" "State: building|Next: keep going|Last moved: 2026-11-11 10:00 CET|"
+entry_is "rows are ordered by time, not by text" by-time "$P" "State: building|Next: time says later|Last moved: 2026-11-11 21:00 CET|"
+entry_is "an unreadable stamp does not lead" unreadable "$P" "State: building|Next: keep going|Last moved: 2026-11-11 10:00 CET|"
+
 echo "dws status-page: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

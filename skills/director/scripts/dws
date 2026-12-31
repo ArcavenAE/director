@@ -3774,11 +3774,18 @@ def status_entry(feature, rows, t_now):
     links = status_links(feature)
     named = [rows[x[3:]] for x in links if x.startswith("ws:") and x[3:] in rows]
     carriers = named + [r for r in rows.values() if r not in named and set(links) & set(r["links"])]
-    lead = max(named or carriers, key=lambda r: r["last_moved"], default=None)
     today = local_day(instant(t_now))
-    stamps = [(r["last_moved"], instant(r["last_moved"])) for r in carriers]
-    stamps = [(text, t) for text, t in stamps if not t or local_day(t) <= today]  # a later day is no date
-    moved = max((text for text, _ in stamps), default="")
+    kept = {}  # ws to its parsed time, for a time that can be read and is not on a later day
+    for r in carriers:
+        t = instant(r["last_moved"])
+        if t and local_day(t) <= today:
+            kept[r["slug"]] = t
+    pool = named or carriers
+    dated = [r for r in pool if r["slug"] in kept]
+    if dated:
+        lead = max(dated, key=lambda r: kept[r["slug"]])
+    else:
+        lead = max(pool, key=lambda r: r["last_moved"], default=None)
     observed = {x: r["observed"][x]["seen"].get("state") for r in carriers for x in links if x in r["observed"]}
     state = None
     if lead:
@@ -3795,9 +3802,9 @@ def status_entry(feature, rows, t_now):
         done = AS_OF.sub("", typed).lower() in FEATURE_DONE
     team = md(feature.get("team") or NOT_RECORDED) + (f" on {md(feature['host'])}" if feature.get("host") else "")
     if carriers:
-        t = max((t for _, t in stamps if t), default=None)
+        t = max(kept.values(), default=None)
         updated = (local_day(t), 0, t) if t else None
-        last = f"Last moved: {said_time(moved) if moved else NOT_RECORDED}"
+        last = f"Last moved: {local_time(t, '%Y-%m-%d %H:%M %Z') if t else NOT_RECORDED}"
     else:
         updated, last = typed_update(typed, t_now), f"Last moved: {NOT_RECORDED}"
         if updated:
