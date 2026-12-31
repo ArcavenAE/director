@@ -528,5 +528,22 @@ snapshot 2026-11-12T11:00:00Z '["c-bad","c-none"]'; P="$root/cards-undated.md"; 
 has "a card with an unreadable date stays listed" "c-bad? (Desk card c-bad), no readable re-check date (recorded: someday)" "$P"
 has "a card with no date stays listed" "c-none? (Desk card c-none), no re-check date recorded" "$P"
 
+# --- the answer deadline, and the forms a date comes in ----------------------------------------------
+fresh replyby; : >"$DIRECTOR_STATE/features.toml"; snapshot 2026-11-12T11:00:00Z '[]'
+rq() { printf '{"q":"Q-%s","text":"%s","reply_by":"%s","valid_until":"%s"}' "$@"; }
+questions "[$(rq 1 'due by the deadline?' 2026-11-13 2026-11-25),$(rq 2 'due by the re-check?' 2026-11-25 2026-11-14),$(rq 3 'later, by the deadline?' 2026-11-18 2026-11-21),$(rq 4 'no seconds?' '' 2026-11-14T23:30Z),$(rq 5 'no seconds, spaced?' '2026-11-14 23:30Z' ''),$(rq 6 'said in words?' '' '2026-11-13; someone re-checks it then')]" '[]'
+P="$root/replyby.md"; render "$P"
+same "the earlier of the two dates places a question" "**Due within two days**
+### project not recorded: due by the deadline?
+### project not recorded: said in words?
+### project not recorded: due by the re-check?
+**Not due within two days**" "$(starts "$P")"
+same "a time without seconds is a time, and the line names the date that placed it" "**Not due within two days**
+project not recorded: no seconds? (Q-4), re-check by 2026-11-15
+project not recorded: no seconds, spaced? (Q-5), answer needed by 2026-11-15
+project not recorded: later, by the deadline? (Q-3), answer needed by 2026-11-18" "$(rest "$P")"
+same "a full entry shows the deadline above the re-check date" "Answer needed by: 2026-11-13
+Re-check by: 2026-11-25" "$(waiting "$P" | grep -A1 -m1 '^Answer needed by:')"
+
 echo "dws status-page: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]
