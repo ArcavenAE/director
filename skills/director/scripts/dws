@@ -3929,7 +3929,7 @@ def highest_followup():
             data = f.read()
     except FileNotFoundError:
         return 0
-    seen = [int(n) for n in re.findall(rb"(?<![A-Za-z0-9])F-([0-9]{1,12})", data)]
+    seen = [int(n) for n in re.findall(rb"(?<![A-Za-z0-9])F-([0-9]{1,12})(?![0-9])", data)]
     for raw in data.split(b"\n"):
         try:
             m = re.fullmatch(r"F-([0-9]{1,12})", json.loads(raw.decode("utf-8"))["id"])
@@ -3977,6 +3977,8 @@ def cmd_followup(a):
             found, closed, _ = read()
             if a.followup_cmd == "add":
                 n = 1 + highest_followup()
+                if len(str(n)) > 12 or f"F-{n}" in found or f"F-{n}" in closed:
+                    raise Refused(f"no id can be given: F-{n} is past 12 digits or already used; nothing written")
                 row = {"event": "add", "id": f"F-{n}", "at": now(), "what": what, "owner": owner, "due": due}
             else:
                 if a.id not in found:
@@ -3986,7 +3988,11 @@ def cmd_followup(a):
                 row = {"event": "close", "id": a.id, "at": now()}
                 if a.note:
                     row["note"] = a.note
-            append(row, followups_path())
+            open(followups_path(), "ab").close()  # a file that will not open is still "nothing written"
+            try:
+                append(row, followups_path())
+            except OSError as err:
+                raise Refused(f"{row['id']} may have been written; check with dws followup list ({err.strerror or err})")
     except OSError as err:
         raise Refused(f"{followups_path()} cannot be written ({err.strerror or err}); nothing written")
     print(row["id"] if a.followup_cmd == "add" else f"{a.id} closed")

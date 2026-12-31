@@ -119,5 +119,19 @@ nowrite() { [[ $rc -ne 0 && "$out" == *"nothing written"* && "$out" != *Tracebac
 is "a failed write is a message" nowrite
 chmod 600 "$F"
 
+# the 12-digit limit, and a write that fails after it began
+fresh big; fu add --what "see F-999999999999" --owner o --due 2026-01-01 >/dev/null; printf '{"event":"add","id":"F-999999999999","at":"x","what":"w","owner":"o","due":"2026-01-01"}\n' >"$F"; cp "$F" "$root/big.bytes"
+full() { [[ $rc -ne 0 && "$out" != *Traceback* && "$out" == *"nothing written"* ]] && cmp -s "$F" "$root/big.bytes"; }
+for n in first second; do fu add --what x --owner o --due 2026-01-01; is "past twelve digits the $n add is refused" full; done
+fresh over; printf 'note F-9999999999999\n' >"$F"
+fu add --what x --owner o --due 2026-01-01; is "a longer number is skipped whole" has F-1
+fu add --what x --owner o --due 2026-01-01; is "and no id is given twice" has F-2
+nosync() { set +e; out="$(python3 -c 'import os,runpy,sys
+def fail(fd): raise OSError(28, "No space left on device")
+os.fsync=fail; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0], run_name="__main__")' "$DWS" followup "$@" 2>&1)"; rc=$?; set -e; }
+maybe() { [[ $rc -ne 0 && "$out" != *Traceback* && "$out" != *"nothing written"* && "$out" == *"$1 may have been written; check with dws followup list"* ]]; }
+fresh sync; nosync add --what x --owner o --due 2026-01-01; is "a failed flush after add says it may be written" maybe F-1
+nosync close F-1; is "and so does one after close" maybe F-1
+
 echo "dws followup: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]
