@@ -331,3 +331,37 @@ func TestSoleSupervisorGetsGlobalMailAfterLastAck(t *testing.T) {
 		t.Errorf("the new sole supervisor read %v, want [global:g1]", got)
 	}
 }
+
+// One start hands over 50 in all, whatever number of inboxes hold mail.
+func TestOneStartHandsOver50InAll(t *testing.T) {
+	r := newAdoptRig(t)
+	for i := 1; i <= 4; i++ {
+		id := "ops-supervisor-g" + strconv.Itoa(i) + "-0"
+		a, stop := r.seat(id, "supervisor", "", "")
+		r.send(lineInbox(id), "m"+strconv.Itoa(i)+"-", 101, 120)
+		r.exit(a, stop)
+	}
+	b, _ := r.seat("ops-supervisor-g9-0", "supervisor", "", "head")
+	if got := r.collect(b); len(got) != 50 {
+		t.Errorf("handed over %d, want 50 in all", len(got))
+	}
+	if got := r.olderIDs(b); len(got) != 30 {
+		t.Errorf("the older read gave %d, want the other 30", len(got))
+	}
+}
+
+// A seat that started at the head did not read what it skipped.
+func TestAHeadStartDoesNotCountAsReadingWhatItSkipped(t *testing.T) {
+	r := newAdoptRig(t)
+	a, astop := r.seat("ops-builder-g1-0", "builder", "", "")
+	r.send(lineRole("builder"), "role", 1, 2)
+	b, bstop := r.seat("ops-builder-g1-1", "builder", "", "head")
+	r.send(lineRole("builder"), "role", 3, 3)
+	lineReadAck(t, r.ctx, b, 1)
+	r.exit(b, bstop)
+	r.exit(a, astop)
+	c, _ := r.seat("ops-builder-g2-0", "builder", "", "head")
+	got := append(r.collect(c), r.olderIDs(c)...)
+	sort.Strings(got)
+	wantIDs(t, "the next only seat", got, seq("role", 1, 2))
+}
