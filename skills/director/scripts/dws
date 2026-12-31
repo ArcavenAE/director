@@ -3752,7 +3752,7 @@ def local_day(t):
 
 def typed_update(state, t_now):
     """(day, 0 for a time or 1 for a date alone, time) of the "(as of ...)" in a typed state, or None.
-    A date alone orders after the times of its day. One in the future is no date."""
+    A date alone counts as later than the times of its day. One in the future is no date."""
     found = AS_OF.search(state)
     text = found.group(1).strip() if found else ""
     at_now = instant(t_now)
@@ -3775,7 +3775,10 @@ def status_entry(feature, rows, t_now):
     named = [rows[x[3:]] for x in links if x.startswith("ws:") and x[3:] in rows]
     carriers = named + [r for r in rows.values() if r not in named and set(links) & set(r["links"])]
     lead = max(named or carriers, key=lambda r: r["last_moved"], default=None)
-    moved = max((r["last_moved"] for r in carriers), default="")
+    today = local_day(instant(t_now))
+    stamps = [(r["last_moved"], instant(r["last_moved"])) for r in carriers]
+    stamps = [(text, t) for text, t in stamps if not t or local_day(t) <= today]  # a later day is no date
+    moved = max((text for text, _ in stamps), default="")
     observed = {x: r["observed"][x]["seen"].get("state") for r in carriers for x in links if x in r["observed"]}
     state = None
     if lead:
@@ -3792,7 +3795,7 @@ def status_entry(feature, rows, t_now):
         done = AS_OF.sub("", typed).lower() in FEATURE_DONE
     team = md(feature.get("team") or NOT_RECORDED) + (f" on {md(feature['host'])}" if feature.get("host") else "")
     if carriers:
-        t = max(filter(None, (instant(r["last_moved"]) for r in carriers)), default=None)
+        t = max((t for _, t in stamps if t), default=None)
         updated = (local_day(t), 0, t) if t else None
         last = f"Last moved: {said_time(moved) if moved else NOT_RECORDED}"
     else:

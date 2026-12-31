@@ -440,5 +440,15 @@ has "seen above the count counts as 0" "3 imported rows in the question record h
 DIRECTOR_IMPORTED_SEEN=2.5 others '[]' 0 3
 has "a value that is not a whole number counts as 0" "3 imported rows in the question record have not been checked." "$P"
 
+# --- a row dated after today has no date; another row of the feature still gives one ---------------
+quiet_state ahead 2026-11-12T11:00:00Z
+for r in only:14 good:11 bad:14; do at "2026-11-${r#*:}T09:00:00Z" "$DWS" open "${r%:*}" --title "${r%:*}" --owner t --stage building --next n >/dev/null; done
+printf '[[feature]]\nproject = "p"\nname = "%s"\nteam = "t"\nfinish = "x"\nlinks = [%s]\n' future-only '"ws:only"' future-beside '"ws:good","ws:bad"' >"$DIRECTOR_STATE/features.toml"
+P="$root/ahead.md"; render "$P"
+old "a row dated after today is not updated today or yesterday" "$P" future-only
+moved_is "and its move is not recorded" future-only "$P" "Last moved: not recorded"
+recent "beside a future row, the good row dates the feature" "$P" future-beside
+moved_is "and the good row's time is shown" future-beside "$P" "Last moved: 2026-11-11 10:00 CET"
+
 echo "dws status-page: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]
