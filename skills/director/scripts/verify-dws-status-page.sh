@@ -317,8 +317,8 @@ before "two days ago comes before three days ago" "### p / two-days" "### p / th
 before "a dated state comes before an undated one" "### p / three-days" "### p / words" "$P"
 has "the group says updated, with its count" "**Updated in the last day (3)**" "$P"
 has "the fold says no recorded update" "<summary>No recorded update in the last day (6)</summary>" "$P"
-has "a typed date is shown as typed, not as a move" "Last moved: 2026-11-12 (typed)" "$P"
-if grep '^Last moved: 2026' "$P" | grep -qvF '(typed)'; then bad "every typed date says it was typed"; else ok "every typed date says it was typed"; fi
+has "a typed date reads as updated" "Updated: 2026-11-12" "$P"
+hasnt "a typed date is never called a move" "Last moved: 2026" "$P"
 
 quiet_state rowwins 2026-11-12T11:00:00Z
 at 2026-11-09T09:00:00Z "$DWS" open carried --title carried --owner t --stage building --next n >/dev/null
@@ -347,8 +347,8 @@ P="$root/fraction.md"; render "$P"
 recent "a stored fraction of a second is compared as a time at the edge" "$P" half
 
 # --- with no row, "Last moved" shows the typed day and says it was typed --------------------------
-moved_is() { local got; got="$(sed -n "/^### p \/ $2\$/,/^Done when/p" "$3" | grep '^Last moved' || true)"
-  if [[ "$got" == "Last moved: $4" ]]; then ok "$1"; else bad "$1" "$got"; fi; }
+moved_is() { local got; got="$(sed -n "/^### p \/ $2\$/,/^Done when/p" "$3" | grep -E '^(Last moved|Updated):' || true)"
+  if [[ "$got" == "$4" ]]; then ok "$1"; else bad "$1" "$got"; fi; }
 quiet_state lastmoved 2026-11-12T11:00:00Z
 typed by-day "building (as of 2026-11-11)"
 typed by-time "building (as of 2026-11-11T23:30:00Z)"
@@ -357,16 +357,16 @@ at 2026-11-09T09:00:00Z "$DWS" open carried --title carried --owner t --stage bu
 typed carried "building (as of 2026-11-12)"
 printf 'links = ["ws:carried"]\n' >>"$DIRECTOR_STATE/features.toml"
 P="$root/lastmoved.md"; render "$P"
-moved_is "a typed day is shown and marked typed" by-day "$P" "2026-11-11 (typed)"
-moved_is "a typed time is shown as its day in the page's zone" by-time "$P" "2026-11-12 (typed)"
-moved_is "a bad typed date is not recorded" bad-day "$P" "not recorded"
-moved_is "with a row, the row's time stays" carried "$P" "2026-11-09 10:00 CET"
+moved_is "a typed day reads as updated" by-day "$P" "Updated: 2026-11-11"
+moved_is "a typed time is shown as its day in the page's zone" by-time "$P" "Updated: 2026-11-12"
+moved_is "a bad typed date is not recorded" bad-day "$P" "Last moved: not recorded"
+moved_is "with a row, the row's time stays" carried "$P" "Last moved: 2026-11-09 10:00 CET"
 
 # --- a question waits since the time the record holds for it ---------------------------------------
-since_is() { local got; got="$(sed -n "/: ask $2\$/,/^Waiting since/p" "$3" | grep '^Waiting since' || true)"
-  if [[ "$got" == "Waiting since: $4" ]]; then ok "$1"; else bad "$1" "$got"; fi; }
+since_is() { local got; got="$(sed -n "/: ask $2\$/,/^Re-check by/p" "$3" | grep -E -m1 '^(Waiting since|Recorded):' || true)"
+  if [[ "$got" == "$4" ]]; then ok "$1"; else bad "$1" "$got"; fi; }
 quiet_state waits 2026-11-12T11:00:00Z
-questions '[{"q":"Q-1","text":"ask 1"},{"q":"Q-5","text":"ask 5"},{"q":"Q-6","text":"ask 6"}]' '[{"q":"Q-2","text":"ask 2"},{"q":"Q-3","text":"ask 3"},{"q":"Q-4","text":"ask 4"}]'
+questions '[{"q":"Q-1","text":"ask 1"},{"q":"Q-5","text":"ask 5"},{"q":"Q-6","text":"ask 6"},{"q":"Q-7","text":"ask 7"},{"q":"Q-8","text":"ask 8"}]' '[{"q":"Q-2","text":"ask 2"},{"q":"Q-3","text":"ask 3"},{"q":"Q-4","text":"ask 4"}]'
 cat >"$DIRECTOR_STATE/questions.jsonl" <<'EOF'
 {"event":"record","q":"Q-1",
 [1]
@@ -376,14 +376,18 @@ cat >"$DIRECTOR_STATE/questions.jsonl" <<'EOF'
 {"event":"record","q":"Q-3","at":"2026-11-12T09:00:00Z","source":"{\"event\":\"opened\",\"id\":\"Q-3\",\"at\":\"2026-11-04T08:00:00+01:00\"}"}
 {"q_id":"Q-4","opened_at":"2026-11-05T08:00:00.5Z"}
 {"event":"record","q":"Q-6","at":"soon"}
+{"event":"open","q":"Q-7","at":"2026-11-12T09:00:00Z","sent_at":"2026-11-06T08:00:00Z"}
+{"event":"record","q":"Q-8","at":"2026-11-07T08:00:00Z","source":"{\"q_id\":\"Q-8\",\"opened_at\":\"2026-11-07T08:00:00Z\"}"}
 EOF
 P="$root/waits.md"; render "$P"
-since_is "a time with a fraction shows as local time" 1 "$P" "2026-11-10 09:00 CET"
-since_is "an imported q_id row dates from when it was opened, not imported" 2 "$P" "2026-11-03 09:00 CET"
-since_is "an imported opened row dates from its own time" 3 "$P" "2026-11-04 08:00 CET"
-since_is "a register line kept as it is is read too" 4 "$P" "2026-11-05 09:00 CET"
-since_is "a question with no time is not recorded" 5 "$P" "not recorded"
-since_is "a bad time is not recorded" 6 "$P" "not recorded"
+since_is "a time with a fraction shows as local time" 1 "$P" "Recorded: 2026-11-10 09:00 CET"
+since_is "an imported q_id row dates from when it was opened, not imported" 2 "$P" "Waiting since: 2026-11-03 09:00 CET"
+since_is "an imported opened row dates from its own time" 3 "$P" "Waiting since: 2026-11-04 08:00 CET"
+since_is "a register line kept as it is is read too" 4 "$P" "Waiting since: 2026-11-05 09:00 CET"
+since_is "a question with no time is not recorded" 5 "$P" "Waiting since: not recorded"
+since_is "a bad time is not recorded" 6 "$P" "Waiting since: not recorded"
+since_is "a message's sent time is when it was first asked" 7 "$P" "Waiting since: 2026-11-06 09:00 CET"
+since_is "a register time no earlier than the record's own is only recorded" 8 "$P" "Recorded: 2026-11-07 09:00 CET"
 has "a torn line does not stop the page" "## Features" "$P"
 
 # --- DIRECTOR_DESK=0 leaves the Desk out, and anything else changes nothing ------------------------

@@ -3638,9 +3638,9 @@ def status_questions():
 
 
 def question_times():
-    """Question id to when it was opened, from the first row of the record that opens it. The list
-    prints no time. An imported row carries the register's line, whose time is the true one; the row's
-    own is when it was imported."""
+    """Question id to (label, time), from the first row of the record that opens it; the list prints no
+    time. "Waiting since" is a first-asked time the row carries, earlier than its own write: an
+    imported register line's, or a message's sent_at. Otherwise the row's own time is "Recorded"."""
     times = {}
     try:
         with open(os.path.join(STATE, "questions.jsonl"), "rb") as f:
@@ -3652,9 +3652,15 @@ def question_times():
             e = json.loads(line)
             if e.get("event") not in (None, "record", "open", "opened"):
                 continue
+            own = instant(e.get("at")) if e.get("q") else None
             if e.get("source"):
-                e = {"q": e.get("q"), **json.loads(e["source"])}
-            times.setdefault(e.get("q") or e.get("q_id") or e.get("id"), e.get("opened_at") or e.get("at"))
+                held = json.loads(e["source"])
+            else:
+                held = {"at": e.get("sent_at")} if e.get("q") else e  # or a register line kept as is
+            asked = instant(held.get("opened_at") or held.get("at"))
+            first = asked and (not own or asked < own)
+            times.setdefault(e.get("q") or e.get("q_id") or e.get("id"),
+                             ("Waiting since", asked) if first else ("Recorded", own))
         except (ValueError, TypeError, AttributeError):
             continue
     return times
@@ -3779,16 +3785,16 @@ def status_entry(feature, rows, t_now):
     team = md(feature.get("team") or NOT_RECORDED) + (f" on {md(feature['host'])}" if feature.get("host") else "")
     if carriers:
         updated = max(filter(None, (instant(r["last_moved"]) for r in carriers)), default=None)
-        last = said_time(moved) if moved else NOT_RECORDED
+        last = f"Last moved: {said_time(moved) if moved else NOT_RECORDED}"
     else:
-        updated, last = typed_instant(typed, t_now), NOT_RECORDED
+        updated, last = typed_instant(typed, t_now), f"Last moved: {NOT_RECORDED}"
         if updated:
             text = AS_OF.search(typed).group(1).strip()
             day = local_time(updated, "%Y-%m-%d").split()[0] if "T" in text else text
-            last = f"{day} (typed)"
+            last = f"Updated: {day}"
     lines = [f"### {status_title(feature)}", f"State: {md(state)}", f"Team: {team}",
              f"Next: {md((lead or {}).get('next') or feature.get('next') or NOT_RECORDED)}",
-             f"Last moved: {last}",
+             last,
              f"Done when: {md(feature.get('finish') or NOT_RECORDED)}"]
     lines += [f"{md(x)}: {md(observed[x])}" if observed.get(x) else md(x) for x in links if x.startswith(("pr:", "issue:", "bd:"))]
     lines += [f"{md(x)}: not found in the ledger" for x in links if x.startswith("ws:") and x[3:] not in rows]
@@ -3813,7 +3819,7 @@ def status_page_text():
         head = (f"{md(got('project'))} / {md(got('feature') or NOT_RECORDED)}" if got("project")
                 else "project not recorded")
         options = q.get("options") if isinstance(q.get("options"), list) else []
-        since = instant(times.get(q["q"])) if q.get("q") else None
+        label, since = times.get(q.get("q") or "", ("Waiting since", None))
         lines = [f"### {head}: {md(q.get('text') or 'text not recorded here')}",
                  md(q.get("q") or "") + (", imported and not checked since" if q.get("unchecked") else ""),
                  "Options: " + ("; ".join(md(o) for o in options) if options else NOT_RECORDED),
@@ -3821,7 +3827,7 @@ def status_page_text():
                  f"If you do nothing: {md(got('if_nothing') or NOT_RECORDED)}"]
         if got("valid_until"):
             lines.append(f"Re-check by: {md(got('valid_until'))}")
-        lines.append(f"Waiting since: {local_time(since, '%Y-%m-%d %H:%M %Z') if since else NOT_RECORDED}")
+        lines.append(f"{label}: {local_time(since, '%Y-%m-%d %H:%M %Z')}" if since else f"Waiting since: {NOT_RECORDED}")
         blocks.append(lines)
     count = len(blocks)
     if asked is None:
