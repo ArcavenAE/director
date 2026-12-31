@@ -3578,7 +3578,7 @@ def cmd_page(a):
 # `status-page` prints one GitHub Markdown page a person can read on a phone: open decisions first,
 # then one entry for each feature in features.toml, which director edits by hand. It reads only.
 # Decisions come from `director-mcp questions list` (the question record, docs/questions.md), then
-# from Desk cards while the snapshot is inside its age limit. A source that cannot be read is named,
+# from Desk cards while the snapshot is inside its age limit (DIRECTOR_DESK=0 leaves the Desk out). A source that cannot be read is named,
 # never shown as "none". Entries are separated by blank lines, which status-publish relies on.
 FEATURES = os.path.join(STATE, "features.toml")
 DESK_CARDS = os.path.join(STATE, "desk", "cards.jsonl")
@@ -3586,7 +3586,7 @@ CARD_BATCHES = os.path.join(STATE, "card-ingest")
 FEATURE_REQUIRED = ("project", "name", "team", "finish")
 FEATURE_DONE = ("done", "finished", "merged", "released", "deployed", "accepted", "closed")
 NOT_RECORDED = "not recorded"
-AS_OF = re.compile(r"\s*\(as of [^()]+\)\s*$")  # the date a typed state carries in its own text
+AS_OF = re.compile(r"\s*\(as of ([^()]+)\)\s*$")  # the date a typed state carries in its own text
 
 
 def md(value):
@@ -3624,14 +3624,53 @@ def status_questions():
         unknown, other = int(d.get("unknown_rows") or 0), int(d.get("imported_other_rows") or 0)
         if torn:
             missed.append(f"not read: {torn} unreadable lines in the question record")
-        if unknown or other:
-            missed.append(f"not read: {unknown} unknown rows and {other} imported rows in the question record")
+        if unknown:
+            missed.append(f"not read: {unknown} unknown row{'' if unknown == 1 else 's'} in the question record")
+        # Imported rows in neither shape get a line of their own, less those already looked at.
+        seen = os.environ.get("DIRECTOR_IMPORTED_SEEN", "")
+        seen = int(seen) if re.fullmatch(r"[0-9]+", seen) else 0
+        other -= seen if seen <= other else 0  # more than there are is a mistake, not "all seen"
+        note = [f"{other} imported row{'' if other == 1 else 's'} in the question record "
+                f"{'has' if other == 1 else 'have'} not been checked."] if other else []
         # `list` answers a missing record with no rows.
         if not rows and not os.path.isfile(os.path.join(STATE, "questions.jsonl")):
             missed.append("not read: questions.jsonl")
-        return rows, missed
+        return rows, missed, note
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return None
+
+
+def question_times():
+    """Question id to (label, time), from the first row of the record that opens it; the list prints no
+    time. "Waiting since" is a first-asked time the row carries, earlier than its own write: an
+    imported register line's, or a message's sent_at. Otherwise the row's own time is "Recorded"."""
+    times = {}
+    try:
+        with open(os.path.join(STATE, "questions.jsonl"), "rb") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return times
+    for line in lines:
+        try:
+            e = json.loads(line)
+            if e.get("event") not in (None, "record", "open", "opened"):
+                continue
+            own = instant(e.get("at")) if e.get("q") else None
+            if e.get("source"):
+                try:
+                    held = json.loads(e["source"])
+                except (ValueError, TypeError, RecursionError):
+                    held = None
+                held = held if isinstance(held, dict) else {}  # the row's own time still stands
+            else:
+                held = {"at": e.get("sent_at")} if e.get("q") else e  # or a register line kept as is
+            asked = instant(held.get("opened_at") or held.get("at"))
+            first = asked and (not own or asked < own)
+            times.setdefault(e.get("q") or e.get("q_id") or e.get("id"),
+                             ("Waiting since", asked) if first else ("Recorded", own))
+        except (ValueError, TypeError, AttributeError, RecursionError):
+            continue
+    return times
 
 
 def status_card_text():
@@ -3692,13 +3731,61 @@ def status_title(feature):
     return f"{md(feature.get('project') or 'project not named')} / {md(feature.get('name') or 'feature not named')}"
 
 
-def status_entry(feature, rows):
-    """One feature as (finished, last moved, lines)."""
+def instant(stamp):
+    """A stored stamp with Z or an offset, with or without a fraction of a second, as a UTC time;
+    else None."""
+    stamp = re.sub(r"(\.\d{6})\d+(?=[Z+-])", r"\1", str(stamp))
+    for fmt in ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z"):
+        try:
+            t = datetime.datetime.strptime(stamp, fmt)
+        except ValueError:
+            continue
+        # The first and last years cannot be shifted into every zone.
+        return t.astimezone(datetime.timezone.utc) if 1 < t.year < 9999 else None
+    return None
+
+
+def local_day(t):
+    """The calendar day of t in the page's time zone."""
+    return datetime.date(*map(int, local_time(t, "%Y %m %d").split()[:3]))
+
+
+def typed_update(state, t_now):
+    """(day, 0 for a time or 1 for a date alone, time) of the "(as of ...)" in a typed state, or None.
+    A date alone counts as later than the times of its day. One in the future is no date."""
+    found = AS_OF.search(state)
+    text = found.group(1).strip() if found else ""
+    at_now = instant(t_now)
+    if "T" in text:
+        t = instant(text)
+        return (local_day(t), 0, t) if t and t <= at_now else None
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d", text):
+        return None
+    try:
+        day = datetime.date.fromisoformat(text)
+    except ValueError:
+        return None
+    return (day, 1, at_now) if day <= local_day(at_now) else None
+
+
+def status_entry(feature, rows, t_now):
+    """One feature as (finished, when it was last updated or None, lines). The time is that of the
+    rows that carry it; with no such row, of the date in its typed state."""
     links = status_links(feature)
     named = [rows[x[3:]] for x in links if x.startswith("ws:") and x[3:] in rows]
     carriers = named + [r for r in rows.values() if r not in named and set(links) & set(r["links"])]
-    lead = max(named or carriers, key=lambda r: r["last_moved"], default=None)
-    moved = max((r["last_moved"] for r in carriers), default="")
+    today = local_day(instant(t_now))
+    kept = {}  # ws to its parsed time, for a time that can be read and is not on a later day
+    for r in carriers:
+        t = instant(r["last_moved"])
+        if t and local_day(t) <= today:
+            kept[r["slug"]] = t
+    pool = named or carriers
+    dated = [r for r in pool if r["slug"] in kept]
+    if dated:
+        lead = max(dated, key=lambda r: kept[r["slug"]])
+    else:
+        lead = max(pool, key=lambda r: r["last_moved"], default=None)
     observed = {x: r["observed"][x]["seen"].get("state") for r in carriers for x in links if x in r["observed"]}
     state = None
     if lead:
@@ -3714,16 +3801,27 @@ def status_entry(feature, rows):
     else:
         done = AS_OF.sub("", typed).lower() in FEATURE_DONE
     team = md(feature.get("team") or NOT_RECORDED) + (f" on {md(feature['host'])}" if feature.get("host") else "")
+    if carriers:
+        t = max(kept.values(), default=None)
+        updated = (local_day(t), 0, t) if t else None
+        last = f"Last moved: {local_time(t, '%Y-%m-%d %H:%M %Z') if t else NOT_RECORDED}"
+        own = [kept[r["slug"]] for r in named if r["slug"] in kept]
+        if named and t and (not own or t > max(own)):
+            last += " (linked work)"  # later than anything the named rows, which give State, show
+    else:
+        updated, last = typed_update(typed, t_now), f"Last moved: {NOT_RECORDED}"
+        if updated:
+            last = f"Updated: {updated[0].isoformat()}"
     lines = [f"### {status_title(feature)}", f"State: {md(state)}", f"Team: {team}",
              f"Next: {md((lead or {}).get('next') or feature.get('next') or NOT_RECORDED)}",
-             f"Last moved: {said_time(moved) if moved else NOT_RECORDED}",
+             last,
              f"Done when: {md(feature.get('finish') or NOT_RECORDED)}"]
-    lines += [f"{md(x)}: {md(observed.get(x) or 'not observed')}" for x in links if x.startswith(("pr:", "issue:", "bd:"))]
+    lines += [f"{md(x)}: {md(observed[x])}" if observed.get(x) else md(x) for x in links if x.startswith(("pr:", "issue:", "bd:"))]
     lines += [f"{md(x)}: not found in the ledger" for x in links if x.startswith("ws:") and x[3:] not in rows]
     unsettled = [k for k in FEATURE_REQUIRED if not feature.get(k)]
     if unsettled:
         lines.append("Not settled yet: " + ", ".join(unsettled))
-    return done, moved, lines
+    return done, updated, lines
 
 
 def status_page_text():
@@ -3733,6 +3831,7 @@ def status_page_text():
 
     blocks = []  # the decisions
     asked = status_questions()
+    times = question_times()
     for q in asked[0] if asked else []:
         extra = q.get("extra") if isinstance(q.get("extra"), dict) else {}
         def got(key):
@@ -3740,7 +3839,7 @@ def status_page_text():
         head = (f"{md(got('project'))} / {md(got('feature') or NOT_RECORDED)}" if got("project")
                 else "project not recorded")
         options = q.get("options") if isinstance(q.get("options"), list) else []
-        since = got("at") or got("opened_at")
+        label, since = times.get(q.get("q") or "", ("Waiting since", None))
         lines = [f"### {head}: {md(q.get('text') or 'text not recorded here')}",
                  md(q.get("q") or "") + (", imported and not checked since" if q.get("unchecked") else ""),
                  "Options: " + ("; ".join(md(o) for o in options) if options else NOT_RECORDED),
@@ -3748,7 +3847,7 @@ def status_page_text():
                  f"If you do nothing: {md(got('if_nothing') or NOT_RECORDED)}"]
         if got("valid_until"):
             lines.append(f"Re-check by: {md(got('valid_until'))}")
-        lines.append(f"Waiting since: {said_time(since) if since else NOT_RECORDED}")
+        lines.append(f"{label}: {local_time(since, '%Y-%m-%d %H:%M %Z')}" if since else f"Waiting since: {NOT_RECORDED}")
         blocks.append(lines)
     count = len(blocks)
     if asked is None:
@@ -3756,7 +3855,8 @@ def status_page_text():
     elif asked[1]:
         blocks += [[line] for line in asked[1]]
 
-    snap, _why = desk_snapshot()
+    desk = os.environ.get("DIRECTOR_DESK") != "0"
+    snap = desk_snapshot()[0] if desk else None
     desk_read = snap is not None
     if desk_read:
         text, unread = status_card_text() if snap["open"] else ({}, [])
@@ -3778,7 +3878,7 @@ def status_page_text():
         blocks += [[line] for line in unread]
         if snap["open"] and asked and asked[0]:
             blocks.append(["A question and its card can both be listed."])
-    else:
+    elif desk:
         try:
             with open(SNAPSHOT, encoding="utf-8") as f:
                 read_at = json.load(f)["read_at"]
@@ -3788,21 +3888,23 @@ def status_page_text():
             blocks.append(["not read: desk-snapshot.json"])
     if not blocks:
         blocks.append(["None."])
+    blocks += [[line] for line in asked[2]] if asked else []
 
-    entries = [status_entry(f, rows) for f in features or []]
-    live = sorted((e for e in entries if not e[0]), key=lambda e: e[1], reverse=True)
-    done = sorted((e for e in entries if e[0]), key=lambda e: e[1], reverse=True)
+    entries = [status_entry(f, rows, t_now) for f in features or []]
+    never = (datetime.date.min,)
+    live = sorted((e for e in entries if not e[0]), key=lambda e: e[1] or never, reverse=True)
+    done = sorted((e for e in entries if e[0]), key=lambda e: e[1] or never, reverse=True)
     in_progress = "not read" if features is None else f"at least {len(live)}" if stray else str(len(live))
     # A lost row can move a feature either way, so this is not a floor.
     if features and (torn or not os.path.isfile(LEDGER)):
         in_progress += " (the workstream ledger was not read in full, so a feature may be on the wrong side)"
     sources = (asked is not None) + desk_read
-    whole = sources == 2 and not asked[1]
+    whole = sources == 1 + desk and not asked[1]
     waiting = str(count) if whole else f"at least {count}" if sources else "not read"
 
     out = [[f"Checked at {local_text(t_now)}. If that is more than two hours ago, this page has stopped.",
             f"<!-- made: {t_now} -->"],
-           [f"Features in progress: {in_progress}. Decisions waiting: {waiting}."],
+           [f"Features in progress: {in_progress}. Recorded decisions waiting: {waiting}."],
            ["## Waiting for you"]] + blocks + [["## Features"]]
     if not os.path.isfile(LEDGER):
         out.append(["not read: the workstream ledger"])
@@ -3812,13 +3914,14 @@ def status_page_text():
         out.append([features_why])
     elif not live and not stray:
         out.append(["None."])
-    day_ago = (datetime.datetime.strptime(t_now, "%Y-%m-%dT%H:%M:%SZ") - datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    recent, older = [e for e in live if e[1] >= day_ago], [e for e in live if e[1] < day_ago]
+    yesterday = local_day(instant(t_now)) - datetime.timedelta(days=1)
+    recent = [e for e in live if e[1] and e[1][0] >= yesterday]
+    older = [e for e in live if not e[1] or e[1][0] < yesterday]
     if live:
-        out.append([f"**Changed in the last day ({len(recent)})**" if recent else "No feature changed in the last day."])
+        out.append([f"**Updated today or yesterday ({len(recent)})**" if recent else "No recorded update today or yesterday."])
     out += [e[2] for e in recent]
     if older:
-        out.append(["<details>", f"<summary>Not changed in the last day ({len(older)})</summary>"])
+        out.append(["<details>", f"<summary>No recorded update today or yesterday ({len(older)})</summary>"])
         out += [e[2] for e in older]
         out.append(["</details>"])
     unsettled = sum(any(not f.get(k) for k in FEATURE_REQUIRED) for f in features or [])
