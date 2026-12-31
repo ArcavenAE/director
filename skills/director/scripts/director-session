@@ -77,6 +77,16 @@
 #   DIRECTOR_GLOBAL_DOMAIN=global DIRECTOR_CLUSTER=<label> DIRECTOR_GLOBAL_ROLE=director \
 #     director-session --own-config director --receiver  # global tier, own-config only
 #
+# Compaction size (the director's session only: the default mode, or
+# --own-config director). DIRECTOR_AUTO_COMPACT_WINDOW=<tokens> sets
+# CLAUDE_CODE_AUTO_COMPACT_WINDOW for that session: how full its context gets
+# before Claude Code compacts it. A whole number, at least 100000, or the launch
+# is refused. Unset, nothing is set. When both are in the environment this
+# setting wins and the launcher says so. Claude Code puts the variable above its
+# --autocompact flag, /autocompact and the autoCompactWindow settings key
+# (https://code.claude.com/docs/en/model-config#set-the-auto-compact-window).
+# A seat started from the director's shell through this launcher does not keep it.
+#
 # Global tier (own-config mode only): when DIRECTOR_GLOBAL_DOMAIN is set, with
 # DIRECTOR_CLUSTER and DIRECTOR_GLOBAL_ROLE, the levers are passed into the
 # shim's env. They are inert unless set.
@@ -266,7 +276,20 @@ announce_channel() {
 if [[ $marvel_role -eq 0 && ( -z "$own_id" || "$own_id" == director ) ]]; then
   export DIRECTOR_HOOK_SESSION=1
   director_launch=1
+  if [[ -n "${DIRECTOR_AUTO_COMPACT_WINDOW:-}" ]]; then
+    # Six digits or more with no leading zero is 100000 or more.
+    if [[ ! "$DIRECTOR_AUTO_COMPACT_WINDOW" =~ ^[1-9][0-9]{5,}$ ]]; then
+      echo "director-session: refusing DIRECTOR_AUTO_COMPACT_WINDOW '${DIRECTOR_AUTO_COMPACT_WINDOW//$'\n'/ }'; give a whole number of tokens, at least 100000" >&2
+      exit 1
+    fi
+    if [[ -n "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" && "$CLAUDE_CODE_AUTO_COMPACT_WINDOW" != "$DIRECTOR_AUTO_COMPACT_WINDOW" ]]; then
+      echo "director-session: DIRECTOR_AUTO_COMPACT_WINDOW replaces the CLAUDE_CODE_AUTO_COMPACT_WINDOW already in the environment" >&2
+    fi
+    export CLAUDE_CODE_AUTO_COMPACT_WINDOW="$DIRECTOR_AUTO_COMPACT_WINDOW" DIRECTOR_AUTO_COMPACT_SET=1
+  fi
 else
+  # The director's size does not follow into a seat started from its shell.
+  if [[ "${DIRECTOR_AUTO_COMPACT_SET:-}" == 1 ]]; then unset CLAUDE_CODE_AUTO_COMPACT_WINDOW DIRECTOR_AUTO_COMPACT_SET; fi
   # DIRECTOR_PRESENCE_WATCH=1 also opens standing-hook's guard, and the director's own shell sets it. The director's
   # launch keeps it as it came (this script neither sets nor clears it there); every other launch drops an inherited one.
   unset DIRECTOR_PRESENCE_WATCH

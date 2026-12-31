@@ -595,7 +595,7 @@ run "$work/plain" "${base[@]}" "${seat_env[@]}" DIRECTOR_AUTO_COMPACT_WINDOW=200
 run "$work/plain" "${base[@]}" DIRECTOR_AUTO_COMPACT_SET=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000 -- --own-config planner; [[ "$window" == unset ]] || miss "compact window: a seat started from the director's shell kept it (got '$window')"
 run "$work/plain" "${base[@]}" CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 -- --own-config planner; [[ "$window" == 300000 ]] || miss "compact window: a seat lost a variable the director did not set (got '$window')"
 for bad in 99999 200k 0 -200000 2e5 0200000 ' 200000' 'x'; do
-  run "$work/plain" "${base[@]}" "DIRECTOR_AUTO_COMPACT_WINDOW=$bad" -- --channel
+  run "$work/plain" "${base[@]}" "DIRECTOR_AUTO_COMPACT_WINDOW=$bad" -- ;
   [[ $rc -ne 0 && -z "$ran" && "$(printf '%s\n' "$out" | grep -c .)" -eq 1 && "$out" == *DIRECTOR_AUTO_COMPACT_WINDOW* ]] || miss "compact window: '$bad' was not refused with one line before the launch (rc=$rc: $out)"
 done
 
