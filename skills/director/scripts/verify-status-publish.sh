@@ -45,7 +45,7 @@ fresh() { export DIRECTOR_STATE="$root/$1" FAKE="$root/$1.fake"; mkdir -p "$DIRE
   printf '{"repo":"example/private-notes","issue":7,"gh":"%s","withhold":"%s"}\n' "$root/gh" "$DIRECTOR_STATE/names" >"$DIRECTOR_STATE/status-publish.json"
   echo 'Unused-Name' >"$DIRECTOR_STATE/names"
   echo PRIVATE >"$FAKE/visibility"; : >"$FAKE/body"; : >"$FAKE/calls"; }
-page() { printf '%s\n' "Checked at $2." "<!-- made: $3 -->" '' '# Status' "$1" >"$root/page.md"; }
+page() { printf '%s\n' "Checked at $2." "<!-- made: $3 -->" '' '## Features' '' "$1" >"$root/page.md"; }
 edits() { grep -c '^issue edit' "$FAKE/calls" || true; }
 run() { local now=$1; shift; rc=0; DWS_NOW="$now" "$PUB" "$@" >"$FAKE/out" 2>"$FAKE/err" || rc=$?; }
 # A refusal: nonzero, one plain line on stderr, no edit.
@@ -87,8 +87,10 @@ run 2026-11-12T12:00:00Z --file "$root/big.md"; refused "a body over GitHub's li
 fresh unset; rm "$DIRECTOR_STATE/status-publish.json"; page one 12:00 2026-11-12T12:00:00Z
 run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "no settings file is refused" "status-publish.json"
 
-fresh wrong; printf '{"repo":"--web","issue":"7; x"}\n' >"$DIRECTOR_STATE/status-publish.json"
-run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "settings that are not owner/name and a number are refused" "status-publish.json"
+fresh wrong; printf '{"repo":"--web","issue":7,"gh":"%s","withhold":"%s"}\n' "$root/gh" "$DIRECTOR_STATE/names" >"$DIRECTOR_STATE/status-publish.json"
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "a repository that is not owner/name is refused" "owner/name"
+printf '{"repo":"example/private-notes","issue":"7; x","gh":"%s","withhold":"%s"}\n' "$root/gh" "$DIRECTOR_STATE/names" >"$DIRECTOR_STATE/status-publish.json"
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an issue that is not a number is refused" "owner/name"
 
 fresh noread; echo "issue view" >"$FAKE/fail"
 run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an issue that cannot be read is refused" "could not read GitHub"
@@ -101,7 +103,7 @@ if [[ -s "$FAKE/err" ]] && ! grep -rqF ghp_notreal "$FAKE/err" "$FAKE/out" "$DIR
 fresh held
 printf '%s\n' 'Zebulon' 'blue heron' >"$DIRECTOR_STATE/names"
 printf '%s\n' 'Checked at 12:00.' '<!-- made: 2026-11-12T12:00:00Z -->' '' '### app / sync' 'Team: web' 'Next: ask Zebulon' '' \
-  '### app / search' 'Next: the blue heron run' '' '### app / print' 'Next: nothing listed here' >"$root/held.md"
+  '### app / search' 'Next: the blue heron run' '' '### app / print' 'Next: nothing listed here' '' '## Features' '' 'end' >"$root/held.md"
 run 2026-11-12T12:00:00Z --file "$root/held.md"
 if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 2 ]] && ! grep -qE 'Zebulon$|blue heron|app / sync|app / search' "$FAKE/body"; then
   ok "a row holding a listed name is replaced whole"; else bad "a row holding a listed name is replaced whole" "rc=$rc $(cat "$FAKE/body")"; fi
@@ -112,7 +114,7 @@ if grep -qF '2 rows withheld.' "$FAKE/body"; then ok "it says how many rows were
 fresh forms
 printf '\357\273\277Zebulon\n# a note to the reader\nblue  heron\nJose\314\201\n' >"$DIRECTOR_STATE/names"
 printf '%s\n' 'Checked at 12:00.' '<!-- made: 2026-11-12T12:00:00Z -->' '' 'r1 ZEBULON' '' "r2 Zeb$(printf '\302\255')ulon" '' 'r3 **Zeb**ulon' '' \
-  'r4 the blue' 'heron run' '' 'r5 Jos\&#233;' '' 'r6 Zebulons' '' 'r7 a note to the reader' >"$root/forms.md"
+  'r4 the blue' 'heron run' '' 'r5 Jos\&#233;' '' 'r6 Zebulons' '' 'r7 a note to the reader' '' '## Features' '' 'end' >"$root/forms.md"
 run 2026-11-12T12:00:00Z --file "$root/forms.md"
 if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 6 ]] && grep -qF 'r7 a note' "$FAKE/body"; then ok "a listed name is matched however it is typed"
 else bad "a listed name is matched however it is typed" "rc=$rc $(cat "$FAKE/body" "$FAKE/err")"; fi
@@ -170,13 +172,29 @@ for made in 2026-99-99T00:00:00Z 2027-01-01T00:00:00Z; do
 done
 
 fresh cut; : >"$root/cut.md"
-run 2026-11-12T12:00:00Z --file "$root/cut.md"; refused "an empty page is refused" "header lines"
+run 2026-11-12T12:00:00Z --file "$root/cut.md"; refused "an empty page is refused" "not whole"
 printf '# Status\n' >"$root/cut.md"
-run 2026-11-12T12:00:00Z --file "$root/cut.md"; refused "a page without its header lines is refused" "header lines"
+run 2026-11-12T12:00:00Z --file "$root/cut.md"; refused "a page without its header lines is refused" "not whole"
 
 page one 12:00 2026-11-12T12:00:00Z
 fresh pull; echo https://github.com/example/private-notes/pull/7 >"$FAKE/issueurl"
 run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "a pull request number is refused" "not an issue"
+
+fresh eight; echo https://github.com/example/private-notes/issues/8 >"$FAKE/issueurl"
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an answer for another issue number is refused" "not an issue"
+
+fresh headonly; printf '%s\n' 'Checked at 12:00.' '<!-- made: 2026-11-12T12:00:00Z -->' '' '## Features' >"$root/cut.md"
+run 2026-11-12T12:00:00Z --file "$root/cut.md"; refused "a page cut before its last section is refused" "not whole"
+fresh nodate; page one 12:00 2026-99-99T00:00:00Z
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "a page with a date that does not exist is refused" "not whole"
+page one 12:00 2026-11-12T12:00:00Z
+
+fresh steps; printf '%s\n' 'Quartz © Lab' "$(printf 'Vel\007vet')" 'Blue Heron' 'Fish &amp; Chips' >"$DIRECTOR_STATE/names"
+printf '%s\n' 'Checked at 12:00.' '<!-- made: 2026-11-12T12:00:00Z -->' '' 'r1 Quartz &copy; Lab' '' 'r2 Velvet' '' \
+  'r3 [Blue](https://example.invalid/a_(b)) Heron' '' 'r4 Fish &amp;amp; Chips' '' 'r5 Fish & Chips' '' '## Features' '' 'end' >"$root/steps.md"
+run 2026-11-12T12:00:00Z --file "$root/steps.md"
+if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 5 ]]; then ok "a list and a row are folded alike at every step"
+else bad "a list and a row are folded alike at every step" "rc=$rc $(cat "$FAKE/body" "$FAKE/err")"; fi
 
 fresh other; echo https://example.invalid/example/private-notes >"$FAKE/repourl"
 run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an answer from another repository is refused" "another repository"
