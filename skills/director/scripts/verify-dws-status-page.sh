@@ -222,7 +222,8 @@ snapshot 2026-11-12T11:00:00Z '[]'
 printf '{"waiting_on_operator":[],"imported_not_checked":[{"q":"Q-1","text":"ask 1"}],"unreadable_lines":1,"unknown_rows":2,"imported_other_rows":3}\n' >"$DIRECTOR_STATE/fake-questions.json"
 P="$root/partial.md"; render "$P"
 has "with unread question lines the count is a floor" "Decisions waiting: at least 1." "$P"
-has "unknown and other rows are named" "not read: 2 unknown rows and 3 imported rows in the question record" "$P"
+has "unknown rows are named" "not read: 2 unknown rows in the question record" "$P"
+has "and the other rows are counted" "3 imported rows in the question record have not been checked." "$P"
 
 fresh cards
 card c-a "First?"
@@ -271,10 +272,10 @@ moved() { at "$1" "$DWS" open "$2" --title "$2" --owner t --stage building --nex
 shown() { sed -n '/^<details>/q;p' "$1"; }  # what a reader sees before opening a fold
 fresh forty; snapshot 2026-11-12T11:00:00Z '[]'; questions '[]' '[]'; forty
 for i in 1 2 3; do moved 2026-11-12T10:00:00Z "f$i"; done
-moved 2026-11-11T12:00:00Z f4; moved 2026-11-12T12:00:00Z f5; moved 2026-11-11T11:59:59Z f6
+moved 2026-11-11T12:00:00Z f4; moved 2026-11-12T12:00:00Z f5; moved 2026-11-10T22:00:00Z f6
 P="$root/forty.md"; render "$P"; shown "$P" >"$root/forty.shown"
-has "the group that moved says its count" "**Updated in the last day (5)**" "$root/forty.shown"
-has "the rest is folded with its count" "<summary>No recorded update in the last day (35)</summary>" "$P"
+has "the group that moved says its count" "**Updated today or yesterday (5)**" "$root/forty.shown"
+has "the rest is folded with its count" "<summary>No recorded update today or yesterday (35)</summary>" "$P"
 has "a move exactly a day old is shown" "### p / f4" "$root/forty.shown"
 hasnt "a move older than a day is folded" "### p / f6" "$root/forty.shown"
 hasnt "a feature with no recorded move is folded" "### p / f40" "$root/forty.shown"
@@ -283,8 +284,8 @@ has "the total does not change" "Features in progress: 40." "$P"
 echo "lines before the first fold, 40 rows with 5 changed: $(grep -c . "$root/forty.shown")"
 fresh quiet; snapshot 2026-11-12T11:00:00Z '[]'; questions '[]' '[]'; forty
 P="$root/quiet.md"; render "$P"
-has "with nothing changed it says so" "No recorded update in the last day." "$P"
-has "and all are folded" "<summary>No recorded update in the last day (40)</summary>" "$P"
+has "with nothing changed it says so" "No recorded update today or yesterday." "$P"
+has "and all are folded" "<summary>No recorded update today or yesterday (40)</summary>" "$P"
 
 # --- with no row, the date a typed state carries decides the group and the order ----------------
 typed() { printf '[[feature]]\nproject = "p"\nname = "%s"\nteam = "t"\nfinish = "x"\nstate = "%s"\n' "$1" "$2" >>"$DIRECTOR_STATE/features.toml"; }
@@ -308,15 +309,15 @@ recent "a state dated yesterday is updated in the last day" "$P" yesterday
 recent "a full time exactly a day old is updated in the last day" "$P" day-old
 old "a state dated two days ago is folded" "$P" two-days
 old "a state dated three days ago is folded" "$P" three-days
-old "a full time over a day old is folded" "$P" over-a-day
+recent "a typed time yesterday is updated, over a day ago or not" "$P" over-a-day
 old "a date that does not exist counts as no date" "$P" no-such-day
 old "text that is not a date counts as no date" "$P" words
 old "a very early date does not stop the page" "$P" first-year
 before "today comes before yesterday" "### p / today" "### p / yesterday" "$P"
 before "two days ago comes before three days ago" "### p / two-days" "### p / three-days" "$P"
 before "a dated state comes before an undated one" "### p / three-days" "### p / words" "$P"
-has "the group says updated, with its count" "**Updated in the last day (3)**" "$P"
-has "the fold says no recorded update" "<summary>No recorded update in the last day (6)</summary>" "$P"
+has "the group says updated, with its count" "**Updated today or yesterday (4)**" "$P"
+has "the fold says no recorded update" "<summary>No recorded update today or yesterday (5)</summary>" "$P"
 has "a typed date reads as updated" "Updated: 2026-11-12" "$P"
 hasnt "a typed date is never called a move" "Last moved: 2026" "$P"
 
@@ -326,7 +327,7 @@ typed carried "building (as of 2026-11-12)"
 printf 'links = ["ws:carried"]\n' >>"$DIRECTOR_STATE/features.toml"
 P="$root/rowwins.md"; render "$P"
 old "a row that carries the feature wins over a newer typed date" "$P" carried
-has "with nothing updated it says so" "No recorded update in the last day." "$P"
+has "with nothing updated it says so" "No recorded update today or yesterday." "$P"
 
 # 00:30 on the 12th in Paris is still the 11th in UTC.
 NOW=2026-11-11T23:30:00Z
@@ -346,13 +347,15 @@ printf '[[feature]]\nproject = "p"\nname = "half"\nteam = "t"\nfinish = "x"\nlin
 P="$root/fraction.md"; render "$P"
 recent "a stored fraction of a second is compared as a time at the edge" "$P" half
 
-# --- with no row, "Last moved" shows the typed day and says it was typed --------------------------
+# --- with no row, "Updated" shows the typed day --------------------------
 moved_is() { local got; got="$(sed -n "/^### p \/ $2\$/,/^Done when/p" "$3" | grep -E '^(Last moved|Updated):' || true)"
   if [[ "$got" == "$4" ]]; then ok "$1"; else bad "$1" "$got"; fi; }
 quiet_state lastmoved 2026-11-12T11:00:00Z
 typed by-day "building (as of 2026-11-11)"
 typed by-time "building (as of 2026-11-11T23:30:00Z)"
 typed bad-day "building (as of 2026-02-30)"
+typed later-time "building (as of 2026-11-12T13:00:00Z)"
+typed later-day "building (as of 2026-11-13)"
 at 2026-11-09T09:00:00Z "$DWS" open carried --title carried --owner t --stage building --next n >/dev/null
 typed carried "building (as of 2026-11-12)"
 printf 'links = ["ws:carried"]\n' >>"$DIRECTOR_STATE/features.toml"
@@ -360,13 +363,16 @@ P="$root/lastmoved.md"; render "$P"
 moved_is "a typed day reads as updated" by-day "$P" "Updated: 2026-11-11"
 moved_is "a typed time is shown as its day in the page's zone" by-time "$P" "Updated: 2026-11-12"
 moved_is "a bad typed date is not recorded" bad-day "$P" "Last moved: not recorded"
+for f in later-time later-day; do
+  old "a typed time or date in the future is in the second group: $f" "$P" "$f"
+  moved_is "and it is no date: $f" "$f" "$P" "Last moved: not recorded"; done
 moved_is "with a row, the row's time stays" carried "$P" "Last moved: 2026-11-09 10:00 CET"
 
 # --- a question waits since the time the record holds for it ---------------------------------------
 since_is() { local got; got="$(sed -n "/: ask $2\$/,/^Re-check by/p" "$3" | grep -E -m1 '^(Waiting since|Recorded):' || true)"
   if [[ "$got" == "$4" ]]; then ok "$1"; else bad "$1" "$got"; fi; }
 quiet_state waits 2026-11-12T11:00:00Z
-questions '[{"q":"Q-1","text":"ask 1"},{"q":"Q-5","text":"ask 5"},{"q":"Q-6","text":"ask 6"},{"q":"Q-7","text":"ask 7"},{"q":"Q-8","text":"ask 8"}]' '[{"q":"Q-2","text":"ask 2"},{"q":"Q-3","text":"ask 3"},{"q":"Q-4","text":"ask 4"}]'
+questions '[{"q":"Q-1","text":"ask 1"},{"q":"Q-5","text":"ask 5"},{"q":"Q-6","text":"ask 6"},{"q":"Q-7","text":"ask 7"},{"q":"Q-8","text":"ask 8"},{"q":"Q-9","text":"ask 9"},{"q":"Q-10","text":"ask 10"},{"q":"Q-11","text":"ask 11"}]' '[{"q":"Q-2","text":"ask 2"},{"q":"Q-3","text":"ask 3"},{"q":"Q-4","text":"ask 4"}]'
 cat >"$DIRECTOR_STATE/questions.jsonl" <<'EOF'
 {"event":"record","q":"Q-1",
 [1]
@@ -379,7 +385,12 @@ cat >"$DIRECTOR_STATE/questions.jsonl" <<'EOF'
 {"event":"open","q":"Q-7","at":"2026-11-12T09:00:00Z","sent_at":"2026-11-06T08:00:00Z"}
 {"event":"record","q":"Q-8","at":"2026-11-07T08:00:00Z","source":"{\"q_id\":\"Q-8\",\"opened_at\":\"2026-11-07T08:00:00Z\"}"}
 EOF
+for q in 9:'not json' 10:'[1]'; do printf '{"event":"record","q":"Q-%s","at":"2026-11-08T08:00:00Z","source":"%s"}\n' "${q%%:*}" "${q#*:}"; done >>"$DIRECTOR_STATE/questions.jsonl"
+python3 -c 'import json; print(json.dumps({"event":"record","q":"Q-11","at":"2026-11-08T08:00:00Z","source":"["*100000}))' >>"$DIRECTOR_STATE/questions.jsonl"
 P="$root/waits.md"; render "$P"
+since_is "a source that is not JSON keeps the row's own time" 9 "$P" "Recorded: 2026-11-08 09:00 CET"
+since_is "a source that is not an object keeps the row's own time" 10 "$P" "Recorded: 2026-11-08 09:00 CET"
+since_is "a deeply nested source does not stop the page" 11 "$P" "Recorded: 2026-11-08 09:00 CET"
 since_is "a time with a fraction shows as local time" 1 "$P" "Recorded: 2026-11-10 09:00 CET"
 since_is "an imported q_id row dates from when it was opened, not imported" 2 "$P" "Waiting since: 2026-11-03 09:00 CET"
 since_is "an imported opened row dates from its own time" 3 "$P" "Waiting since: 2026-11-04 08:00 CET"
@@ -408,18 +419,24 @@ done
 P="$root/nolist.md"; DIRECTOR_DESK=0 DIRECTOR_MCP=/usr/bin/false render "$P"
 has "Desk off and no question list: the count is not read" "Decisions waiting: not read." "$P"
 
-# --- imported rows in neither shape count only while an imported question is open ------------------
+# --- imported rows in neither shape are counted on their own line ------------------
 others() { printf '{"waiting_on_operator":[],"imported_not_checked":%s,"unreadable_lines":0,"unknown_rows":%s,"imported_other_rows":%s}\n' "$1" "$2" "$3" >"$DIRECTOR_STATE/fake-questions.json"; P="$root/others.md"; DIRECTOR_DESK=0 render "$P"; }
 quiet_state others 2026-11-12T11:00:00Z
 : >"$DIRECTOR_STATE/questions.jsonl"
 others '[]' 0 3
 has "none open: the count is exact" "Decisions waiting: 0." "$P"
-hasnt "none open: no line about them" "imported rows" "$P"
+has "none open: they have a line of their own" "3 imported rows in the question record have not been checked." "$P"
 others '[]' 2 3
 has "unknown rows still count, with no zero named" "not read: 2 unknown rows in the question record" "$P"
 others '[{"q":"Q-1","text":"ask 1"}]' 0 3
-has "one open: the line stays" "not read: 3 imported rows in the question record" "$P"
-has "one open: the count is a floor" "Decisions waiting: at least 1." "$P"
+has "one open: the same line" "3 imported rows in the question record have not been checked." "$P"
+has "they do not make the count a floor" "Decisions waiting: 1." "$P"
+DIRECTOR_IMPORTED_SEEN=2 others '[]' 0 3
+has "only rows above the number seen are printed" "1 imported row in the question record has not been checked." "$P"
+for n in 3 5; do DIRECTOR_IMPORTED_SEEN=$n others '[]' 0 3
+  hasnt "seen $n of 3: no line" "imported row" "$P"; done
+DIRECTOR_IMPORTED_SEEN=2.5 others '[]' 0 3
+has "a value that is not a whole number counts as 0" "3 imported rows in the question record have not been checked." "$P"
 
 echo "dws status-page: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]
