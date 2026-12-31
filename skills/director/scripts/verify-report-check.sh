@@ -108,7 +108,7 @@ done
 # --- also must be a list ------------------------------------------------------------------------------
 mkdir -p "$root/also"
 printf '%s\n' '[[feature]]' 'project = "photo app"' 'name = "offline upload"' 'also = "photo sync"' >"$root/also/features.toml"
-out="$(printf 'Plan c is the one to take.\n' | DIRECTOR_STATE="$root/also" "$BIN" 2>&1)"
+out="$(printf 'Plan c is the one that I would take for this work.\n' | DIRECTOR_STATE="$root/also" "$BIN" 2>&1)"
 [[ "$out" == *"no project and feature named"* ]] && ok "also as one string is not read as single letters" || bad "also as one string is not read as single letters" "$out"
 named="$(printf 'The offline upload queue is written.\n' | DIRECTOR_STATE="$root/also" "$BIN" 2>&1)"
 [[ "$out" == *"not read:"*"also"*"not a list"* && "$named" == *"1 section, 0 flagged"* ]] && ok "also that is not a list is said, and the row's name is still read" || bad "also that is not a list is said, and the row's name is still read" "$out / $named"
