@@ -80,8 +80,9 @@
 # Compaction size (the director's session only: the default mode, or
 # --own-config director). DIRECTOR_AUTO_COMPACT_WINDOW=<tokens> sets
 # CLAUDE_CODE_AUTO_COMPACT_WINDOW for that session: how full its context gets
-# before Claude Code compacts it. A whole number, at least 100000, or the launch
-# is refused. Unset, nothing is set. When both are in the environment this
+# before Claude Code compacts it. A whole number from 100000 to 1000000, or the
+# launch is refused. Unset, nothing is set, and a size an earlier director launch
+# put in this shell is dropped. When both are in the environment this
 # setting wins and the launcher says so. Claude Code puts the variable above its
 # --autocompact flag, /autocompact and the autoCompactWindow settings key
 # (https://code.claude.com/docs/en/model-config#set-the-auto-compact-window).
@@ -273,23 +274,28 @@ announce_channel() {
   echo "director-session: channel flag ON, server:$1. Claude Code will show one prompt at startup to confirm development channels; this launcher does not answer it, you do." >&2
 }
 
+# DIRECTOR_AUTO_COMPACT_SET holds the size an earlier director launch set, so that
+# only that value is dropped: a size the user set since then is theirs.
+if [[ -n "${DIRECTOR_AUTO_COMPACT_SET:-}" && "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" == "$DIRECTOR_AUTO_COMPACT_SET" ]]; then
+  unset CLAUDE_CODE_AUTO_COMPACT_WINDOW
+fi
+unset DIRECTOR_AUTO_COMPACT_SET
 if [[ $marvel_role -eq 0 && ( -z "$own_id" || "$own_id" == director ) ]]; then
   export DIRECTOR_HOOK_SESSION=1
   director_launch=1
   if [[ -n "${DIRECTOR_AUTO_COMPACT_WINDOW:-}" ]]; then
-    # Six digits or more with no leading zero is 100000 or more.
-    if [[ ! "$DIRECTOR_AUTO_COMPACT_WINDOW" =~ ^[1-9][0-9]{5,}$ ]]; then
-      echo "director-session: refusing DIRECTOR_AUTO_COMPACT_WINDOW '${DIRECTOR_AUTO_COMPACT_WINDOW//$'\n'/ }'; give a whole number of tokens, at least 100000" >&2
+    # Six or seven digits with no leading zero is 100000 or more, and short enough to compare.
+    if [[ ! "$DIRECTOR_AUTO_COMPACT_WINDOW" =~ ^[1-9][0-9]{5,6}$ ]] || (( DIRECTOR_AUTO_COMPACT_WINDOW > 1000000 )); then
+      echo "director-session: refusing DIRECTOR_AUTO_COMPACT_WINDOW '${DIRECTOR_AUTO_COMPACT_WINDOW//$'\n'/ }'; give a whole number of tokens from 100000 to 1000000" >&2
       exit 1
     fi
     if [[ -n "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" && "$CLAUDE_CODE_AUTO_COMPACT_WINDOW" != "$DIRECTOR_AUTO_COMPACT_WINDOW" ]]; then
       echo "director-session: DIRECTOR_AUTO_COMPACT_WINDOW replaces the CLAUDE_CODE_AUTO_COMPACT_WINDOW already in the environment" >&2
     fi
-    export CLAUDE_CODE_AUTO_COMPACT_WINDOW="$DIRECTOR_AUTO_COMPACT_WINDOW" DIRECTOR_AUTO_COMPACT_SET=1
+    export CLAUDE_CODE_AUTO_COMPACT_WINDOW="$DIRECTOR_AUTO_COMPACT_WINDOW" DIRECTOR_AUTO_COMPACT_SET="$DIRECTOR_AUTO_COMPACT_WINDOW"
+    echo "director-session: compaction size for this session: $DIRECTOR_AUTO_COMPACT_WINDOW tokens (DIRECTOR_AUTO_COMPACT_WINDOW)" >&2
   fi
 else
-  # The director's size does not follow into a seat started from its shell.
-  if [[ "${DIRECTOR_AUTO_COMPACT_SET:-}" == 1 ]]; then unset CLAUDE_CODE_AUTO_COMPACT_WINDOW DIRECTOR_AUTO_COMPACT_SET; fi
   # DIRECTOR_PRESENCE_WATCH=1 also opens standing-hook's guard, and the director's own shell sets it. The director's
   # launch keeps it as it came (this script neither sets nor clears it there); every other launch drops an inherited one.
   unset DIRECTOR_PRESENCE_WATCH
