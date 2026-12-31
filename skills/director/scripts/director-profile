@@ -289,17 +289,33 @@ def zone_named(name, what):
 NEWER_WAIT = 2.0  # seconds in all for newer pythons; this runs inside a hook on every turn
 # A TZ value written as a POSIX rule, such as EST5EDT,M3.2.0,M11.1.0, names no file.
 POSIX_TZ = re.compile(r"([A-Za-z]{3,}|<[A-Za-z0-9+-]{3,}>)[+-]?\d{1,2}(:\d\d){0,2}"
-                      r"(([A-Za-z]{3,}|<[A-Za-z0-9+-]{3,}>)([+-]?\d{1,2}(:\d\d){0,2})?(,.*)?)?")
+                      r"(([A-Za-z]{3,}|<[A-Za-z0-9+-]{3,}>)([+-]?\d{1,2}(:\d\d){0,2})?(,[^,]+,[^,]+)?)?")
+
+
+def host_zone_loads(name):
+    """Can the TZ value name be read as a zone? The case rule for profile names does not apply: the
+    C library opens whatever the file system finds."""
+    try:
+        if os.path.isabs(name):
+            with open(name, "rb") as fh:
+                zoneinfo.ZoneInfo.from_file(fh)
+        else:
+            zoneinfo.ZoneInfo(name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, KeyError, OSError):
+        return False
+    return True
 
 
 def host_zone():
     """display_zone() with nothing set: the host's own zone, unless TZ names one it cannot use, where
-    the C library would show UTC under a plausible label without a word."""
+    the C library would show UTC under a plausible label without a word. Not caught: a POSIX rule of
+    the right shape whose dates are malformed shows UTC with no reason."""
     value = os.environ.get("TZ")
+    if value in ("", ":"):  # UTC by rule, but one C library labels it "Universal": name it here
+        return zoneinfo.ZoneInfo("UTC"), None
     if value:
         name = value[1:] if value.startswith(":") else value
-        usable = (os.path.isfile(name) if os.path.isabs(name)
-                  else POSIX_TZ.fullmatch(name) or zone_named(name, "TZ")[0] is not None)
+        usable = host_zone_loads(name) or (not os.path.isabs(name) and POSIX_TZ.fullmatch(name))
         if not usable:
             return None, "the host zone TZ=%s is not a time zone this host knows" % json.dumps(value)
     return None, None
