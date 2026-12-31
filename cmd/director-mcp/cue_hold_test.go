@@ -271,9 +271,77 @@ func TestARepeatedCueCoversMailHeldSince(t *testing.T) {
 }
 
 func TestAnExplicitMaxIsNotNoMax(t *testing.T) {
-	for raw, unset := range map[string]bool{`{}`: true, `{"max":0}`: false, `{"max":-1}`: false, `{"max":3}`: false} {
+	for raw, unset := range map[string]bool{`{}`: true, `{"max":0}`: false, `{"max":-1}`: false, `{"max":3}`: false, `{"max":null}`: false, `{"max":"1"}`: false, `{"max":1.5}`: false} {
 		if got := parseWaitArgs([]byte(raw)).MaxUnset; got != unset {
 			t.Errorf("%s: no max %v, want %v", raw, got, unset)
 		}
+	}
+}
+
+// drop removes the oldest n waiting messages, as a read or an expiry does.
+func (r *classRig) drop(n int) {
+	r.src.items = r.src.items[n:]
+	r.src.n = uint64(len(r.src.items))
+}
+
+func (r *classRig) stalled(age time.Duration) bool {
+	_, _, s := r.c.presenceAt(age, true, "")
+	return s
+}
+
+func TestHeldMailAfterAReadDoesNotReadStalled(t *testing.T) {
+	r := strictRig(t)
+	r.arrive("FAILURE", "f")
+	r.step(10 * time.Second)
+	r.c.waitBegin()
+	r.drop(1)
+	r.c.waitEnd()
+	r.arrive("INFORM", "held")
+	r.step(10 * time.Second)
+	r.step(11 * time.Minute)
+	if r.stalled(11 * time.Minute) {
+		t.Error("held mail on a seat that read its cued mail reads stalled")
+	}
+}
+
+func TestASummaryDoesNotHideUnreadCuedMail(t *testing.T) {
+	r := strictRig(t)
+	r.arrive("FAILURE", "f")
+	r.step(10 * time.Second)
+	r.c.answered()
+	r.step(11 * time.Minute)
+	if !r.stalled(11 * time.Minute) {
+		t.Error("a FAILURE only summarized, 11 minutes on, does not read stalled")
+	}
+}
+
+func TestPartOfTheCuedMailLeavingKeepsTheRestAging(t *testing.T) {
+	r := strictRig(t)
+	r.arrive("FAILURE", "a")
+	r.arrive("FAILURE", "b")
+	r.step(10 * time.Second)
+	r.drop(1)
+	r.step(11 * time.Minute)
+	if !r.stalled(11 * time.Minute) {
+		t.Error("the cued message still waiting does not read stalled")
+	}
+	// Once the oldest waiting is younger than the cue, the cued mail has gone.
+	if r.stalled(10*time.Minute + time.Second) {
+		t.Error("mail newer than the cue reads stalled at the cued bound")
+	}
+}
+
+func TestAWaitThatTakesOneOfSeveralCuedMessagesDoesNotHideTheRest(t *testing.T) {
+	r := strictRig(t)
+	r.arrive("FAILURE", "a")
+	r.arrive("FAILURE", "b")
+	r.step(10 * time.Second)
+	r.c.waitBegin()
+	r.drop(1)
+	r.c.waitEnd()
+	r.step(30 * time.Second)
+	r.step(11 * time.Minute)
+	if !r.stalled(12 * time.Minute) {
+		t.Error("the message the wait left does not read stalled")
 	}
 }
