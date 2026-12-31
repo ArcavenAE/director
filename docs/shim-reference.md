@@ -408,7 +408,9 @@ starts, so read the two times.
 
 The mark is ignored, and the message is ordinary mail, on any other seat, on an
 older director-mcp, on a message that is itself `automatic`, and when the answer
-cannot be sent (for one, the sender has no global presence row). Answered ids
+cannot be sent (for one, the sender has no global presence row). An answer is
+tried once per id in a shim's life: after a failure the message is ordinary
+mail, and an answer that cannot be recorded is not sent again. Answered ids
 are kept in `reach-answered.tsv` in the seat's state directory and are ignored
 after 8 days, longer than the hub stream keeps a message. `inbox_summary` shows
 `reach_tests_answered` (count, since, last sender) for this shim's life.

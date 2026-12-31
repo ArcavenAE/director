@@ -10,6 +10,10 @@ package main
 // message ids are appended to a file in the seat's state directory, so a
 // redelivery or a restart is not answered twice. An id older than reachKeep,
 // longer than the hub stream keeps a message, is ignored.
+//
+// Each id is also held in memory and tried once in a shim's life: an answer
+// that cannot be recorded is not sent again, and a test that could not be
+// answered is ordinary mail from then on.
 
 import (
 	"context"
@@ -33,7 +37,8 @@ const (
 type reachResponder struct {
 	b     *Bus
 	mu    sync.Mutex
-	count uint64 // answers sent since this shim started
+	tried map[string]bool // by message id: true answered, false ordinary mail
+	count uint64          // answers sent since this shim started
 	since string
 	last  string
 }
@@ -72,15 +77,25 @@ func (r *reachResponder) answer(ctx context.Context, g *globalTier, e *Envelope)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if ok, seen := r.tried[e.MessageID]; seen {
+		return ok
+	}
+	if r.tried == nil {
+		r.tried = map[string]bool{}
+	}
 	done, path, err := r.answered()
 	if err != nil {
+		r.tried[e.MessageID] = false
 		log.Printf("director-mcp: reach test %s kept: %v", e.MessageID, err)
 		return false
 	}
 	if done[e.MessageID] {
+		r.tried[e.MessageID] = true
 		return true
 	}
-	if err := r.send(ctx, g, e); err != nil {
+	err = r.send(ctx, g, e)
+	r.tried[e.MessageID] = err == nil
+	if err != nil {
 		log.Printf("director-mcp: reach test %s kept: %v", e.MessageID, err)
 		return false
 	}
@@ -225,10 +240,13 @@ func (g *globalTier) leaveOutReach(items []summaryItem) ([]summaryItem, int) {
 	}
 	g.reach.mu.Lock()
 	done, _, err := g.reach.answered()
-	g.reach.mu.Unlock()
 	if err != nil {
-		return items, 0
+		done = map[string]bool{}
 	}
+	for id, ok := range g.reach.tried {
+		done[id] = done[id] || ok
+	}
+	g.reach.mu.Unlock()
 	kept := make([]summaryItem, 0, len(items))
 	for _, it := range items {
 		if !isReachTest(it.Env) || !done[it.Env.MessageID] {
