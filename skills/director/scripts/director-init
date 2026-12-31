@@ -251,7 +251,10 @@ def kept_time_zone(target):
             value = tomllib.load(fh).get("time_zone")
     except (OSError, ValueError):
         return None  # kept_rules_text says that the file could not be read
-    return value if isinstance(value, str) else None
+    if value is not None and not isinstance(value, str):
+        err("%s: time_zone is not a string, so it is not carried over; see the backup" % target)
+        return None
+    return value
 
 
 def render(fleet, teams, rules_text=None, time_zone=None):
