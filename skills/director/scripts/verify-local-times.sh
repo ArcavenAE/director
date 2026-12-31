@@ -115,6 +115,11 @@ rm -f "$profile"
 shows "a named profile that is not there" "$WIN" "19:44 UTC (time_zone not read: the profile $root/none.toml could not be read)" \
   "2026-11-12 19:44 UTC (time_zone not read: the profile $root/none.toml could not be read)" DIRECTOR_PROFILE="$root/none.toml"
 
+# a value with markup in it reaches the page as text, not as markup
+setzone 'time_zone = "<b>x"'
+DWS_TEST_CLOCK=1 DWS_NOW="$WIN" "$BOARD_HTML" >/dev/null 2>&1 || bad "board-html runs with a markup value"
+grep -qF 'this host knows: "&lt;b&gt;x")' "$DIRECTOR_STATE/board.html" && ! grep -qF '"<b>x"' "$DIRECTOR_STATE/board.html" && ok "board-html escapes the refused value" || bad "board-html escapes the refused value" "$(grep -o 'Generated [^\n]\{0,120\}' "$DIRECTOR_STATE/board.html" | head -1)"
+
 # a setting elsewhere in the profile that check refuses does not take the zone away
 setzone 'time_zone = "Europe/Paris"' 'colour = "red"'
 shows "a profile with another fault" "$WIN" "20:44 CET" "$WIN_L"
