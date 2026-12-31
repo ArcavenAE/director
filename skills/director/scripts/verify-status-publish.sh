@@ -202,6 +202,29 @@ run 2026-11-12T12:00:00Z --file "$root/joined.md"
 if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 3 ]]; then ok "a joined form of a listed name is held"
 else bad "a joined form of a listed name is held" "rc=$rc $(cat "$FAKE/body" "$FAKE/err")"; fi
 
+HEADER=('Checked at 12:00.' '<!-- made: 2026-11-12T12:00:00Z -->' '')
+fresh comment; printf 'blue heron\n' >"$DIRECTOR_STATE/names"
+printf '%s\n' "${HEADER[@]}" 'r1 blue <!-- x --> heron' '' '## Features' '' 'end' >"$root/comment.md"
+run 2026-11-12T12:00:00Z --file "$root/comment.md"
+if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 1 ]]; then ok "a name around a comment is held"
+else bad "a name around a comment is held" "rc=$rc $(cat "$FAKE/body" "$FAKE/err")"; fi
+
+fresh middle; printf 'on&\n' >"$DIRECTOR_STATE/names"
+printf '%s\n' "${HEADER[@]}" 'r1 H&#101;r&#111;n&amp;amp;copy;' '' '## Features' '' 'end' >"$root/middle.md"
+run 2026-11-12T12:00:00Z --file "$root/middle.md"
+if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 1 ]]; then ok "a name seen only part way through decoding is held"
+else bad "a name seen only part way through decoding is held" "rc=$rc $(cat "$FAKE/body" "$FAKE/err")"; fi
+
+fresh deep
+printf '%s\n' "${HEADER[@]}" "r1 &$(printf 'amp;%.0s' {1..200})" '' '## Features' '' 'end' >"$root/deep.md"
+run 2026-11-12T12:00:00Z --file "$root/deep.md"; refused "a row nested too deeply is refused" "too deeply"
+
+fresh short; printf 'x-y\n' >"$DIRECTOR_STATE/names"
+printf '%s\n' "${HEADER[@]}" 'r1 fox yard' '' 'r2 x-y' '' '## Features' '' 'end' >"$root/short.md"
+run 2026-11-12T12:00:00Z --file "$root/short.md"
+if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 1 ]] && grep -qF 'fox yard' "$FAKE/body"; then ok "a very short name is compared only as written"
+else bad "a very short name is compared only as written" "rc=$rc $(cat "$FAKE/body" "$FAKE/err")"; fi
+
 fresh other; echo https://example.invalid/example/private-notes >"$FAKE/repourl"
 run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an answer from another repository is refused" "another repository"
 

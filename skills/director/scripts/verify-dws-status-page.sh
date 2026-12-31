@@ -249,5 +249,20 @@ at "$NOW" "$DWS" status-page --out "$DIRECTOR_STATE/adir" >/dev/null 2>&1 || tru
 if [[ -z "$(find "$DIRECTOR_STATE" -maxdepth 1 -name '.status-page.*')" ]]; then ok "a failed --out leaves no temporary file"
 else bad "a failed --out leaves no temporary file"; fi
 
+# A stop just after the rename: the temporary file is gone, and the first error is the one told.
+PYTHONDONTWRITEBYTECODE=1 DWS_NOW="$NOW" python3 - "$DWS" "$DIRECTOR_STATE/stopped.md" >"$root/stop.out" 2>&1 <<'EOF' || true
+import os, runpy, sys
+real = os.replace
+def stop(a, b):
+    real(a, b)
+    raise RuntimeError("stopped after the rename")
+os.replace = stop
+dws, out = sys.argv[1:]
+sys.argv = [dws, "status-page", "--out", out]
+runpy.run_path(dws, run_name="__main__")
+EOF
+if grep -qF "stopped after the rename" "$root/stop.out" && ! grep -qF FileNotFoundError "$root/stop.out"; then ok "a stop after the rename keeps its own error"
+else bad "a stop after the rename keeps its own error" "$(tail -n 3 "$root/stop.out")"; fi
+
 echo "dws status-page: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]
