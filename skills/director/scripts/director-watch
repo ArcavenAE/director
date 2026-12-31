@@ -10,11 +10,20 @@ One run is one reading, so it is run on a schedule. It reads director's presence
 while the model does not read its mail is still "present". Observations: healthy, stalled, unknown, absent,
 bus-unreachable, and three faults of the reader's own host: local-broker-down, refused and reader-error.
 
+One more sentence is sent after DIRECTOR_WATCH_BLIND_MINUTES of not being able to check director at all
+(unknown, refused, local-broker-down or reader-error in any mix). Those readings pause the other counts and
+clear none. An event closes, with its recovery sentence, only after DIRECTOR_WATCH_RECOVER_MINUTES of observed
+good readings; a shorter good spell changes nothing.
+
 A push is sent after the bad observation has been seen for DIRECTOR_WATCH_STALL_MINUTES (stalled or absent) or
 DIRECTOR_WATCH_BUS_MINUTES (bus unreachable), once per event and once on recovery. A run that stops between a send
 and the save that records it sends that sentence again on the next run. Only observed time counts: a
-gap of more than two intervals (a sleeping host) is recorded and adds nothing. A third sentence is sent
-DIRECTOR_WATCH_WARN_DAYS before the login expiry director publishes; a row without one reads "unknown".
+gap of more than two and a half intervals (a sleeping host) is recorded and adds nothing. A third sentence is sent
+DIRECTOR_WATCH_WARN_DAYS before the login expiry director publishes; a row without one reads "unknown". The last
+time seen is kept while director's row is absent, and dropped once fresh rows have come without it for
+DIRECTOR_WATCH_EXPIRY_DROP_MINUTES of observed time.
+
+The server setting must be https, or http on a loopback address. Redirects are not followed.
 
 The topic is the only secret: anyone who has it can read and write it. It is kept in a file only its owner can
 read, and is never printed by run, logged or recorded.
@@ -23,11 +32,13 @@ Settings (environment): DIRECTOR_WATCH_ROSTER (~/.director/bin/director-mcp), DI
 (~/.local/state/director-watch), DIRECTOR_WATCH_SERVER (https://ntfy.sh), DIRECTOR_WATCH_TOPIC_FILE
 (~/.config/director-watch/topic), DIRECTOR_WATCH_BUS_HOST (the name used in the sentence),
 DIRECTOR_WATCH_INTERVAL (seconds between runs, 300), DIRECTOR_WATCH_STALL_MINUTES (30),
-DIRECTOR_WATCH_BUS_MINUTES (15), DIRECTOR_WATCH_WARN_DAYS (3), DIRECTOR_WATCH_NOW (epoch seconds, for tests),
+DIRECTOR_WATCH_BUS_MINUTES (15), DIRECTOR_WATCH_BLIND_MINUTES (120), DIRECTOR_WATCH_RECOVER_MINUTES (10),
+DIRECTOR_WATCH_EXPIRY_DROP_MINUTES (180), DIRECTOR_WATCH_LOG_BYTES (5000000), DIRECTOR_WATCH_WARN_DAYS (3), DIRECTOR_WATCH_NOW (epoch seconds, for tests),
 TZ (the zone shown). Exit 0; 1 when a push failed, the topic file is unusable or the reader could not take a reading for a reason on
 its own host; 2 for a usage error.
 """
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -37,6 +48,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 UTC = datetime.timezone.utc
@@ -60,6 +72,16 @@ def stamp(t):
     return datetime.datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def parse_utc(v):
+    """Epoch seconds of a bare UTC time that names a real date, else None."""
+    if not isinstance(v, str) or not TIME_RE.match(v):
+        return None
+    try:
+        return datetime.datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
+    except ValueError:
+        return None
+
+
 def local(t):
     return datetime.datetime.fromtimestamp(t).astimezone().strftime("%Y-%m-%d %H:%M %Z")
 
@@ -75,12 +97,15 @@ def topic_file():
 def read_topic():
     path = topic_file()
     try:
-        with open(path) as fh:
-            mode = os.fstat(fh.fileno()).st_mode
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW)) as fh:
+            st = os.fstat(fh.fileno())
             text = fh.read().strip()
-    except OSError as e:
-        raise TopicError("the topic file %s cannot be read (%s); run director-watch topic-init" % (path, e.strerror))
-    if stat.S_IMODE(mode) & 0o077:
+    except (OSError, UnicodeDecodeError) as e:
+        why = getattr(e, "strerror", None) or type(e).__name__
+        raise TopicError("the topic file %s cannot be read (%s); run director-watch topic-init" % (path, why))
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+        raise TopicError("the topic file %s is not a plain file of this user" % path)
+    if stat.S_IMODE(st.st_mode) & 0o077:
         raise TopicError("the topic file %s is readable by others; chmod 600 it" % path)
     if not TOPIC_RE.match(text):
         raise TopicError("the topic file %s does not hold a topic of 32 to 64 characters" % path)
@@ -102,39 +127,38 @@ def topic_init():
 
 
 def observe():
-    """Return (observation, director's published login expiry or None)."""
+    """Return (observation, director's published login expiry or None, whether fresh director rows were read)."""
     prog = path_setting("ROSTER", "~/.director/bin/director-mcp")
     try:
         p = subprocess.run([prog, "roster", "--global", "--json"], capture_output=True, timeout=45)
     except (OSError, subprocess.SubprocessError):
-        return "reader-error", None
+        return "reader-error", None, False
     if p.returncode == 3:
-        return "local-broker-down", None
+        return "local-broker-down", None, False
     if p.returncode == 1:
         err = p.stderr.decode("utf-8", "replace").lower()
         if "permission" in err or "authorization" in err:
-            return "refused", None
-        return "bus-unreachable", None
+            return "refused", None, False
+        return "bus-unreachable", None, False
     if p.returncode != 0:
-        return "reader-error", None
+        return "reader-error", None, False
     try:
         doc = json.loads(p.stdout.decode("utf-8"))
         if doc["schema_version"] != 1:
-            return "reader-error", None
+            return "reader-error", None, False
         rows = [r for r in doc["rows"] if r.get("principal") == "director"]
     except (ValueError, KeyError, TypeError, AttributeError):
-        return "reader-error", None
+        return "reader-error", None, False
     fresh = [r for r in rows if r.get("fresh")]
-    expiries = [r.get("login_expires_at") for r in fresh]
-    expiry = max((e for e in expiries if isinstance(e, str) and TIME_RE.match(e)), default=None)
+    expiry = max((e for e in (r.get("login_expires_at") for r in fresh) if parse_utc(e) is not None), default=None)
     cues = [r.get("cue") for r in fresh]
     if "live" in cues:
-        return "healthy", expiry
+        return "healthy", expiry, True
     if "stalled" in cues:
-        return "stalled", expiry
+        return "stalled", expiry, True
     if fresh or any(r.get("unreadable") for r in rows):
-        return "unknown", expiry
-    return "absent", None
+        return "unknown", expiry, bool(fresh)
+    return "absent", None, False
 
 
 def load_state(path):
@@ -159,45 +183,83 @@ def save_state(path, state):
     os.replace(tmp, path)
 
 
-def record(sdir, now, observation, **more):
-    with open(os.path.join(sdir, "readings.jsonl"), "a") as fh:
+def record(sdir, now, observation, trim=True, **more):
+    path = os.path.join(sdir, "readings.jsonl")
+    with open(path, "a") as fh:
         fh.write(json.dumps(dict(more, t=stamp(now), observation=observation), sort_keys=True) + "\n")
+    cap = int(setting("LOG_BYTES", "5000000"))
+    if not trim or os.path.getsize(path) <= cap:
+        return
+    with open(path, "rb") as fh:
+        lines = fh.read().splitlines(True)
+    size = sum(map(len, lines))
+    while len(lines) > 1 and size > cap // 2:
+        size -= len(lines.pop(0))
+    with open(path + ".new", "wb") as fh:
+        fh.writelines(lines)
+    os.replace(path + ".new", path)
 
 
 def step(state, name, bad, good, dt, now, minutes, sentence, recovery):
-    """Advance one event. dt is the observed seconds since the last reading, 0 across a gap."""
+    """Advance one event. dt is the observed seconds since the last reading, 0 across a gap. A reading that is
+    neither bad nor good pauses both counts."""
     ev = state.get(name)
+    if ev is None:
+        if not bad:
+            return
+        ev = state[name] = {"since": now, "observed": 0, "pushed": False}
+    last = ev.get("last")
+    ev["last"] = "bad" if bad else "good" if good else None
     if bad:
-        if ev is None:
-            ev = state[name] = {"since": now, "observed": 0, "pushed": False}
-        elif ev.get("bad"):
+        if last == "bad":
             ev["observed"] += dt
-        ev["bad"] = True
+        ev["ok"] = 0
         if not ev["pushed"] and ev["observed"] >= minutes * 60:
             state.setdefault("outbox", []).append(sentence % local(ev["since"]))
             ev["pushed"] = True
-        return
-    if ev is None:
-        return
-    ev["bad"] = False
-    if good:
-        if ev["pushed"]:
-            state.setdefault("outbox", []).append(recovery % local(now))
-        del state[name]
+    elif good:
+        ev["ok"] = ev.get("ok", 0) + (dt if last == "good" else 0)
+        if ev["ok"] >= int(setting("RECOVER_MINUTES", "10")) * 60:
+            if ev["pushed"]:
+                state.setdefault("outbox", []).append(recovery % local(now))
+            del state[name]
 
 
-def send(sdir, spath, state, now):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def server_setting():
+    """Return (address, loopback), or (None, False) when the setting is refused."""
+    server = setting("SERVER", "https://ntfy.sh").rstrip("/")
+    try:
+        url = urllib.parse.urlsplit(server)
+        host = url.hostname
+        url.port  # raises on a port that is not a number
+    except ValueError:
+        return None, False
+    loopback = host in ("127.0.0.1", "localhost", "::1")
+    if not host or not (url.scheme == "https" or (url.scheme == "http" and loopback)):
+        return None, False
+    return server, url.scheme == "http"
+
+
+def send(sdir, spath, state, now, server, loopback):
     """Send the outbox in order; stop at the first failure and keep the rest."""
     topic = read_topic()
-    server = setting("SERVER", "https://ntfy.sh").rstrip("/")
+    handlers = [NoRedirect()]
+    if loopback:
+        handlers.append(urllib.request.ProxyHandler({}))  # a proxy would see the whole address
+    opener = urllib.request.build_opener(*handlers)
     while state.get("outbox"):
-        req = urllib.request.Request("%s/%s" % (server, topic), data=state["outbox"][0].encode(), method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=20):
+            req = urllib.request.Request("%s/%s" % (server, topic), data=state["outbox"][0].encode(), method="POST")
+            with opener.open(req, timeout=20):
                 pass
-        except (urllib.error.URLError, OSError, ValueError) as e:
+        except Exception as e:
             # the class and status only: an error's text can carry the address, and the address holds the topic
-            why = type(e).__name__ + (" %s" % e.code if isinstance(e, urllib.error.HTTPError) else "")
+            why = type(e).__name__ + (" %d" % e.code if isinstance(e, urllib.error.HTTPError) else "")
             record(sdir, now, "push-failed", error=why, waiting=len(state["outbox"]))
             say("push failed (%s); %d waiting, retried on the next run" % (why, len(state["outbox"])))
             return 1
@@ -210,6 +272,17 @@ def run():
     now = int(os.environ.get("DIRECTOR_WATCH_NOW") or time.time())
     sdir = path_setting("STATE", "~/.local/state/director-watch")
     os.makedirs(sdir, mode=0o700, exist_ok=True)
+    with open(os.path.join(sdir, "lock"), "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            record(sdir, now, "locked", trim=False)
+            return 0
+        return reading(sdir, now)
+
+
+def reading(sdir, now):
+    server, loopback = server_setting()
     spath = os.path.join(sdir, "state.json")
     state = load_state(spath)
 
@@ -217,39 +290,52 @@ def run():
     last = state.get("last")
     if last is not None:
         dt = now - last
-        if dt < 0 or dt > 2 * int(setting("INTERVAL", "300")):
+        if dt < 0 or dt > 2.5 * int(setting("INTERVAL", "300")):
             record(sdir, now, "gap", since=stamp(last))
             dt = 0
     state["last"] = now
 
-    obs, expiry = observe()
+    obs, expiry, rows_fresh = observe()
     record(sdir, now, obs, login_expiry=expiry or "unknown")
 
-    host = setting("BUS_HOST", "the hub host")
-    bus_read = obs in ("healthy", "stalled", "unknown", "absent")
-    step(state, "bus", obs == "bus-unreachable", bus_read, dt, now, int(setting("BUS_MINUTES", "15")),
-         "the bus on " + host.replace("%", "%%") + " has been unreachable since %s",
-         "the bus on " + host.replace("%", "%%") + " is reachable again at %s")
+    bus_name = setting("BUS_HOST", "the hub host").replace("%", "%%")
+    saw_director = obs in ("healthy", "stalled", "absent")
+    step(state, "bus", obs == "bus-unreachable", saw_director or obs == "unknown", dt, now,
+         int(setting("BUS_MINUTES", "15")),
+         "the bus on " + bus_name + " has been unreachable since %s",
+         "the bus on " + bus_name + " is reachable again at %s")
     step(state, "director", obs in ("stalled", "absent"), obs == "healthy", dt, now,
          int(setting("STALL_MINUTES", "30")),
          "director has not read its mail since %s", "director is reading its mail again at %s")
-    # unknown is a break in the bad run, so an unpushed one starts over
-    if obs == "unknown" and not state.get("director", {}).get("pushed", True):
-        del state["director"]
+    step(state, "blind", obs in ("unknown", "refused", "local-broker-down", "reader-error"), saw_director, dt, now,
+         int(setting("BLIND_MINUTES", "120")),
+         "the phone alert has not been able to check director since %s",
+         "the phone alert can check director again at %s")
 
+    # the login expiry: keep it while director's row is away, drop it when its rows stop carrying it
+    without = False
     if expiry:
-        state["expiry"] = expiry
+        state["expiry"], state["blank"] = expiry, 0
+    elif rows_fresh and "expiry" in state:
+        without = True
+        state["blank"] = state.get("blank", 0) + (dt if state.get("without") else 0)
+        if state["blank"] >= int(setting("EXPIRY_DROP_MINUTES", "180")) * 60:
+            del state["expiry"]
+    state["without"] = without
     known = state.get("expiry")
-    if known and state.get("warned") != known:
-        at = datetime.datetime.strptime(known, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
-        if now >= at - float(setting("WARN_DAYS", "3")) * 86400:
-            state.setdefault("outbox", []).append("director's login expires at %s" % local(at))
-            state["warned"] = known
+    at = parse_utc(known)
+    if at is not None and state.get("warned") != known and now >= at - float(setting("WARN_DAYS", "3")) * 86400:
+        state.setdefault("outbox", []).append("director's login expires at %s" % local(at))
+        state["warned"] = known
     save_state(spath, state)
 
     try:
         read_topic()  # a bad topic file is said on every run, not first at an outage
-        rc = send(sdir, spath, state, now)
+        if server is None:
+            record(sdir, now, "push-failed", error="server setting refused", waiting=len(state.get("outbox", [])))
+            say("push failed: check the server setting (https, or http on a loopback address)")
+            return 1
+        rc = send(sdir, spath, state, now, server, loopback)
     except TopicError as e:
         record(sdir, now, "push-failed", error="topic file unusable", waiting=len(state.get("outbox", [])))
         say("push failed: %s" % e)

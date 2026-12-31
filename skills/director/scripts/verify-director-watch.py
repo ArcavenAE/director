@@ -254,22 +254,27 @@ class WatchCase(unittest.TestCase):
         self.assertLessEqual(os.path.getsize(path), 2000, "the readings file grew past its cap")
         self.assertEqual(self.readings()[-1]["t"], "2027-01-15T13:00:00Z", "the newest reading was lost")
 
-    def stall_run(self):
+    def assert_clean(self, out):
+        with open(self.env["DIRECTOR_WATCH_TOPIC_FILE"]) as fh:
+            self.assertNotIn(fh.read().strip(), out + json.dumps(self.readings()), "private value in output")
+        self.assertNotIn("Traceback", out, "a traceback was printed")
+
+    def stall_run(self, clean=True):
         self.bus("stalled")
         out, r = "", None
         for _ in range(8):
             r = self.tick()
             out += r.stdout + r.stderr
-        with open(self.env["DIRECTOR_WATCH_TOPIC_FILE"]) as fh:
-            self.assertNotIn(fh.read().strip(), out + json.dumps(self.readings()))
-        self.assertNotIn("Traceback", out)
+        if clean:
+            self.assert_clean(out)
+        r.all_output = out
         return r
 
     def test_server_setting_is_checked_for_a_scheme(self):
         self.env["DIRECTOR_WATCH_SERVER"] = "127.0.0.1:%d" % self.srv.server_port
         r = self.stall_run()
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("server setting", r.stderr)
+        self.assertEqual(r.returncode, 1, "a server setting with no scheme was not refused")
+        self.assertIn("server setting", r.stderr, "the run must say to check the server setting")
 
     def test_server_setting_is_checked_for_plain_http_off_loopback(self):
         self.env["DIRECTOR_WATCH_SERVER"] = "http://push.invalid"
@@ -284,9 +289,10 @@ class WatchCase(unittest.TestCase):
 
     def test_server_setting_reply_that_is_not_http_is_a_failed_push(self):
         self.srv.mode = "garbled"
-        r = self.stall_run()
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("push failed", r.stderr, "not reported as a failed push")
+        r = self.stall_run(clean=False)
+        self.assertIn("push failed", r.stderr, "a reply that is not HTTP must be reported as a failed push")
+        self.assertEqual(r.returncode, 1, "a reply that is not HTTP must fail the run")
+        self.assert_clean(r.all_output)
 
     def test_a_topic_file_that_is_a_link_is_refused(self):
         path = self.env["DIRECTOR_WATCH_TOPIC_FILE"]
