@@ -344,6 +344,12 @@ def reading(sdir, now):
         state["blank"] = state.get("blank", 0) + (dt if state.get("without") else 0)
         if state["blank"] >= int(setting("EXPIRY_DROP_MINUTES", "180")) * 60:
             del state["expiry"]
+            # a warning still waiting is for the expiry just dropped; one already sent stays remembered
+            waiting = state.get("outbox", [])
+            kept = [s for s in waiting if not s.startswith(LOGIN_WARNING)]
+            if len(kept) != len(waiting):
+                state["outbox"] = kept
+                del state["warned"]
     state["without"] = without
     known = state.get("expiry")
     at = parse_utc(known)
