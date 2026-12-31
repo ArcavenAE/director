@@ -419,7 +419,7 @@ their own: they run only inside turns the operator starts, so a fast run of
 questions crowds them out. Three scripts in `scripts/` give them one.
 
 - `standing-hook` is a prompt hook. Wired as a Claude Code `UserPromptSubmit`
-  hook, it prints the drain age and the three-line checklist before each
+  hook, it prints the drain age and the four-line checklist before each
   answer. The director-mcp shim records a drain itself: a `wait_for_message` with `max` above 1 that returns with `remaining` 0 writes `last-drain`. Run `${DIRECTOR_HOME:-$HOME/.director}/bin/standing-hook beat` by hand only after a drain that ended another way (the silence note, or a single-message wait). With no
   heartbeat it says the age is unknown; it never invents one. Its last line gives
   the age of the last stalled-ideas scan (`dbi`, run by the sweep, then
@@ -446,7 +446,7 @@ The hook entry, in the session's settings:
 ```
 
 The sweep order on the tick, which is the drain and the Desk read that the
-hook's three-line checklist asks about:
+hook's four-line checklist asks about:
 
 1. Drain the bus inbox: `inbox_summary`, then `wait_for_message` with `max`
    above 1 until `remaining` is 0 or the reply is the silence note. This gives
@@ -661,6 +661,9 @@ one, so each item stands on its own: a reply, a card, a question, a status line.
 
 A question names its project and feature inside the question, because a question can be shown without
 the text around it.
+
+A shape that is fixed elsewhere, such as the card standard or the sweep's lines, stays as it is; names in
+plain words apply inside it.
 
 Before:
 
