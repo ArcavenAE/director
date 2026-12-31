@@ -3580,7 +3580,8 @@ def cmd_page(a):
 # Decisions come from `director-mcp questions list` (the question record, docs/questions.md), then
 # from Desk cards while the snapshot is inside its age limit (DIRECTOR_DESK=0 leaves the Desk out). A source that cannot be read is named,
 # never shown as "none". Decisions overdue or due within two days come first and in full; the rest are
-# one line each. Both are in order of the earliest date in reply_by or "Re-check by", undated last. Entries are separated by blank lines, which status-publish relies on.
+# one line each. Both are in order of the earliest date in reply_by or "Re-check by", undated last. A date
+# field with text that cannot be read puts its decision among the due ones, with a warning. Entries are separated by blank lines, which status-publish relies on.
 FEATURES = os.path.join(STATE, "features.toml")
 DESK_CARDS = os.path.join(STATE, "desk", "cards.jsonl")
 CARD_BATCHES = os.path.join(STATE, "card-ingest")
@@ -3825,13 +3826,35 @@ def status_entry(feature, rows, t_now):
     return done, updated, lines
 
 
+DATE_TEXT = re.compile(r"(?<!\d)(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(:\d\d(?:\.\d+)?)?(Z|[+-]\d\d:?\d\d))?")
+
+
+def time_in(m):
+    """The UTC time of a DATE_TEXT match that holds one, else None."""
+    return instant(f"{m[1]}T{m[2]}{m[3] or ':00'}{m[4]}") if m[2] else None
+
+
+def shown_date(value):
+    """A date field as text, with each time in it shown in the user's zone and the rest as written."""
+    def local(m):
+        t = time_in(m)
+        return local_time(t, "%Y-%m-%d %H:%M %Z") if t else m[0]
+    return md(DATE_TEXT.sub(local, str(value)))
+
+
+def unread_warnings(fields):
+    """A line for each (name, value) that holds text in which no date can be read."""
+    return [f"No readable date in `{name}`, so it is listed as due."
+            for name, v in fields if str(v or "").strip() and not due_key(v)]
+
+
 def due_key(value):
     """The earliest date or time in a "Re-check by" or reply_by text as (day in the user's zone, 0 for a time or
     1 for a date alone, time), so a date alone sorts after the times of its day; None with neither.
     Seconds may be left out, and a space may stand for the T. A time with no offset counts as its date."""
     found = []
-    for m in re.finditer(r"(?<!\d)(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(:\d\d(?:\.\d+)?)?(Z|[+-]\d\d:?\d\d))?", str(value)):
-        t = instant(f"{m[1]}T{m[2]}{m[3] or ':00'}{m[4]}") if m[2] else None
+    for m in DATE_TEXT.finditer(str(value)):
+        t = time_in(m)
         if t:
             found.append((local_day(t), 0, t.timestamp()))
             continue
@@ -3843,15 +3866,12 @@ def due_key(value):
     return min(found, default=None)
 
 
-def due_line(head, text, ident, recheck, key, answer=None):
+def due_line(head, text, ident, key, answer=None):
     """A decision that is not due yet, as one line. It names the date that placed it."""
+    when = "no re-check date recorded"
     if key:
         by_answer = due_key(answer or "") == key
         when = f"{'answer needed by' if by_answer else 're-check by'} {key[0].isoformat()}"
-    else:
-        unread = [f"no readable {name} date (recorded: {md(v)})"
-                  for name, v in (("answer-needed", answer), ("re-check", recheck)) if v]
-        when = "; ".join(unread) or "no re-check date recorded"
     first = (str(text).strip().splitlines() or [""])[0]
     return [f"{head}: {md(first)} ({ident}), {when}"]
 
@@ -3861,7 +3881,7 @@ def status_page_text():
     rows, torn = fold()
     features, features_why, stray = status_features()
 
-    decisions = []  # (due key or None, the entry in full, the entry as one line)
+    decisions = []  # (due key or None, the entry in full, the entry as one line, a date not read)
     asked = status_questions()
     times = question_times()
     for q in asked[0] if asked else []:
@@ -3879,14 +3899,16 @@ def status_page_text():
                  f"Recommendation: {md(got('recommend') or NOT_RECORDED)}",
                  f"If you do nothing: {md(got('if_nothing') or NOT_RECORDED)}"]
         if got("reply_by"):
-            lines.append(f"Answer needed by: {md(got('reply_by'))}")
+            lines.append(f"Answer needed by: {shown_date(got('reply_by'))}")
         if got("valid_until"):
-            lines.append(f"Re-check by: {md(got('valid_until'))}")
+            lines.append(f"Re-check by: {shown_date(got('valid_until'))}")
         lines.append(f"{label}: {local_time(since, '%Y-%m-%d %H:%M %Z')}" if since else f"Waiting since: {NOT_RECORDED}")
         keys = (due_key(got(name) or "") for name in ("reply_by", "valid_until"))
         key = min((k for k in keys if k), default=None)
-        one = due_line(head, q.get("text") or "text not recorded here", ident, got("valid_until"), key, got("reply_by"))
-        decisions.append((key, lines, one))
+        warn = unread_warnings((name, got(name)) for name in ("reply_by", "valid_until"))
+        lines[1:1] = warn
+        one = due_line(head, q.get("text") or "text not recorded here", ident, key, got("reply_by"))
+        decisions.append((key, lines, one, bool(warn)))
     count = len(decisions)
     blocks = []  # notes on the decisions, after them
     if asked is None:
@@ -3903,12 +3925,12 @@ def status_page_text():
             data = text.get(card)
             if not data or not data.get("question"):
                 line = [f"{md(card)}: text not recorded here"]
-                decisions.append((None, line, line))
+                decisions.append((None, line, line, False))
                 count += 1
                 continue
             links = {f"ask:{card}"} | {f"ws:{r['slug']}" for r in rows.values() if f"ask:{card}" in r["links"]}
             owner = next((f for f in features or [] if links & set(status_links(f))), None)
-            expiry = f"; the recommendation is to be re-checked by {md(data['expiry'])}" if data.get("expiry") else ""
+            expiry = f"; the recommendation is to be re-checked by {shown_date(data['expiry'])}" if data.get("expiry") else ""
             head = status_title(owner) if owner else "project not recorded"
             key = due_key(data.get("expiry") or "")
             full = [f"### {head}: {md(data['question'])}",
@@ -3916,8 +3938,10 @@ def status_page_text():
                     f"Recommendation: {md(data.get('rec') or NOT_RECORDED)}",
                     f"If you do nothing: nothing happens on its own{expiry}.",
                     f"Waiting since: {said_time(data.get('opened')) if data.get('opened') else NOT_RECORDED}"]
-            one = due_line(head, data["question"], f"Desk card {md(card)}", data.get("expiry"), key)
-            decisions.append((key, full, one))
+            warn = unread_warnings([("expiry", data.get("expiry"))])
+            full[1:1] = warn
+            one = due_line(head, data["question"], f"Desk card {md(card)}", key)
+            decisions.append((key, full, one, bool(warn)))
             count += 1
         blocks += [[line] for line in unread]
         if snap["open"] and asked and asked[0]:
@@ -3930,13 +3954,18 @@ def status_page_text():
             blocks.append([f"Decision Desk not read since {said_time(read_at)}."])
         except (OSError, ValueError, KeyError, TypeError):
             blocks.append(["not read: desk-snapshot.json"])
-    # Due within two days first and in full; the rest one line each, undated last.
+    # Due within two days first and in full; the rest one line each, undated last. A date that is there
+    # and cannot be read may be today, so its decision is due, ahead of the others.
     limit = local_day(instant(t_now)) + datetime.timedelta(days=2)
-    decisions.sort(key=lambda d: (d[0] is None, d[0] or ()))
-    due = [full for key, full, _ in decisions if key and key[0] <= limit]
-    later = [one for key, _, one in decisions if not key or key[0] > limit]
+    decisions.sort(key=lambda d: (0,) if d[3] else (1, d[0] is None, d[0] or ()))  # unread: record order
+    due, later = [], []
+    for key, full, one, unread_date in decisions:
+        if unread_date or (key and key[0] <= limit):
+            due.append(full)
+        else:
+            later.append(one)
     ordered = [["**Due within two days**"]] + due if due else []
-    ordered += [["**Not due within two days**"]] + later if later else []
+    ordered += [["**Not due within two days, or no date**"]] + later if later else []
     blocks = ordered + blocks
     if not blocks:
         blocks.append(["None."])
