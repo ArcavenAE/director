@@ -225,6 +225,13 @@ run 2026-11-12T12:00:00Z --file "$root/short.md"
 if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 1 ]] && grep -qF 'fox yard' "$FAKE/body"; then ok "a very short name is compared only as written"
 else bad "a very short name is compared only as written" "rc=$rc $(cat "$FAKE/body" "$FAKE/err")"; fi
 
+fresh folds; printf 'Zebulon\n' >"$DIRECTOR_STATE/names"
+printf '%s\n' "${HEADER[@]}" '## Features' '' 'No feature changed in the last day.' '' '<details>' '<summary>Not changed in the last day (2)</summary>' '' \
+  '### p / one' 'Next: ask Zebulon' '' '### p / two' '' '</details>' >"$root/folds.md"
+run 2026-11-12T12:00:00Z --file "$root/folds.md"
+if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 1 ]] && grep -qx '<details>' "$FAKE/body" && grep -qx '</details>' "$FAKE/body" && grep -qx '### p / two' "$FAKE/body"; then
+  ok "a row withheld inside a fold leaves the fold whole"; else bad "a row withheld inside a fold leaves the fold whole" "rc=$rc $(cat "$FAKE/body" "$FAKE/err")"; fi
+
 fresh other; echo https://example.invalid/example/private-notes >"$FAKE/repourl"
 run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an answer from another repository is refused" "another repository"
 

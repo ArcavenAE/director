@@ -264,5 +264,27 @@ EOF
 if grep -qF "stopped after the rename" "$root/stop.out" && ! grep -qF FileNotFoundError "$root/stop.out"; then ok "a stop after the rename keeps its own error"
 else bad "a stop after the rename keeps its own error" "$(tail -n 3 "$root/stop.out")"; fi
 
+# --- what moved in the last day is shown, the rest is folded --------------------------------------
+forty() { local i; : >"$DIRECTOR_STATE/features.toml"
+  for i in $(seq 1 40); do printf '[[feature]]\nproject = "p"\nname = "f%s"\nteam = "t"\nfinish = "x"\nlinks = ["ws:f%s"]\n' "$i" "$i" >>"$DIRECTOR_STATE/features.toml"; done; }
+moved() { at "$1" "$DWS" open "$2" --title "$2" --owner t --stage building --next n >/dev/null; }
+shown() { sed -n '/^<details>/q;p' "$1"; }  # what a reader sees before opening a fold
+fresh forty; snapshot 2026-11-12T11:00:00Z '[]'; questions '[]' '[]'; forty
+for i in 1 2 3; do moved 2026-11-12T10:00:00Z "f$i"; done
+moved 2026-11-11T12:00:00Z f4; moved 2026-11-12T12:00:00Z f5; moved 2026-11-11T11:59:59Z f6
+P="$root/forty.md"; render "$P"; shown "$P" >"$root/forty.shown"
+has "the group that moved says its count" "**Changed in the last day (5)**" "$root/forty.shown"
+has "the rest is folded with its count" "<summary>Not changed in the last day (35)</summary>" "$P"
+has "a move exactly a day old is shown" "### p / f4" "$root/forty.shown"
+hasnt "a move older than a day is folded" "### p / f6" "$root/forty.shown"
+hasnt "a feature with no recorded move is folded" "### p / f40" "$root/forty.shown"
+has "the folded ones are still on the page" "### p / f40" "$P"
+has "the total does not change" "Features in progress: 40." "$P"
+echo "lines before the first fold, 40 rows with 5 changed: $(grep -c . "$root/forty.shown")"
+fresh quiet; snapshot 2026-11-12T11:00:00Z '[]'; questions '[]' '[]'; forty
+P="$root/quiet.md"; render "$P"
+has "with nothing changed it says so" "No feature changed in the last day." "$P"
+has "and all are folded" "<summary>Not changed in the last day (40)</summary>" "$P"
+
 echo "dws status-page: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]
