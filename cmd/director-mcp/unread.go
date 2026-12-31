@@ -94,7 +94,7 @@ type cliArgs struct {
 	mode        string // serve, preflight, version, unread, ask-reader, asks, marry
 	json        bool
 	all         bool          // unread: one row per durable, dead ones included (M1)
-	global      bool          // unread: the hub streams instead of AGENT_INBOX (M3)
+	global      bool          // unread: the hub streams; roster: the hub presence rows
 	byRole      bool          // unread: one line per team and role (M5)
 	olderThan   time.Duration // unread: mark rows older than this; 0 is unset (M4)
 	durables    []string      // unread --global: durable names to read by name when the hub cannot be listed
@@ -158,10 +158,11 @@ func parseArgs(args []string) (cliArgs, error) {
 		}
 		return out, nil
 	case args[0] == "roster":
-		if len(args) != 2 || args[1] != "--json" {
+		global := len(args) == 3 && args[1] == "--global" && args[2] == "--json"
+		if !global && (len(args) != 2 || args[1] != "--json") {
 			return cliArgs{}, fmt.Errorf("roster: usage: %s", rosterUsage)
 		}
-		return cliArgs{mode: "roster", json: true}, nil
+		return cliArgs{mode: "roster", json: true, global: global}, nil
 	case args[0] == "ask-reader":
 		out := cliArgs{mode: "ask-reader"}
 		rest := args[1:]

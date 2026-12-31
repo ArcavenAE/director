@@ -37,6 +37,18 @@ creates no consumer and writes no presence.
   list with `fresh` false and a line in `warnings`; it is never dropped.
 - `warnings`: omitted when empty.
 
+## `roster --global --json`
+
+The same document for the hub's presence rows (`GLOBAL_PRESENCE`), read through
+the local broker in the JetStream domain `DIRECTOR_GLOBAL_DOMAIN` (default
+`global`). Each row also carries `principal`, which is `director` or
+`<cluster>/supervisor`, and may carry `unreadable` (the row is there and its
+record could not be parsed) and `login_expires_at`. `broker` names the local
+broker.
+
+No row is exit status 0 with an empty `rows`. A hub that could not be read is
+exit status 1 with nothing on stdout.
+
 ## Exit status
 
 | status | meaning | stdout |
