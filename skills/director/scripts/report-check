@@ -1,32 +1,30 @@
 #!/usr/bin/env python3
-"""report-check: warn about report items a reader cannot place without remembering the conversation.
+"""report-check: warn about parts of a report a reader cannot place without remembering the conversation.
 
   report-check [--json] [FILE]     read a report from FILE, or stdin, and print one line per warning
   report-check --stop-hook         Claude Code Stop hook: check last_assistant_message, log the counts
 
-Two warnings, per item:
-  name  the item names no known project or feature
+Two warnings:
+  name  a section names no known project or feature anywhere in it, its heading included
   id    an id (I-12, #7, owner/repo#7, abc-orc-x1y2z, a message ULID) has no plain name beside it
 
-An item is a paragraph or a top-level list item. A paragraph that opens with I, It, This, That, These,
-Those, They, We or You continues the item above it. A heading (a # line, or a line that is all bold)
-belongs to what follows, and a name in it covers every item under it. A lead line that ends with ":"
-before a list covers the list when it names something, and is not itself asked for a name. An item
-with no name of its own takes the subject of the item above it, until a heading or a line that opens
-with a bold label starts a new one. One line of
-eight words or fewer with no id and no known name, outside any heading
-or list, is an acknowledgement, not an item. Code blocks are skipped. This is
-not a language parser: it will miss some items and flag some that read well.
+A section runs from one heading to the next; a heading is a # line, or a line that is all bold and
+stands alone. A bold label before a sentence or in a bullet starts nothing, so a report with no heading
+is one section. A section that is one line of eight words or fewer with no id and no known name is an
+acknowledgement and is not counted. Ids are read item by item: a paragraph or a top-level list item,
+where a paragraph that opens with I, It, This, That, These, Those, They, We or You joins the one above.
+Code blocks are skipped. This is not a language parser: it will miss some and flag some that read well.
 
 Known names, matched as whole words in any case: project, name and also of each [[feature]] in
 $DIRECTOR_STATE/features.toml, and each line of $DIRECTOR_STATE/repo-names.txt. With neither, only
 ids are checked, and that is said. An id has its plain name when its sentence holds a feature name or
 alias outside code marks (a project or repository name alone is not enough), or it stands in brackets after three or more
-words, or brackets with two or more words follow it, or a heading above names a feature.
+words, or brackets with two or more words follow it, or the heading or lead line over it names a
+feature.
 
 It warns and never blocks: a report that was read exits 0 whatever it holds, and an unreadable one
 exits 1. As a Stop hook it always exits 0, shows warnings as a systemMessage, which neither blocks nor
-starts a turn, and appends one line {time, items, flagged} to $DIRECTOR_STATE/report-check.jsonl, never
+starts a turn, and appends one line {time, sections, flagged} to $DIRECTOR_STATE/report-check.jsonl, never
 any reply text. It installs nothing. It reads its sources and writes only that log.
 """
 import datetime
@@ -108,32 +106,41 @@ def blocks(text):
     return out
 
 
+def sections(text):
+    """The blocks of each section: a list of (kind, line, text) lists."""
+    found = [[]]
+    for block in blocks(text):
+        if block[0] == "heading" and any(kind != "heading" for kind, _, _ in found[-1]):
+            found.append([])
+        found[-1].append(block)
+    return [s for s in found if s]
+
+
 def items(text):
-    """The items: dicts of line, text, head (the headings over it), lead (the lead line over a list)
-    and is_lead."""
+    """What ids are read in: dicts of line, text, head (the headings over it) and lead (the lead line
+    over a list)."""
     found, head, pending, lead = [], "", [], ""
     all_blocks = blocks(text)
     for i, (kind, number, body) in enumerate(all_blocks):
         if kind == "heading":
             pending.append((number, body))
             continue
-        new = bool(pending) or body.startswith("**")  # a heading or a bold label opens a subject
         if pending:
             head, lead = "\n".join(b for _, b in pending), ""
             number = pending[0][0]
             body, pending = head + "\n" + body, []
         if kind == "para":
-            first = body.split("\n")[-1] if body.startswith(head) and head else body
+            first = body.split("\n")[-1] if head and body.startswith(head) else body
             if found and not body.startswith(("#", "**")) and CONTINUES.match(first):
                 found[-1]["text"] += "\n" + body
                 continue
-            is_lead = body.rstrip(" *").endswith(":") and i + 1 < len(all_blocks) and all_blocks[i + 1][0] == "bullet"
-            lead = body if is_lead else ""
-            found.append({"line": number, "text": body, "head": head, "lead": "", "is_lead": is_lead, "kind": kind, "new": new})
+            opens_list = i + 1 < len(all_blocks) and all_blocks[i + 1][0] == "bullet"
+            lead = body if opens_list and body.rstrip(" *").endswith(":") else ""
+            found.append({"line": number, "text": body, "head": head, "lead": ""})
         else:
-            found.append({"line": number, "text": body, "head": head, "lead": lead, "is_lead": False, "kind": kind, "new": new})
-    for number, body in pending:  # a heading with nothing under it stands alone
-        found.append({"line": number, "text": body, "head": "", "lead": "", "is_lead": False, "kind": "heading", "new": True})
+            found.append({"line": number, "text": body, "head": head, "lead": lead})
+    for number, body in pending:  # a heading with nothing under it
+        found.append({"line": number, "text": body, "head": "", "lead": ""})
     return found
 
 
@@ -149,36 +156,36 @@ def named_id(sentence, match, feature):
 
 
 def check(text, every, features):
-    """(number of items, warnings)."""
+    """(number of sections, warnings)."""
     any_name, feature = matcher(every), matcher(features)
-    def is_ack(it):  # one short line with no id and no known name
-        t = it["text"]
-        return it["kind"] == "para" and not (it["head"] or ID.search(t) or "\n" in t or len(t.split()) > ACK_WORDS or (any_name and any_name.search(t)))
 
-    found, warnings = [it for it in items(text) if not is_ack(it)], []
-    carried = False  # is there a named subject above, for an item with no name of its own?
-    for n, it in enumerate(found, 1):
-        excerpt = " ".join(it["text"].split())[:60]
+    def is_ack(section):  # one short line with no id and no known name
+        t = section[0][2]
+        return (len(section) == 1 and section[0][0] == "para" and "\n" not in t and not ID.search(t)
+                and len(t.split()) <= ACK_WORDS and not (any_name and any_name.search(t)))
 
-        def warn(kind, ident=None):
-            warnings.append({"item": n, "line": it["line"], "kind": kind, "id": ident, "excerpt": excerpt})
+    parts = [s for s in sections(text) if not is_ack(s)]
+    warnings = []
 
-        if it["new"]:
-            carried = False
-        if any_name:
-            if any(any_name.search(it[k]) for k in ("text", "head", "lead")):
-                carried = True
-            elif not carried and not it["is_lead"]:
-                warn("name")
+    def warn(section, line, excerpt, kind, ident=None):
+        warnings.append({"section": section, "line": line, "kind": kind, "id": ident,
+                         "excerpt": " ".join(excerpt.split())[:60]})
+
+    for n, section in enumerate(parts, 1):
+        if any_name and not any(any_name.search(body) for _, _, body in section):
+            warn(n, section[0][1], section[0][2], "name")
+    for it in items(text):
         if feature and (feature.search(it["head"]) or feature.search(it["lead"])):
             continue
+        n = sum(1 for section in parts if section[0][1] <= it["line"])
         seen = set()
         for sentence in re.split(r"(?<=[.?!])\s+(?=\S)|\n", it["text"]):
             for m in ID.finditer(sentence):
                 if m.group(1) not in seen and not named_id(sentence, m, feature):
                     seen.add(m.group(1))
-                    warn("id", m.group(1))
-    return len(found), warnings
+                    warn(n, it["line"], it["text"], "id", m.group(1))
+    warnings.sort(key=lambda w: (w["line"], w["kind"] != "name"))
+    return len(parts), warnings
 
 
 def lines(count, warnings, notes, every):
@@ -188,9 +195,9 @@ def lines(count, warnings, notes, every):
     for w in warnings:
         what = ("no project and feature named" if w["kind"] == "name"
                 else "id %s has no plain name beside it" % w["id"])
-        out.append("item %d (line %d): %s: %s" % (w["item"], w["line"], what, w["excerpt"]))
-    out.append("report-check: %d item%s, %d flagged" % (count, "" if count == 1 else "s",
-                                                        len({w["item"] for w in warnings})))
+        out.append("section %d (line %d): %s: %s" % (w["section"], w["line"], what, w["excerpt"]))
+    out.append("report-check: %d section%s, %d flagged" % (count, "" if count == 1 else "s",
+                                                           len({w["section"] for w in warnings})))
     return out
 
 
@@ -203,7 +210,7 @@ def stop_hook():
         every, features, notes = read_names()
         count, warnings = check(reply, every, features)
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        row = {"time": stamp, "items": count, "flagged": len({w["item"] for w in warnings})}
+        row = {"time": stamp, "sections": count, "flagged": len({w["section"] for w in warnings})}
         try:
             with open(state("report-check.jsonl"), "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(row) + "\n")
@@ -237,7 +244,7 @@ def main(argv):
     every, features, notes = read_names()
     count, warnings = check(text, every, features)
     if as_json:
-        print(json.dumps({"items": count, "flagged": len({w["item"] for w in warnings}),
+        print(json.dumps({"sections": count, "flagged": len({w["section"] for w in warnings}),
                           "names_checked": bool(every), "warnings": warnings, "notes": notes}))
     else:
         print("\n".join(lines(count, warnings, notes, every)))
