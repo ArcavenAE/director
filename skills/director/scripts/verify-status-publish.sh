@@ -196,6 +196,12 @@ run 2026-11-12T12:00:00Z --file "$root/steps.md"
 if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 5 ]]; then ok "a list and a row are folded alike at every step"
 else bad "a list and a row are folded alike at every step" "rc=$rc $(cat "$FAKE/body" "$FAKE/err")"; fi
 
+fresh joined; printf 'blue heron\n' >"$DIRECTOR_STATE/names"
+printf '%s\n' 'Checked at 12:00.' '<!-- made: 2026-11-12T12:00:00Z -->' '' 'r1 ws:blue-heron' '' 'r2 blue_heron' '' 'r3 pr:example/blueheron#4' '' '## Features' '' 'end' >"$root/joined.md"
+run 2026-11-12T12:00:00Z --file "$root/joined.md"
+if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 3 ]]; then ok "a joined form of a listed name is held"
+else bad "a joined form of a listed name is held" "rc=$rc $(cat "$FAKE/body" "$FAKE/err")"; fi
+
 fresh other; echo https://example.invalid/example/private-notes >"$FAKE/repourl"
 run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an answer from another repository is refused" "another repository"
 
