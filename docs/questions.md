@@ -32,8 +32,10 @@ Run it with the seat's identity variables: they decide which directory it uses
 and who each row says wrote it.
 
 A tool or subcommand returns success only after the row is synced to disk. On
-"not confirmed" the row may or may not be there: repeat the call with the same
-`op`, never a new one.
+"not confirmed" the row may or may not be there. For a record or a close, repeat
+the call with the same `op`, never a new one, and the same other arguments; a
+repeat that differs is refused. `import` and `repair` take no `op`: run the same
+command again.
 
 ## Rows
 
@@ -46,11 +48,12 @@ Every line carries:
 |---|---|---|
 | `schema` | yes | format number, now 1 |
 | `event` | yes | what happened, below |
-| `at` | written lines | RFC 3339 time, UTC |
+| `at` | written lines | RFC 3339 time, UTC. On a `close` made by import it is the register's time, turned to UTC, or kept as written when it is not RFC 3339 (and the time of the write when the register gives none) |
 | `by` | written lines | who wrote it, below |
 
 `by` is taken from the writer's own environment, never from the caller's
-arguments: `agent_id`, `instance`, `cluster` (empty when no cluster is set). A
+arguments: `agent_id`, `instance`, `cluster` (always present, empty when no
+cluster is set). A
 write by the subcommand has no shim: it carries `via: "cli"`, and its
 `instance` is one made for that process.
 
@@ -61,7 +64,7 @@ names `claim` and `release` are reserved: nothing writes them now.
 
 | event | required | optional |
 |---|---|---|
-| `record` | `op`, `q`, `text` | `options`, `recommend`, `valid_until`, `reply_by`, `raised_by`, `ask`, `card`, `waits_on`, `source`, `unchecked` |
+| `record` | `op`, `q`, `text` (left out when an imported question has none) | `options`, `recommend`, `valid_until`, `reply_by`, `raised_by`, `ask`, `card`, `waits_on`, `source`, `unchecked` |
 | `revise` | `op`, `q`, `text` | the optional fields of `record` |
 | `close` | `op`, `q` or `key`, `decision`, `as`, `reason` | `ref`, `basis` (required with `as: director`), `source` |
 | `reopen` | `op`, `q` or `key`, `decision`, `reason` | `ref` |
@@ -73,14 +76,22 @@ names `claim` and `release` are reserved: nothing writes them now.
 | `reply` | `key`, `reply_id` | `performative`, `run`, `n` |
 | `run` | `run` | |
 
+Types: `schema`, `sequence`, `parts`, `decision` and `n` are numbers;
+`options` and `raised_by` are arrays of strings; `unchecked` is a boolean; `by`
+and `sender` are objects; every other field is a string. A field with no value
+(empty, zero or false) is left out, except `schema`, `event` and `by.cluster`.
+
 `sender` is `agent_id`, `role`, `workspace`. `as` is `answered`, `director`
 (answered for the operator by the seat that directs), `withdrawn`,
 `superseded` or `not-a-question`.
 
 A reader that meets a field or an event it does not know keeps it and goes on.
 It never fails on one. A row of an unknown event is left out of the state and
-counted (`unknown_rows`). A row with an unknown field is read, and counted too. A line that is not a JSON object is counted and skipped.
-A higher `schema` is read the same way.
+counted (`unknown_rows`). A row with an unknown field is read, and counted too.
+An unknown field inside `by` or `sender` is the exception: it stays in the file,
+and the reader neither shows nor counts it. A line that is not a JSON object,
+`null` included, is counted (`unreadable_lines`) and skipped. A higher `schema`
+is read the same way.
 
 ## Ids
 
@@ -92,7 +103,10 @@ Nothing here merges files.
 ## State
 
 The state of a row depends on the set of its events, not their order in the
-file. The first line that applies:
+file, with one exception: of two lines that differ and share an `op` (or, for
+`open`, a `key`; for `ack` and `reply`, a `key` and `reply_id`; for `cancel`, a
+`cancel_id` and `read_at`), the first in the file stands. The tools refuse to
+write such a pair under one `op`. The first line that applies:
 
 | condition | state |
 |---|---|
@@ -122,11 +136,16 @@ line, in either of two shapes:
 - `{"event": "opened" or "closed", "id": "Q-12", "at": ..., "ref": ..., "text": ...}`
 
 It keeps the ids. A question with a `closed` row arrives closed, with that
-row's time, `ref` and `text` as its answer. Every other one arrives open and
+row's time, `ref` and `text` as its answer (`closed in the imported register`
+when that text is empty). A second `closed` row for an id is kept as a further
+decision, the later line standing, and the id is reported as
+`closed_more_than_once`. A question already decided with the tools keeps that
+decision. Every other one arrives open and
 `unchecked`, and `list` shows those apart until the question is revised or
 closed. An object in neither shape is kept whole in `source` as an
 `import_other` row, counted and reported by line number. A line that is not
 JSON stops the import, and so do two different texts for the same id inside the
-register, or an id already held with other text. Run again, it adds only what is missing. While a file named
+register, or an id already held with other text. Run again, it adds only what
+is missing. While a file named
 `questions-interim.jsonl` sits in the state directory and nothing is recorded,
 no number is given until `import` has run.
