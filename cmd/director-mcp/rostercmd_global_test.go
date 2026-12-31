@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -114,4 +116,30 @@ func TestRosterGlobalHubDownIsNotAnEmptyRoster(t *testing.T) {
 	if !strings.Contains(errs, globalPresenceBucket) {
 		t.Errorf("the error must name what could not be read, got %q", errs)
 	}
+}
+
+// A fault on the reader's own host must not look like a hub that cannot be
+// read: a local connect that fails for any reason has its own exit status.
+func TestRosterGlobalLocalConnectFailureHasItsOwnExit(t *testing.T) {
+	t.Setenv("DIRECTOR_GLOBAL_DOMAIN", "global")
+	hung, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hung.Close() })
+	hungURL := "nats://" + hung.Addr().String()
+
+	t.Run("a local broker that never answers", func(t *testing.T) {
+		if _, errs, code := runGlobalRoster(t, hungURL); code != rosterExitNoBroker {
+			t.Errorf("exit %d, want %d: %s", code, rosterExitNoBroker, errs)
+		}
+	})
+	t.Run("no readable password file", func(t *testing.T) {
+		r := startLeafRig(t)
+		t.Setenv("DIRECTOR_NATS_USER", "someone")
+		t.Setenv("DIRECTOR_NATS_PASS_FILE", filepath.Join(t.TempDir(), "absent"))
+		if _, errs, code := runGlobalRoster(t, r.leafURL); code != rosterExitNoBroker {
+			t.Errorf("exit %d, want %d: %s", code, rosterExitNoBroker, errs)
+		}
+	})
 }

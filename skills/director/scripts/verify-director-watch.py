@@ -27,11 +27,22 @@ exit "$(cat "$STUB_DIR/rc")"
 class PushHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
-        if self.server.fail:
+        if self.server.mode == "redirect":
+            self.send_response(302)
+            self.send_header("Location", "/elsewhere")
+        elif self.server.mode == "garbled":
+            self.wfile.write(("bogus " + self.path + "\r\n\r\n").encode())
+            self.close_connection = True
+            return
+        elif self.server.fail:
             self.send_response(500)
         else:
             self.server.got.append((self.path, body))
             self.send_response(200)
+        self.end_headers()
+
+    def do_GET(self):
+        self.send_response(200)
         self.end_headers()
 
     def log_message(self, *args):
@@ -44,7 +55,7 @@ class WatchCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = tmp.name
         self.srv = http.server.HTTPServer(("127.0.0.1", 0), PushHandler)
-        self.srv.got, self.srv.fail = [], False
+        self.srv.got, self.srv.fail, self.srv.mode = [], False, ""
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.addCleanup(self.srv.server_close)
         self.addCleanup(self.srv.shutdown)
@@ -149,6 +160,144 @@ class WatchCase(unittest.TestCase):
         self.assertEqual(r.stdout, "")
         self.assertNotIn("@", r.stderr)
 
+    def pushes_about(self, words):
+        return [p for p in self.pushed() if words in p]
+
+    def test_unknown_pauses_the_stall_count(self):
+        self.bus("stalled")
+        self.ticks(5)  # 20 minutes
+        self.bus("unverified")
+        self.ticks(3)
+        self.bus("stalled")
+        self.ticks(3)
+        self.assertEqual(len(self.pushes_about("has not read its mail")), 1,
+                         "unknown readings must pause the count, not clear it: %r" % self.pushed())
+
+    def test_not_able_to_check_for_two_hours_is_pushed_once_and_recovers(self):
+        mix = [dict(cues=("unverified",)), dict(rc=3), dict(rc=2), dict(rc=1, err="authorization violation")]
+        for i in range(24):
+            kw = dict(mix[i % 4])
+            self.bus(*kw.pop("cues", ()), **kw)
+            self.tick()
+        self.assertEqual(self.pushed(), [], "pushed before 120 observed minutes")
+        self.ticks(6)
+        self.assertEqual(len(self.pushed()), 1, "no push after two hours of no check: %r" % self.pushed())
+        self.assertRegex(self.pushed()[0], r"^the phone alert has not been able to check director since ")
+        self.bus("live")
+        self.ticks(3)
+        self.assertEqual(len(self.pushed()), 2, "one recovery: %r" % self.pushed())
+        self.assertIn("can check director again", self.pushed()[1])
+
+    def test_a_short_good_spell_changes_nothing(self):
+        self.bus(rc=1, err="timeout")
+        self.ticks(5)
+        for _ in range(3):
+            self.bus("live")
+            self.tick(minutes=1)
+            self.bus(rc=1, err="timeout")
+            self.ticks(2)
+        self.assertEqual(len(self.pushed()), 1, "short good spells must not end the event: %r" % self.pushed())
+        self.bus("live")
+        self.ticks(2)
+        self.assertEqual(len(self.pushed()), 1, "recovered before 10 observed good minutes")
+        self.ticks(1)
+        self.assertEqual(len(self.pushed()), 2, "no recovery after 10 good minutes: %r" % self.pushed())
+
+    def test_expiry_is_dropped_after_three_hours_of_rows_without_it(self):
+        self.bus("live", expiry="2027-01-19T08:00:00Z")  # four days ahead
+        self.tick()
+        self.bus("live")  # the login was renewed and the new time could not be read
+        self.ticks(40)
+        self.now = T0 + 2 * 24 * 60 * MIN
+        self.tick()
+        self.assertEqual(self.pushes_about("login expires"), [], "an old expiry was reported")
+
+    def test_expiry_is_kept_when_the_field_is_missing_only_briefly(self):
+        self.bus("live", expiry="2027-01-19T08:00:00Z")
+        self.tick()
+        self.bus("live")
+        self.ticks(30)
+        self.now = T0 + 2 * 24 * 60 * MIN
+        self.tick()
+        self.assertEqual(len(self.pushes_about("login expires")), 1, "a two and a half hour blank dropped it")
+
+    def test_a_date_that_does_not_exist_is_skipped(self):
+        self.bus("stalled", expiry="2027-02-30T00:00:00Z")
+        r = None
+        for _ in range(8):
+            r = self.tick()
+        self.assertEqual(r.returncode, 0, "a bad date stopped the run: " + r.stderr[-200:])
+        self.assertEqual(len(self.pushes_about("has not read its mail")), 1, "alerts stopped: %r" % self.pushed())
+
+    def test_a_second_run_at_once_exits_clean_and_says_so(self):
+        self.bus("live")
+        self.tick()
+        import fcntl
+        with open(os.path.join(self.env["DIRECTOR_WATCH_STATE"], "lock"), "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            r = self.tick()
+        self.assertEqual(r.returncode, 0, r.stderr[-200:])
+        self.assertEqual(self.readings()[-1]["observation"], "locked", "the skipped run was not recorded")
+
+    def test_a_reading_two_and_a_half_intervals_late_is_not_a_gap(self):
+        self.bus(rc=1, err="timeout")
+        self.tick()
+        self.tick(minutes=12)
+        self.tick(minutes=12)
+        self.assertEqual(len(self.pushed()), 1, "12 minute spacing must be counted at a 5 minute interval")
+
+    def test_readings_file_is_capped_by_size(self):
+        self.env["DIRECTOR_WATCH_LOG_BYTES"] = "2000"
+        self.bus("live")
+        self.ticks(60)
+        path = os.path.join(self.env["DIRECTOR_WATCH_STATE"], "readings.jsonl")
+        self.assertLessEqual(os.path.getsize(path), 2000, "the readings file grew past its cap")
+        self.assertEqual(self.readings()[-1]["t"], "2027-01-15T13:00:00Z", "the newest reading was lost")
+
+    def stall_run(self):
+        self.bus("stalled")
+        out, r = "", None
+        for _ in range(8):
+            r = self.tick()
+            out += r.stdout + r.stderr
+        with open(self.env["DIRECTOR_WATCH_TOPIC_FILE"]) as fh:
+            self.assertNotIn(fh.read().strip(), out + json.dumps(self.readings()))
+        self.assertNotIn("Traceback", out)
+        return r
+
+    def test_server_setting_is_checked_for_a_scheme(self):
+        self.env["DIRECTOR_WATCH_SERVER"] = "127.0.0.1:%d" % self.srv.server_port
+        r = self.stall_run()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("server setting", r.stderr)
+
+    def test_server_setting_is_checked_for_plain_http_off_loopback(self):
+        self.env["DIRECTOR_WATCH_SERVER"] = "http://push.invalid"
+        self.bus("live")
+        r = self.tick()
+        self.assertEqual(r.returncode, 1, "a refused server setting must fail the run at once")
+        self.assertIn("server setting", r.stderr)
+
+    def test_server_setting_redirects_are_not_followed(self):
+        self.srv.mode = "redirect"
+        self.assertEqual(self.stall_run().returncode, 1, "a redirect was counted as a sent push")
+
+    def test_server_setting_reply_that_is_not_http_is_a_failed_push(self):
+        self.srv.mode = "garbled"
+        r = self.stall_run()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("push failed", r.stderr, "not reported as a failed push")
+
+    def test_a_topic_file_that_is_a_link_is_refused(self):
+        path = self.env["DIRECTOR_WATCH_TOPIC_FILE"]
+        os.rename(path, path + ".real")
+        os.symlink(path + ".real", path)
+        self.bus("stalled")
+        for _ in range(8):
+            r = self.tick()
+        self.assertEqual(self.pushed(), [], "a linked topic file was used")
+        self.assertEqual(r.returncode, 1)
+
     # one stubbed row per observation
     def test_each_observation_is_recorded(self):
         for want, kw, cues in (
@@ -201,7 +350,7 @@ class WatchCase(unittest.TestCase):
         self.bus("stalled")
         self.ticks(4)
         self.bus("live")
-        self.ticks(1)
+        self.ticks(3)
         self.bus("stalled")
         self.ticks(4)
         self.bus("unverified")
@@ -217,7 +366,7 @@ class WatchCase(unittest.TestCase):
         self.assertEqual(len(self.pushed()), 1, "no push at 15 minutes")
         self.assertTrue(self.pushed()[0].startswith("the bus on hubhost has been unreachable since "))
         self.bus("live")
-        self.ticks(2)
+        self.ticks(3)
         self.assertEqual(len(self.pushed()), 2, self.pushed())
         self.assertIn("reachable again", self.pushed()[1])
 

@@ -95,17 +95,39 @@ func TestSlowLoginCheckNeverDelaysPresence(t *testing.T) {
 	}
 }
 
-func TestBadLoginCheckOutputIsNeverPublished(t *testing.T) {
-	ran := loginStub(t, "echo someone@example.com 2027-01-05T10:00:00Z")
+// rowAfterCheck returns the hub row written after the login check has ended,
+// with time for the publisher to have taken its answer.
+func rowAfterCheck(t *testing.T, ran string) map[string]any {
+	t.Helper()
+	var endedAt time.Time
 	row := hubRow(t, roleDirector, func(map[string]any) bool {
-		_, err := os.Stat(ran)
-		return err == nil
+		if _, err := os.Stat(ran + ".ended"); err != nil {
+			return false
+		}
+		if endedAt.IsZero() {
+			endedAt = time.Now()
+		}
+		return time.Since(endedAt) > time.Second
 	})
-	if _, err := os.Stat(ran); err != nil {
-		t.Errorf("the login check did not run beside the presence renewal")
+	if _, err := os.Stat(ran + ".ended"); err != nil {
+		t.Errorf("the login check did not run to its end")
 	}
-	b, _ := json.Marshal(row)
-	if row["login_expires_at"] != nil || strings.Contains(string(b), "@") {
-		t.Errorf("anything but a bare time must be left out, row=%s", b)
+	return row
+}
+
+func TestBadLoginCheckOutputIsNeverPublished(t *testing.T) {
+	for name, out := range map[string]string{
+		"more than a time": "someone@example.com 2027-01-05T10:00:00Z",
+		"no such date":     "2027-02-30T00:00:00Z",
+		"no such hour":     "2027-02-01T25:00:00Z",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ran := loginStub(t, "echo "+out+"\n: >\"$(dirname \"$0\")/ran.ended\"")
+			row := rowAfterCheck(t, ran)
+			b, _ := json.Marshal(row)
+			if row == nil || row["login_expires_at"] != nil || strings.Contains(string(b), "@") {
+				t.Errorf("anything but a real bare time must be left out, row=%s", b)
+			}
+		})
 	}
 }
