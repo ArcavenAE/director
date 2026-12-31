@@ -273,8 +273,8 @@ fresh forty; snapshot 2026-11-12T11:00:00Z '[]'; questions '[]' '[]'; forty
 for i in 1 2 3; do moved 2026-11-12T10:00:00Z "f$i"; done
 moved 2026-11-11T12:00:00Z f4; moved 2026-11-12T12:00:00Z f5; moved 2026-11-11T11:59:59Z f6
 P="$root/forty.md"; render "$P"; shown "$P" >"$root/forty.shown"
-has "the group that moved says its count" "**Changed in the last day (5)**" "$root/forty.shown"
-has "the rest is folded with its count" "<summary>Not changed in the last day (35)</summary>" "$P"
+has "the group that moved says its count" "**Updated in the last day (5)**" "$root/forty.shown"
+has "the rest is folded with its count" "<summary>No recorded update in the last day (35)</summary>" "$P"
 has "a move exactly a day old is shown" "### p / f4" "$root/forty.shown"
 hasnt "a move older than a day is folded" "### p / f6" "$root/forty.shown"
 hasnt "a feature with no recorded move is folded" "### p / f40" "$root/forty.shown"
@@ -283,8 +283,68 @@ has "the total does not change" "Features in progress: 40." "$P"
 echo "lines before the first fold, 40 rows with 5 changed: $(grep -c . "$root/forty.shown")"
 fresh quiet; snapshot 2026-11-12T11:00:00Z '[]'; questions '[]' '[]'; forty
 P="$root/quiet.md"; render "$P"
-has "with nothing changed it says so" "No feature changed in the last day." "$P"
-has "and all are folded" "<summary>Not changed in the last day (40)</summary>" "$P"
+has "with nothing changed it says so" "No recorded update in the last day." "$P"
+has "and all are folded" "<summary>No recorded update in the last day (40)</summary>" "$P"
+
+# --- with no row, the date a typed state carries decides the group and the order ----------------
+typed() { printf '[[feature]]\nproject = "p"\nname = "%s"\nteam = "t"\nfinish = "x"\nstate = "%s"\n' "$1" "$2" >>"$DIRECTOR_STATE/features.toml"; }
+folded() { sed -n '/^<details>/,$p' "$1"; }
+recent() { if shown "$2" | grep -qxF "### p / $3"; then ok "$1"; else bad "$1" "'$3' is not above the fold"; fi; }
+old() { if folded "$2" | grep -qxF "### p / $3"; then ok "$1"; else bad "$1" "'$3' is not folded"; fi; }
+quiet_state() { fresh "$1"; snapshot "$2" '[]'; questions '[]' '[]'; : >"$DIRECTOR_STATE/features.toml"; }
+quiet_state dated 2026-11-12T11:00:00Z
+typed three-days "building (as of 2026-11-09)"
+typed two-days "building (as of 2026-11-10)"
+typed yesterday "building (as of 2026-11-11)"
+typed today "building (as of 2026-11-12)"
+typed no-such-day "building (as of 2026-02-30)"
+typed words "building (as of soon)"
+typed first-year "building (as of 0001-01-01)"
+typed day-old "building (as of 2026-11-11T12:00:00Z)"
+typed over-a-day "building (as of 2026-11-11T11:59:59Z)"
+P="$root/dated.md"; render "$P"
+recent "a state dated today is updated in the last day" "$P" today
+recent "a state dated yesterday is updated in the last day" "$P" yesterday
+recent "a full time exactly a day old is updated in the last day" "$P" day-old
+old "a state dated two days ago is folded" "$P" two-days
+old "a state dated three days ago is folded" "$P" three-days
+old "a full time over a day old is folded" "$P" over-a-day
+old "a date that does not exist counts as no date" "$P" no-such-day
+old "text that is not a date counts as no date" "$P" words
+old "a very early date does not stop the page" "$P" first-year
+before "today comes before yesterday" "### p / today" "### p / yesterday" "$P"
+before "two days ago comes before three days ago" "### p / two-days" "### p / three-days" "$P"
+before "a dated state comes before an undated one" "### p / three-days" "### p / words" "$P"
+has "the group says updated, with its count" "**Updated in the last day (3)**" "$P"
+has "the fold says no recorded update" "<summary>No recorded update in the last day (6)</summary>" "$P"
+has "a typed date is not a recorded move" "Last moved: not recorded" "$P"
+hasnt "no typed date is shown as a move" "Last moved: 2026" "$P"
+
+quiet_state rowwins 2026-11-12T11:00:00Z
+at 2026-11-09T09:00:00Z "$DWS" open carried --title carried --owner t --stage building --next n >/dev/null
+typed carried "building (as of 2026-11-12)"
+printf 'links = ["ws:carried"]\n' >>"$DIRECTOR_STATE/features.toml"
+P="$root/rowwins.md"; render "$P"
+old "a row that carries the feature wins over a newer typed date" "$P" carried
+has "with nothing updated it says so" "No recorded update in the last day." "$P"
+
+# 00:30 on the 12th in Paris is still the 11th in UTC.
+NOW=2026-11-11T23:30:00Z
+quiet_state midnight 2026-11-11T23:00:00Z
+typed local-today "building (as of 2026-11-12)"
+typed local-yesterday "building (as of 2026-11-11)"
+typed local-two-days "building (as of 2026-11-10)"
+P="$root/midnight.md"; render "$P"
+recent "just after local midnight, the local day is today" "$P" local-today
+recent "just after local midnight, yesterday is updated" "$P" local-yesterday
+old "a date ends at midnight of the page's zone, not of UTC" "$P" local-two-days
+NOW=2026-11-12T12:00:00Z
+
+quiet_state fraction 2026-11-12T11:00:00Z
+at 2026-11-11T12:00:00.500Z "$DWS" open half --title half --owner t --stage building --next n >/dev/null
+printf '[[feature]]\nproject = "p"\nname = "half"\nteam = "t"\nfinish = "x"\nlinks = ["ws:half"]\n' >"$DIRECTOR_STATE/features.toml"
+P="$root/fraction.md"; render "$P"
+recent "a stored fraction of a second is compared as a time at the edge" "$P" half
 
 echo "dws status-page: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

@@ -226,7 +226,7 @@ if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 1 ]] && grep 
 else bad "a very short name is compared only as written" "rc=$rc $(cat "$FAKE/body" "$FAKE/err")"; fi
 
 fresh folds; printf 'Zebulon\n' >"$DIRECTOR_STATE/names"
-printf '%s\n' "${HEADER[@]}" '## Features' '' 'No feature changed in the last day.' '' '<details>' '<summary>Not changed in the last day (2)</summary>' '' \
+printf '%s\n' "${HEADER[@]}" '## Features' '' 'No recorded update in the last day.' '' '<details>' '<summary>No recorded update in the last day (2)</summary>' '' \
   '### p / one' 'Next: ask Zebulon' '' '### p / two' '' '</details>' >"$root/folds.md"
 run 2026-11-12T12:00:00Z --file "$root/folds.md"
 if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 1 ]] && grep -qx '<details>' "$FAKE/body" && grep -qx '</details>' "$FAKE/body" && grep -qx '### p / two' "$FAKE/body"; then
@@ -308,6 +308,11 @@ said "a failed try on an unreadable count stays stopped" unknown "could not read
 fresh own
 run 2026-11-12T12:00:00Z
 if [[ $rc -eq 0 && $(edits) -eq 1 ]] && grep -qF "## Waiting for you" "$FAKE/body"; then ok "with no --file it publishes what dws status-page prints"; else bad "with no --file it publishes what dws status-page prints" "rc=$rc $(cat "$FAKE/err")"; fi
+
+"$PUB" --help >"$root/help" 2>&1 || true
+for need in DIRECTOR_QUESTIONS=1 DIRECTOR_MCP director-mcp; do
+  if grep -qF -- "$need" "$root/help"; then ok "--help names $need"; else bad "--help names $need"; fi
+done
 
 echo "status-publish: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]
