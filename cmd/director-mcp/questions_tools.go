@@ -203,26 +203,11 @@ func printQuestions(w io.Writer, l qList, asJSON bool) {
 	section := func(title string, rows []*qRow) {
 		fmt.Fprintf(w, "%s: %d\n", title, len(rows))
 		for _, r := range rows {
-			note := ""
-			if r.Parts > 1 {
-				note += fmt.Sprintf(" [%d parts]", r.Parts)
-			}
-			if r.Repeat {
-				note += " [likely repeat]"
-			}
-			if r.Conflict {
-				note += " [id reused with other text]"
-			}
-			from := ""
-			if r.Sender != nil {
-				from = " from " + r.Sender.AgentID
-			}
-			fmt.Fprintf(w, "  %s%s (%s)%s %q%s\n", r.Q, r.Key, r.State, from, r.Text, note)
+			fmt.Fprintf(w, "  %s (%s) %q\n", r.Q, r.State, r.Text)
 		}
 	}
 	section("Waiting on the operator", l.WaitingOperator)
-	section("Answered, asker not told", l.AskerNotTold)
-	section("Waiting on this seat", l.WaitingHere)
-	fmt.Fprintf(w, "Open gates: %d\nOpen notices: %d\nUnmatched replies: %d\nUnreadable lines: %d\nRows of an unknown event: %d\nMissing rows: %s\n",
-		l.OpenGates, l.OpenNotices, l.UnmatchedReplies, l.Unreadable, l.UnknownRows, strings.Join(l.MissingRows, "; "))
+	section("Imported, not yet checked", l.ImportedUnchecked)
+	fmt.Fprintf(w, "Unmatched replies: %d\nUnreadable lines: %d\nRows with an unknown event or field: %d\nImported rows in neither shape: %d\n",
+		l.UnmatchedReplies, l.Unreadable, l.UnknownRows, l.OtherImported)
 }

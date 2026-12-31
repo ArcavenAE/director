@@ -85,37 +85,34 @@ type qEvent struct {
 	Ref          string   `json:"ref,omitempty"`
 	Basis        string   `json:"basis,omitempty"`
 	Source       string   `json:"source,omitempty"`
+	Unchecked    bool     `json:"unchecked,omitempty"`
 	Run          string   `json:"run,omitempty"`
 	N            uint64   `json:"n,omitempty"`
 }
 
 // qRow is one question after the fold.
 type qRow struct {
-	Q        string                     `json:"q,omitempty"`
-	Key      string                     `json:"key,omitempty"`
-	State    string                     `json:"state"`
-	As       string                     `json:"as,omitempty"`
-	Kind     string                     `json:"kind,omitempty"`
-	Text     string                     `json:"text,omitempty"`
-	Options  []string                   `json:"options,omitempty"`
-	Sender   *qSender                   `json:"sender,omitempty"`
-	OpenedAt string                     `json:"opened_at,omitempty"`
-	RaisedBy []string                   `json:"raised_by,omitempty"`
-	Parts    int                        `json:"parts,omitempty"`
-	Repeat   bool                       `json:"likely_repeat,omitempty"`
-	Conflict bool                       `json:"conflicting_open,omitempty"`
-	Extra    map[string]json.RawMessage `json:"extra,omitempty"`
-	Unknown  []json.RawMessage          `json:"unknown_events,omitempty"`
+	Q        string   `json:"q,omitempty"`
+	Key      string   `json:"key,omitempty"`
+	State    string   `json:"state"`
+	As       string   `json:"as,omitempty"`
+	Text     string   `json:"text,omitempty"`
+	Options  []string `json:"options,omitempty"`
+	Sender   *qSender `json:"sender,omitempty"`
+	RaisedBy []string `json:"raised_by,omitempty"`
+	// Unchecked is an imported open question nobody has looked at since.
+	Unchecked bool                       `json:"unchecked,omitempty"`
+	Extra     map[string]json.RawMessage `json:"extra,omitempty"`
 }
 
 type qFold struct {
 	Rows             []*qRow
 	UnmatchedReplies int
-	Missing          []string
 	Unreadable       int
-	Unknown          []json.RawMessage
-	UnknownRows      int
-	OtherImported    int
+	// UnknownRows are rows with an event or a field this reader does not know.
+	UnknownRows int
+	// OtherImported are rows of a hand register in neither of its shapes.
+	OtherImported int
 }
 
 func (f *qFold) row(id string) *qRow {
@@ -227,29 +224,23 @@ func foldQuestions(b []byte) *qFold {
 	seen := map[string]bool{}
 	byID := map[string][]qLine{}
 	var order []string
-	runs := map[string][]uint64{}
 	for _, e := range evs {
-		if !qKnownEvents[e.Event] {
+		// A field this reader does not know: the row is read, the field kept on
+		// its question and the row counted. To skip such a row instead, add
+		// `continue` under a test of e.extra here.
+		if !qKnownEvents[e.Event] || e.extra != nil {
 			f.UnknownRows++
 		}
-		if seen[e.identity()] {
-			// A message id seen again with other text: the first stands, and the row says so.
-			if first := byID[e.Key]; e.Event == "open" && len(first) > 0 && slices.ContainsFunc(first, func(o qLine) bool {
-				return o.Event == "open" && (o.Line != e.Line || o.Question != e.Question)
-			}) {
-				byID[e.Key] = append(first, qLine{qEvent: qEvent{Event: "conflict", Key: e.Key}})
-			}
+		if !qKnownEvents[e.Event] || seen[e.identity()] {
 			continue
 		}
 		seen[e.identity()] = true
-		if e.Run != "" && e.N > 0 {
-			runs[e.Run] = append(runs[e.Run], e.N)
+		if e.Event == "import_other" {
+			f.OtherImported++
+			continue
 		}
 		id := e.id()
 		if id == "" || e.Event == "baseline" {
-			if !qKnownEvents[e.Event] {
-				f.Unknown = append(f.Unknown, e.raw)
-			}
 			continue
 		}
 		if _, ok := byID[id]; !ok {
@@ -266,35 +257,13 @@ func foldQuestions(b []byte) *qFold {
 			if e.Event == "reply" || e.Event == "ack" {
 				f.UnmatchedReplies++
 			}
-			if !qKnownEvents[e.Event] {
-				f.Unknown = append(f.Unknown, e.raw)
-			}
 		}
 	}
-	for run, ns := range runs {
-		slices.Sort(ns)
-		var gaps []string
-		next := uint64(1)
-		for _, n := range ns {
-			if n > next {
-				gap := strconv.FormatUint(next, 10)
-				if n-1 > next {
-					gap += "-" + strconv.FormatUint(n-1, 10)
-				}
-				gaps = append(gaps, gap)
-			}
-			next = n + 1
-		}
-		if len(gaps) > 0 {
-			f.Missing = append(f.Missing, run+": "+strings.Join(gaps, ","))
-		}
-	}
-	slices.Sort(f.Missing)
 	return f
 }
 
 var qKnownEvents = map[string]bool{"open": true, "cancel": true, "ack": true, "reply": true,
-	"record": true, "revise": true, "close": true, "reopen": true, "baseline": true, "run": true}
+	"record": true, "revise": true, "close": true, "reopen": true, "baseline": true, "run": true, "import_other": true}
 
 // foldRow is one row from its events, or nil when nothing opened it.
 func foldRow(evs []qLine) *qRow {
@@ -311,8 +280,8 @@ func foldRow(evs []qLine) *qRow {
 		switch e.Event {
 		case "open", "record":
 			if r == nil {
-				r = &qRow{Q: e.Q, Key: e.Key, Kind: e.Kind, Sender: e.Sender, Parts: e.Parts, Options: e.Options, RaisedBy: e.RaisedBy,
-					Text: cmp.Or(e.Text, e.Question, e.Line), OpenedAt: cmp.Or(e.ReadAt, e.At)}
+				r = &qRow{Q: e.Q, Key: e.Key, Sender: e.Sender, Options: e.Options, RaisedBy: e.RaisedBy,
+					Text: cmp.Or(e.Text, e.Question, e.Line), Unchecked: e.Unchecked}
 			}
 		case "close", "reopen":
 			current = &sorted[i]
@@ -328,6 +297,7 @@ func foldRow(evs []qLine) *qRow {
 	for _, e := range sorted {
 		switch e.Event {
 		case "revise":
+			r.Unchecked = false
 			r.Text = cmp.Or(e.Text, r.Text)
 			if e.Options != nil {
 				r.Options = e.Options
@@ -345,11 +315,6 @@ func foldRow(evs []qLine) *qRow {
 			}
 		case "ack":
 			acked = acked || e.after(reopened)
-		case "conflict":
-			r.Conflict = true
-		}
-		if !qKnownEvents[e.Event] && e.Event != "conflict" {
-			r.Unknown = append(r.Unknown, e.raw)
 		}
 		for name, v := range e.extra {
 			if r.Extra == nil {
@@ -572,7 +537,7 @@ func qNumber(q string) (int, bool) {
 func highestQ(evs []qLine) int {
 	hi := 0
 	for _, e := range evs {
-		if n, ok := qNumber(e.Q); ok && (e.Event == "record" || e.Event == "baseline") {
+		if n, ok := qNumber(e.Q); ok && (e.Event == "record" || e.Event == "baseline" || e.Event == "import_other") {
 			hi = max(hi, n)
 		}
 	}
@@ -711,53 +676,92 @@ func (s *qStore) closeRow(in closeInput) (qResult, error) {
 	})
 }
 
-// handRows reads the hand register: one JSON object a line, with q_id (a "Q-n"
-// string or a number) and text. A line that cannot be read stops the read, since
-// it could hold the highest id.
-func handRows(path string) ([]qEvent, error) {
+// handQuestion is one question of the hand register, over all its rows.
+type handQuestion struct {
+	q, text, source  string
+	closed           bool
+	at, ref, answer  string
+	closedSourceLine string
+}
+
+type handOther struct {
+	line      int
+	q, source string
+}
+
+// handRows reads the hand register: one JSON object a line, in either of two
+// shapes: {q_id, opened_at, text} or {event: opened|closed, id, at, ref, text}.
+// A line that is not JSON stops the read, since it could hold the highest id; an
+// object in neither shape is returned apart.
+func handRows(path string) (questions []*handQuestion, others []handOther, err error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []qEvent
-	texts := map[string]string{}
+	byQ := map[string]*handQuestion{}
+	number := func(raw json.RawMessage) string {
+		q := strings.Trim(string(raw), `"`)
+		if _, err := strconv.Atoi(q); err == nil {
+			q = "Q-" + q
+		}
+		if _, ok := qNumber(q); !ok {
+			return ""
+		}
+		return q
+	}
 	for i, line := range strings.Split(string(b), "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		var row struct {
-			ID   json.RawMessage `json:"q_id"`
-			Text string          `json:"text"`
+			QID   json.RawMessage `json:"q_id"`
+			ID    json.RawMessage `json:"id"`
+			Event string          `json:"event"`
+			At    string          `json:"at"`
+			Ref   string          `json:"ref"`
+			Text  string          `json:"text"`
 		}
-		if err := json.Unmarshal([]byte(line), &row); err != nil {
-			return nil, fmt.Errorf("%s line %d cannot be read: %w", path, i+1, err)
+		var wrongType *json.UnmarshalTypeError
+		if err := json.Unmarshal([]byte(line), &row); err != nil && !errors.As(err, &wrongType) {
+			return nil, nil, fmt.Errorf("%s line %d cannot be read: %w", path, i+1, err)
 		}
-		q := strings.Trim(string(row.ID), `"`)
-		if _, err := strconv.Atoi(q); err == nil {
-			q = "Q-" + q
-		}
-		if _, ok := qNumber(q); !ok || row.Text == "" {
-			return nil, fmt.Errorf("%s line %d needs q_id (Q-n) and text", path, i+1)
-		}
-		if old, ok := texts[q]; ok {
-			if old != row.Text {
-				return nil, fmt.Errorf("%s line %d: %s has two texts", path, i+1, q)
-			}
+		var q string
+		closing := false
+		switch {
+		case row.Event == "" && number(row.QID) != "":
+			q = number(row.QID)
+		case (row.Event == "opened" || row.Event == "closed") && number(row.ID) != "":
+			q, closing = number(row.ID), row.Event == "closed"
+		default:
+			others = append(others, handOther{line: i + 1, q: cmp.Or(number(row.QID), number(row.ID)), source: line})
 			continue
 		}
-		texts[q] = row.Text
-		out = append(out, qEvent{Event: "record", Op: ulid.Make().String(), Q: q, Text: row.Text, Source: line})
+		h := byQ[q]
+		if h == nil {
+			h = &handQuestion{q: q}
+			byQ[q] = h
+			questions = append(questions, h)
+		}
+		if closing {
+			h.closed, h.at, h.ref, h.answer, h.closedSourceLine = true, row.At, row.Ref, row.Text, line
+			continue
+		}
+		if h.text != "" && row.Text != "" && h.text != row.Text {
+			return nil, nil, fmt.Errorf("%s line %d: %s has two texts", path, i+1, q)
+		}
+		h.text, h.source = cmp.Or(h.text, row.Text), cmp.Or(h.source, line)
 	}
-	return out, nil
+	return questions, others, nil
 }
 
-// importRegister takes the hand register's ids into the record. It keeps them,
-// skips rows already there and refuses an id held with other text. Running it
-// again after a failure adds only what is missing.
+// importRegister takes the hand register into the record. It keeps the ids; a
+// question with a closed row arrives closed and every other arrives open and
+// unchecked. It refuses an id held with other text. Running it again adds only
+// what is missing.
 func (s *qStore) importRegister(path string) (qResult, error) {
 	op := ulid.Make().String()
 	return s.commit(op, func() (qResult, error) {
-		rows, err := handRows(path)
+		questions, others, err := handRows(path)
 		if err != nil {
 			return qResult{}, err
 		}
@@ -765,26 +769,47 @@ func (s *qStore) importRegister(path string) (qResult, error) {
 		if err != nil {
 			return qResult{}, err
 		}
-		have := map[string][]string{}
+		texts := map[string][]string{}
+		decided, kept := map[string]bool{}, map[string]bool{}
 		for _, e := range evs {
-			if e.Event == "record" || e.Event == "revise" {
-				have[e.Q] = append(have[e.Q], e.Text)
+			switch e.Event {
+			case "record", "revise":
+				texts[e.Q] = append(texts[e.Q], e.Text)
+			case "close", "reopen":
+				decided[e.Q] = true
+			case "import_other":
+				kept[e.Source] = true
 			}
 		}
 		var add []qEvent
 		var res qResult
 		top := 0
-		for _, row := range rows {
-			n, _ := qNumber(row.Q)
+		for _, h := range questions {
+			n, _ := qNumber(h.q)
 			top = max(top, n)
-			texts, there := have[row.Q]
+			have, there := texts[h.q]
 			switch {
 			case !there:
-				add = append(add, row)
-			case slices.Contains(texts, row.Text):
+				add = append(add, qEvent{Event: "record", Op: ulid.Make().String(), Q: h.q, Text: h.text, Source: h.source, Unchecked: !h.closed})
+				res.Added++
+			case h.text == "" || slices.Contains(have, h.text):
 				res.Skipped++
 			default:
-				return qResult{}, fmt.Errorf("%s is already recorded with other text; nothing imported", row.Q)
+				return qResult{}, fmt.Errorf("%s is already recorded with other text; nothing imported", h.q)
+			}
+			if h.closed && !decided[h.q] {
+				add = append(add, qEvent{Event: "close", Op: ulid.Make().String(), Q: h.q, Decision: 1, As: "answered", At: h.at,
+					Reason: cmp.Or(h.answer, "closed in the imported register"), Ref: h.ref, Source: h.closedSourceLine})
+				res.Closed++
+			}
+		}
+		for _, o := range others {
+			n, _ := qNumber(o.q)
+			top = max(top, n)
+			res.OtherLines = append(res.OtherLines, o.line)
+			if !kept[o.source] {
+				kept[o.source] = true
+				add = append(add, qEvent{Event: "import_other", Op: ulid.Make().String(), Q: o.q, Source: o.source})
 			}
 		}
 		if c, _ := s.counter(); c < top {
@@ -792,7 +817,6 @@ func (s *qStore) importRegister(path string) (qResult, error) {
 				return qResult{}, err
 			}
 		}
-		res.Added = len(add)
 		if len(add) == 0 {
 			return res, s.syncExistingIfAny(old)
 		}
@@ -837,50 +861,26 @@ func (s *qStore) repair(to *int) (qResult, error) {
 }
 
 type qList struct {
-	WaitingOperator   []*qRow  `json:"waiting_on_operator"`
-	AskerNotTold      []*qRow  `json:"answered_asker_not_told"`
-	WaitingHere       []*qRow  `json:"waiting_on_this_seat"`
-	OpenGates         int      `json:"open_gates"`
-	OpenNotices       int      `json:"open_notices"`
-	UnmatchedReplies  int      `json:"unmatched_replies"`
-	MissingRows       []string `json:"missing_rows"`
-	Unreadable        int      `json:"unreadable_lines"`
-	UnknownRows       int      `json:"unknown_rows"`
-	ImportedUnchecked []*qRow  `json:"imported_not_checked"`
-	OtherImported     int      `json:"imported_other_rows"`
+	WaitingOperator   []*qRow `json:"waiting_on_operator"`
+	ImportedUnchecked []*qRow `json:"imported_not_checked"`
+	UnmatchedReplies  int     `json:"unmatched_replies"`
+	Unreadable        int     `json:"unreadable_lines"`
+	UnknownRows       int     `json:"unknown_rows"`
+	OtherImported     int     `json:"imported_other_rows"`
 }
 
+// listQuestions gives the open questions, the imported ones apart, and what
+// could not be read as a question.
 func listQuestions(f *qFold) qList {
-	out := qList{UnknownRows: f.UnknownRows, UnmatchedReplies: f.UnmatchedReplies, MissingRows: f.Missing, Unreadable: f.Unreadable}
-	open := func(r *qRow) bool {
-		return r.State == "open" || r.State == "asked_back" || r.State == "acknowledged"
-	}
-	var here []*qRow
+	out := qList{UnmatchedReplies: f.UnmatchedReplies, Unreadable: f.Unreadable, UnknownRows: f.UnknownRows, OtherImported: f.OtherImported}
 	for _, r := range f.Rows {
 		switch {
-		case r.Q != "" && open(r):
-			out.WaitingOperator = append(out.WaitingOperator, r)
-		case r.Q != "":
-			if slices.ContainsFunc(r.RaisedBy, func(id string) bool { a := f.row(id); return a != nil && open(a) }) {
-				out.AskerNotTold = append(out.AskerNotTold, r)
-			}
-		case !open(r):
-		case r.Kind == "gate":
-			out.OpenGates++
-		case r.Kind == "notice":
-			out.OpenNotices++
+		case r.Q == "" || r.State == "closed" || r.State == "answered" || r.State == "withdrawn":
+		case r.Unchecked:
+			out.ImportedUnchecked = append(out.ImportedUnchecked, r)
 		default:
-			here = append(here, r)
+			out.WaitingOperator = append(out.WaitingOperator, r)
 		}
 	}
-	slices.SortStableFunc(here, func(a, b *qRow) int { return qTime(a.OpenedAt).Compare(qTime(b.OpenedAt)) })
-	seen := map[string]bool{}
-	for _, r := range here {
-		if r.Sender != nil && r.Text != "" {
-			key := r.Sender.Workspace + "/" + r.Sender.AgentID + "\x00" + r.Text
-			r.Repeat, seen[key] = seen[key], true
-		}
-	}
-	out.WaitingHere = here
 	return out
 }

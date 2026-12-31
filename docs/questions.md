@@ -59,11 +59,12 @@ names `claim` and `release` are reserved: nothing writes them now.
 
 | event | required | optional |
 |---|---|---|
-| `record` | `op`, `q`, `text` | `options`, `recommend`, `valid_until`, `reply_by`, `raised_by`, `ask`, `card`, `waits_on`, `source` |
+| `record` | `op`, `q`, `text` | `options`, `recommend`, `valid_until`, `reply_by`, `raised_by`, `ask`, `card`, `waits_on`, `source`, `unchecked` |
 | `revise` | `op`, `q`, `text` | the optional fields of `record` |
 | `close` | `op`, `q` or `key`, `decision`, `as`, `reason` | `ref`, `basis` (required with `as: director`) |
 | `reopen` | `op`, `q` or `key`, `decision`, `reason` | `ref` |
 | `baseline` | `op`, `q`, `reason` | |
+| `import_other` | `op`, `source` | `q` |
 | `open` | `key` | `tier`, `sequence`, `sender`, `performative`, `shown_class`, `shown_reason`, `kind`, `sent_at`, `read_at`, `reply_by`, `line`, `question`, `parts`, `run`, `n` |
 | `cancel` | `key`, `cancel_id` | `sender`, `read_at`, `run`, `n` |
 | `ack` | `key`, `reply_id` | `run`, `n` |
@@ -76,7 +77,7 @@ names `claim` and `release` are reserved: nothing writes them now.
 
 A reader that meets a field or an event it does not know keeps it and goes on.
 It never fails on one. A row of an unknown event is left out of the state and
-counted (`unknown_rows`). A line that is not a JSON object is counted and skipped.
+counted (`unknown_rows`). A row with an unknown field is read, and counted too. A line that is not a JSON object is counted and skipped.
 A higher `schema` is read the same way.
 
 ## Ids
@@ -112,10 +113,18 @@ and `questions repair --to <n>` sets both.
 
 ## Import
 
-`questions import <path>` reads a register kept by hand: one JSON object per
-line with `q_id` (`"Q-12"` or `12`) and `text`. It keeps the ids, keeps each
-line in `source`, and imports the question as open; other fields are not read.
-It stops on a line it cannot read and refuses an id already held with other
-text. Run again, it adds only what is missing. While a file named
+`questions import <path>` reads a register kept by hand, one JSON object per
+line, in either of two shapes:
+
+- `{"q_id": "Q-12", "opened_at": ..., "text": ...}`
+- `{"event": "opened" or "closed", "id": "Q-12", "at": ..., "ref": ..., "text": ...}`
+
+It keeps the ids. A question with a `closed` row arrives closed, with that
+row's time, `ref` and `text` as its answer. Every other one arrives open and
+`unchecked`, and `list` shows those apart until the question is revised or
+closed. An object in neither shape is kept whole in `source` as an
+`import_other` row, counted and reported by line number. A line that is not
+JSON stops the import, and so does an id already held with other text. Run
+again, it adds only what is missing. While a file named
 `questions-interim.jsonl` sits in the state directory and nothing is recorded,
 no number is given until `import` has run.
