@@ -86,11 +86,32 @@ hook() { set +e; out="$(printf '%s' "$1" | "$BIN" --stop-hook 2>&1)"; rc=$?; set
 log="$DIRECTOR_STATE/report-check.jsonl"
 hook '{"hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"The second review came back with secretword faults, see I-9."}'
 [[ $rc -eq 0 ]] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert list(d)==["systemMessage"] and "I-9" in d["systemMessage"]' "$out" 2>/dev/null && ok "the hook shows the warning as a systemMessage and nothing that blocks" || bad "hook warning" "rc=$rc $out"
-python3 -c 'import json,sys; d=[json.loads(l) for l in open(sys.argv[1])]; assert len(d)==1 and sorted(d[0])==["flagged","sections","time"] and d[0]["sections"]==1 and d[0]["flagged"]==1' "$log" 2>/dev/null && ! grep -q secretword "$log" && ok "the hook logs one line of counts and no reply text" || bad "hook log" "$(cat "$log" 2>/dev/null)"
+python3 -c 'import json,sys; d=[json.loads(l) for l in open(sys.argv[1])]; assert len(d)==1 and sorted(d[0])==["flagged","names_checked","sections","time"] and d[0]["names_checked"] is True and d[0]["sections"]==1 and d[0]["flagged"]==1' "$log" 2>/dev/null && ! grep -q secretword "$log" && ok "the hook logs one line of counts and no reply text" || bad "hook log" "$(cat "$log" 2>/dev/null)"
 hook '{"hook_event_name":"Stop","last_assistant_message":"The photo app is ready."}'
 [[ $rc -eq 0 && -z "$out" && "$(wc -l <"$log" | tr -d ' ')" == 2 ]] && ok "a clean reply prints nothing and is counted" || bad "clean reply" "rc=$rc $out"
 hook 'not json'
 [[ $rc -eq 0 && "$out" == *"systemMessage"*"not read:"* ]] && ok "input that is not JSON is said and does not block" || bad "bad input" "rc=$rc $out"
+
+# --- with no name list, a logged 0 says the names were not looked at ----------------------------------
+mv "$DIRECTOR_STATE/features.toml" "$root/f"; mv "$DIRECTOR_STATE/repo-names.txt" "$root/r"
+hook '{"hook_event_name":"Stop","last_assistant_message":"Something is ready now."}'
+python3 -c 'import json,sys; d=json.loads(open(sys.argv[1]).readlines()[-1]); assert d.get("names_checked") is False and d["flagged"]==0' "$log" 2>/dev/null && [[ $rc -eq 0 ]] && ok "the hook logs that names were not checked" || bad "hook log with no lists says names were not checked" "rc=$rc $(tail -n 1 "$log")"
+mv "$root/f" "$DIRECTOR_STATE/features.toml"; mv "$root/r" "$DIRECTOR_STATE/repo-names.txt"
+
+# --- a usage error exits 1: a Stop hook reads exit 2 as "do not stop" --------------------------------
+for flags in '--stop-hook --json' '--stop-hok'; do
+  # shellcheck disable=SC2086 # the flags are meant to split
+  set +e; out="$("$BIN" $flags </dev/null 2>&1)"; rc=$?; set -e
+  [[ $rc -eq 1 && "$out" == *"usage:"* ]] && ok "a usage error exits 1, never 2 ($flags)" || bad "a usage error exits 1, never 2 ($flags)" "rc=$rc $out"
+done
+
+# --- also must be a list ------------------------------------------------------------------------------
+mkdir -p "$root/also"
+printf '%s\n' '[[feature]]' 'project = "photo app"' 'name = "offline upload"' 'also = "photo sync"' >"$root/also/features.toml"
+out="$(printf 'Plan c is the one to take.\n' | DIRECTOR_STATE="$root/also" "$BIN" 2>&1)"
+[[ "$out" == *"no project and feature named"* ]] && ok "also as one string is not read as single letters" || bad "also as one string is not read as single letters" "$out"
+named="$(printf 'The offline upload queue is written.\n' | DIRECTOR_STATE="$root/also" "$BIN" 2>&1)"
+[[ "$out" == *"not read:"*"also"*"not a list"* && "$named" == *"1 section, 0 flagged"* ]] && ok "also that is not a list is said, and the row's name is still read" || bad "also that is not a list is said, and the row's name is still read" "$out / $named"
 
 echo "passed $pass, failed $fail"
 [[ "$fail" == 0 ]]
