@@ -411,27 +411,24 @@ func notConfirmed(op string, why error) error {
 
 func (s *qStore) path(name string) string { return filepath.Join(s.dir, name) }
 
-// lock takes the flock, and reports whether it made the directory.
-func (s *qStore) lock() (func(), bool, error) {
-	_, statErr := os.Stat(s.dir)
-	made := errors.Is(statErr, os.ErrNotExist)
+func (s *qStore) lock() (func(), error) {
 	if err := makeStateDir(s.dir); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	f, err := os.OpenFile(s.path(questionsLock), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	deadline := time.Now().Add(s.lockWait)
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
-			return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, made, nil
+			return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
 		}
 		busy := errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN)
 		if !busy || time.Now().After(deadline) {
 			_ = f.Close()
-			return nil, false, fmt.Errorf("the lock %s is not free: %w", s.path(questionsLock), err)
+			return nil, fmt.Errorf("the lock %s is not free: %w", s.path(questionsLock), err)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -441,7 +438,7 @@ func (s *qStore) lock() (func(), bool, error) {
 // The goroutine keeps the lock until it ends, so a stuck disk holds up this call
 // for that long and no longer, and no later call writes past it.
 func (s *qStore) commit(op string, fn func() (qResult, error)) (qResult, error) {
-	unlock, made, err := s.lock()
+	unlock, err := s.lock()
 	if err != nil {
 		return qResult{}, notConfirmed(op, err)
 	}
@@ -452,7 +449,10 @@ func (s *qStore) commit(op string, fn func() (qResult, error)) (qResult, error) 
 	ch := make(chan done, 1)
 	go func() {
 		defer unlock()
-		if made { // under the write limit: a stuck disk must not hold the call
+		// Until the file holds a row, the directory may be new and its entry not
+		// yet on disk, whichever call made it. Under the write limit: a stuck disk
+		// must not hold the call.
+		if fi, err := os.Stat(s.path(questionsFile)); err != nil || fi.Size() == 0 {
 			if err := s.syncDir(filepath.Dir(s.dir)); err != nil {
 				ch <- done{err: err}
 				return
@@ -853,7 +853,8 @@ func (s *qStore) importRegister(path string) (qResult, error) {
 				res.ClosedAgain = append(res.ClosedAgain, h.q)
 			}
 			// Only rows after the last one already taken, in the register's order:
-			// an older line added above it must not come to stand.
+			// what is imported keeps its order whatever the register does later (a
+			// line added above, lines swapped, an exact copy of an older line).
 			from := 0
 			for i, c := range h.closedRows {
 				if closes[c.source] {
