@@ -12,8 +12,9 @@ bus-unreachable, and three faults of the reader's own host: local-broker-down, r
 
 One more sentence is sent after DIRECTOR_WATCH_BLIND_MINUTES of not being able to check director at all
 (unknown, refused, local-broker-down or reader-error in any mix). Those readings pause the other counts and
-clear none. An event closes, with its recovery sentence, only after DIRECTOR_WATCH_RECOVER_MINUTES of observed
-good readings; a shorter good spell changes nothing.
+clear none. Before its push, a good reading clears a count. An event that has been pushed closes, with its
+recovery sentence, only after DIRECTOR_WATCH_RECOVER_MINUTES of observed good readings; a shorter good spell
+changes nothing.
 
 A push is sent after the bad observation has been seen for DIRECTOR_WATCH_STALL_MINUTES (stalled or absent) or
 DIRECTOR_WATCH_BUS_MINUTES (bus unreachable), once per event and once on recovery. A run that stops between a send
@@ -218,6 +219,9 @@ def step(state, name, bad, good, dt, now, minutes, sentence, recovery):
             state.setdefault("outbox", []).append(sentence % local(ev["since"]))
             ev["pushed"] = True
     elif good:
+        if not ev["pushed"]:
+            del state[name]
+            return
         ev["ok"] = ev.get("ok", 0) + (dt if last == "good" else 0)
         if ev["ok"] >= int(setting("RECOVER_MINUTES", "10")) * 60:
             if ev["pushed"]:
