@@ -5,11 +5,14 @@ a pinned clock. Nothing here reaches a real bus or push service."""
 import http.server
 import json
 import os
+import socket
+import ssl
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -611,6 +614,109 @@ class WatchCase(unittest.TestCase):
         self.assertEqual(self.pushed(), [])
         self.assertIn("readable by others", r.stderr)
 
+
+    # --- the daily test of the path to the push server ---
+
+    def counted(self):
+        """Count the connections the stub server accepts."""
+        seen = []
+        real = self.srv.get_request
+
+        def get_request():
+            got = real()
+            seen.append(1)
+            return got
+
+        self.srv.get_request = get_request
+        return seen
+
+    def probe_failures(self):
+        return [r for r in self.readings() if r["observation"] == "probe-failed"]
+
+    def closed_server(self):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        return "http://127.0.0.1:%d" % port
+
+    def test_the_path_is_tested_once_a_day_with_no_request(self):
+        seen = self.counted()
+        self.bus("live")
+        self.ticks(3)
+        time.sleep(0.2)
+        self.assertEqual(len(seen), 1, "one test on the first run and none in the next ten minutes")
+        self.assertEqual(self.pushed(), [])
+        self.tick(24 * 60)
+        time.sleep(0.2)
+        self.assertEqual(len(seen), 2, "a day later the path is tested again")
+
+    def test_the_run_fails_from_the_third_failed_test_in_a_row(self):
+        self.bus("live")
+        self.env["DIRECTOR_WATCH_SERVER"] = self.closed_server()
+        codes = [self.tick().returncode for _ in range(4)]
+        self.assertEqual(codes, [0, 0, 1, 1], "a lasting failure fails the run and one blip does not")
+        self.assertEqual(len(self.probe_failures()), 4, "a failed test is tried again on every run")
+
+    def test_a_good_test_after_failures_clears_them(self):
+        self.bus("live")
+        good = self.env["DIRECTOR_WATCH_SERVER"]
+        self.env["DIRECTOR_WATCH_SERVER"] = self.closed_server()
+        self.ticks(3)
+        self.env["DIRECTOR_WATCH_SERVER"] = good
+        seen = self.counted()
+        self.assertEqual(self.tick().returncode, 0)
+        time.sleep(0.2)
+        self.assertEqual(len(seen), 1, "the next run retries without waiting a day")
+        self.env["DIRECTOR_WATCH_SERVER"] = self.closed_server()
+        self.tick(24 * 60)
+        self.assertEqual(self.tick().returncode, 0, "the count starts again after a good test")
+
+    def test_a_silent_server_does_not_hold_the_run(self):
+        quiet = socket.socket()
+        self.addCleanup(quiet.close)
+        quiet.bind(("127.0.0.1", 0))
+        quiet.listen(8)
+        self.env["DIRECTOR_WATCH_SERVER"] = "https://127.0.0.1:%d" % quiet.getsockname()[1]
+        self.bus("live")
+        started = time.monotonic()
+        self.assertEqual(self.tick().returncode, 0)
+        self.assertLess(time.monotonic() - started, 30, "the test has its own short limit")
+        self.assertEqual(len(self.probe_failures()), 1)
+        self.assertIn("healthy", [r["observation"] for r in self.readings()])
+
+    def test_the_test_is_a_tls_handshake_that_sends_nothing(self):
+        cert, key = os.path.join(self.dir, "c.pem"), os.path.join(self.dir, "k.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+                        "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+                        "-keyout", key, "-out", cert], check=True, capture_output=True, timeout=60)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(30)
+        got = []
+
+        def serve():
+            try:
+                raw, _ = listener.accept()
+                raw.settimeout(10)
+                with context.wrap_socket(raw, server_side=True) as tls:
+                    got.append(tls.recv(4096))
+            except OSError as e:
+                got.append(type(e).__name__)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        self.env["DIRECTOR_WATCH_SERVER"] = "https://127.0.0.1:%d" % listener.getsockname()[1]
+        self.env["SSL_CERT_FILE"] = cert
+        self.bus("live")
+        self.assertEqual(self.tick().returncode, 0)
+        thread.join(30)
+        self.assertEqual(got, [b""], "a handshake, then a close with no request")
+        self.assertEqual(self.probe_failures(), [])
 
 if __name__ == "__main__":
     unittest.main()

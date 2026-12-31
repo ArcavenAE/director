@@ -486,5 +486,73 @@ entry_is "a named row with no readable time keeps state, and the move is marked"
 moved_is "a named row that is the latest is not marked" named-latest "$P" "Last moved: 2026-11-12 10:00 CET"
 moved_is "a feature that names no row is not marked" names-none "$P" "Last moved: 2026-11-12 10:00 CET"
 
+# --- the phone alert line: only with a setting, read from marvel on another cluster -------------
+mkdir -p "$root/bin"
+cat >"$root/bin/marvel" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$DIRECTOR_STATE/marvel.calls"
+[[ -f "$DIRECTOR_STATE/marvel.out" ]] || { echo "dial tcp: no route to host secret-topic-value" >&2; exit 1; }
+cat "$DIRECTOR_STATE/marvel.out"
+EOF
+chmod +x "$root/bin/marvel"
+PATH="$root/bin:$PATH"
+alert_state() { fresh "$1"; snapshot 2026-11-12T11:00:00Z '[]'; questions '[]' '[]'; }
+alert_set() { printf '\n[phone_alert]\ncluster = "east"\nteam = "home/night"\nrole = "pager"\n' >>"$DIRECTOR_STATE/operating-profile.toml"; }
+# answer STALE LAST_SUCCESS "outcome@ended" ... (newest first)
+answer() { python3 - "$DIRECTOR_STATE/marvel.out" "$@" <<'EOF'
+import json, sys
+out, stale, last, *runs = sys.argv[1:]
+entry = {"role": "pager", "stale": stale == "stale", "runs": [
+    {"outcome": r.split("@")[0], "due_at": r.split("@")[1], "ended_at": r.split("@")[1],
+     "result": "secret-topic-value"} for r in runs]}
+if last:
+    entry["last_succeeded_at"] = last
+body = json.dumps({"Admission": {}, "Schedules": [{"role": "other", "stale": True, "runs": []}, entry]}, indent=2)
+open(out, "w").write("team home/night\n" + body + "\ntrailing text\n")
+EOF
+}
+
+alert_state alert-none
+P="$root/alert-none.md"; render "$P"
+hasnt "no setting, no phone alert line" "Phone alert" "$P"
+if [[ -e "$DIRECTOR_STATE/marvel.calls" ]]; then bad "no setting, no marvel call" "marvel was called"; else ok "no setting, no marvel call"; fi
+
+alert_state alert-ok; alert_set
+answer fine 2026-11-12T11:55:00Z succeeded@2026-11-12T11:55:00Z
+P="$root/alert-ok.md"; render "$P"
+has "a good run reads as working" "Phone alert: working, last checked 2026-11-12 12:55 CET" "$P"
+has "the call names the cluster and team" "--cluster east describe team home/night" "$DIRECTOR_STATE/marvel.calls"
+hasnt "nothing from marvel's answer is copied" "secret-topic-value" "$P"
+
+alert_state alert-failing; alert_set
+answer stale 2026-11-12T11:40:00Z failed@2026-11-12T11:55:00Z failed@2026-11-12T11:50:00Z succeeded@2026-11-12T11:40:00Z
+P="$root/alert-failing.md"; render "$P"
+has "a failed last run reads as failing since the first of the failures" "Phone alert: failing since 2026-11-12 12:50 CET" "$P"
+
+alert_state alert-long; alert_set
+answer fine "" failed@2026-11-12T11:55:00Z failed@2026-11-12T11:50:00Z
+P="$root/alert-long.md"; render "$P"
+has "when every listed run failed the start may be earlier" "Phone alert: failing since 2026-11-12 12:50 CET or earlier" "$P"
+
+alert_state alert-stale; alert_set
+answer stale 2026-11-12T08:00:00Z succeeded@2026-11-12T08:00:00Z
+P="$root/alert-stale.md"; render "$P"
+has "marvel's stale reads as stale" "Phone alert: stale, last good run 2026-11-12 09:00 CET" "$P"
+
+alert_state alert-gone; alert_set
+P="$root/alert-gone.md"; render "$P"
+has "an unreachable cluster reads as not known" "Phone alert: not known" "$P"
+hasnt "an unreachable cluster is never failing" "failing" "$P"
+hasnt "the error text is not copied" "secret-topic-value" "$P"
+has "the page is still whole" "## Features" "$P"
+
+alert_state alert-junk; alert_set
+printf 'team home/night\n"Schedules": [ {broken\n' >"$DIRECTOR_STATE/marvel.out"
+P="$root/alert-junk.md"; render "$P"
+has "an answer that cannot be read is not known" "Phone alert: not known" "$P"
+
+alert_state alert-check; alert_set
+if "$here/director-profile" check "$DIRECTOR_STATE/operating-profile.toml" >"$root/check.out" 2>&1; then ok "the profile check accepts the setting"; else bad "the profile check accepts the setting" "$(head -3 "$root/check.out")"; fi
+
 echo "dws status-page: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]
