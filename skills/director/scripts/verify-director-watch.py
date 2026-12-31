@@ -654,26 +654,31 @@ class WatchCase(unittest.TestCase):
         time.sleep(0.2)
         self.assertEqual(len(seen), 2, "a day later the path is tested again")
 
-    def test_the_run_fails_from_the_third_failed_test_in_a_row(self):
+    def test_the_first_failed_test_fails_the_run(self):
         self.bus("live")
         self.env["DIRECTOR_WATCH_SERVER"] = self.closed_server()
-        codes = [self.tick().returncode for _ in range(4)]
-        self.assertEqual(codes, [0, 0, 1, 1], "a lasting failure fails the run and one blip does not")
-        self.assertEqual(len(self.probe_failures()), 4, "a failed test is tried again on every run")
+        codes = [self.tick().returncode for _ in range(2)]
+        self.assertEqual(codes, [1, 1], "a run with no good test behind it must not succeed")
+        self.assertEqual(len(self.probe_failures()), 2, "a failed test is tried again on every run")
 
-    def test_a_good_test_after_failures_clears_them(self):
+    def test_a_good_test_after_a_failure_clears_it(self):
         self.bus("live")
         good = self.env["DIRECTOR_WATCH_SERVER"]
         self.env["DIRECTOR_WATCH_SERVER"] = self.closed_server()
-        self.ticks(3)
+        self.assertEqual(self.tick().returncode, 1, "the failed test fails the run")
         self.env["DIRECTOR_WATCH_SERVER"] = good
         seen = self.counted()
-        self.assertEqual(self.tick().returncode, 0)
+        self.assertEqual(self.tick().returncode, 0, "the next good test clears the failure")
+        self.assertEqual(self.tick().returncode, 0, "and the run stays good")
         time.sleep(0.2)
-        self.assertEqual(len(seen), 1, "the next run retries without waiting a day")
+        self.assertEqual(len(seen), 1, "after the good test the next one is a day away")
+
+    def test_a_changed_server_is_tested_at_once(self):
+        self.bus("live")
+        self.assertEqual(self.tick().returncode, 0)
         self.env["DIRECTOR_WATCH_SERVER"] = self.closed_server()
-        self.tick(24 * 60)
-        self.assertEqual(self.tick().returncode, 0, "the count starts again after a good test")
+        self.assertEqual(self.tick().returncode, 1, "a good test of the old server says nothing of the new one")
+        self.assertEqual(len(self.probe_failures()), 1, "the new server is tested on the next run")
 
     def test_a_silent_server_does_not_hold_the_run(self):
         quiet = socket.socket()
@@ -683,17 +688,19 @@ class WatchCase(unittest.TestCase):
         self.env["DIRECTOR_WATCH_SERVER"] = "https://127.0.0.1:%d" % quiet.getsockname()[1]
         self.bus("live")
         started = time.monotonic()
-        self.assertEqual(self.tick().returncode, 0, "one failed test does not fail the run")
-        self.assertLess(time.monotonic() - started, 30, "the test has its own short limit")
+        self.assertEqual(self.tick().returncode, 1, "a server that never answers fails the run")
+        took = time.monotonic() - started
+        self.assertGreater(took, 8, "the test waits about ten seconds for an answer")
+        self.assertLess(took, 18, "and then gives up")
         self.assertEqual(len(self.probe_failures()), 1, "a server that never answers is a failed test")
         self.assertIn("healthy", [r["observation"] for r in self.readings()], "the reading was still taken")
 
-    def tls_server(self, connections):
+    def tls_server(self, connections, name="IP:127.0.0.1"):
         """A TLS listener with a self-signed certificate. Returns the certificate's path, what each
         connection sent after its handshake, and the thread."""
         cert, key = os.path.join(self.dir, "c.pem"), os.path.join(self.dir, "k.pem")
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
-                        "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+                        "-subj", "/CN=localhost", "-addext", "subjectAltName=" + name,
                         "-keyout", key, "-out", cert], check=True, capture_output=True, timeout=60)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert, key)
@@ -732,8 +739,16 @@ class WatchCase(unittest.TestCase):
         self.tls_server(3)
         self.bus("live")
         codes = [self.tick().returncode for _ in range(3)]
-        self.assertEqual(codes, [0, 0, 1], "an untrusted certificate fails the run from the third test")
+        self.assertEqual(codes, [1, 1, 1], "an untrusted certificate fails every run")
         self.assertEqual(len(self.probe_failures()), 3, "each untrusted certificate is a failed test")
+
+    def test_a_certificate_for_another_host_name_is_refused(self):
+        cert, _, _ = self.tls_server(1, "DNS:other.example")
+        self.env["SSL_CERT_FILE"] = cert
+        self.bus("live")
+        self.assertEqual(self.tick().returncode, 1, "a trusted certificate for another host is no good test")
+        self.assertEqual([r["error"] for r in self.probe_failures()], ["SSLCertVerificationError"],
+                         "the certificate's name is checked")
 
 if __name__ == "__main__":
     unittest.main()

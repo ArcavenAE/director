@@ -87,20 +87,80 @@ if [[ -e "$DIRECTOR_STATE/marvel.calls" ]]; then bad "no setting, no marvel call
 alert_state alert-ok; alert_set
 answer fine 2026-11-12T11:55:00Z succeeded@2026-11-12T11:55:00Z
 P="$root/alert-ok.md"; render "$P"
-whole "a good run reads as working" "Phone alert: working, last checked 2026-11-12 12:55 CET" "$P"
+whole "a good run reads as working" "Phone alert: working, last run 2026-11-12 12:55 CET" "$P"
 has "the call names the cluster and team" "--cluster east describe team home/night" "$DIRECTOR_STATE/marvel.calls"
 clean "nothing from a good answer is copied" "Phone alert: working" "$P"
 
 alert_state alert-failing; alert_set
 answer stale 2026-11-12T11:40:00Z failed@2026-11-12T11:55:00Z failed@2026-11-12T11:50:00Z succeeded@2026-11-12T11:40:00Z
 P="$root/alert-failing.md"; render "$P"
-whole "a failed last run reads as failing since the first of the failures" "Phone alert: failing since 2026-11-12 12:50 CET" "$P"
+whole "a failed last run reads as failing and gives the last good run" "Phone alert: failing, last good run 2026-11-12 12:40 CET" "$P"
 clean "nothing from a failing answer is copied" "Phone alert: failing" "$P"
 
 alert_state alert-long; alert_set
 answer fine "" failed@2026-11-12T11:55:00Z failed@2026-11-12T11:50:00Z
 P="$root/alert-long.md"; render "$P"
-whole "when every listed run failed the start may be earlier" "Phone alert: failing since 2026-11-12 12:50 CET or earlier" "$P"
+whole "with no success on record failing says so" "Phone alert: failing, no good run recorded" "$P"
+
+# marvel keeps three failed and three good runs, so the oldest failure it lists is not the first one
+alert_state alert-kept; alert_set
+answer stale 2026-11-12T09:00:00Z failed@2026-11-12T11:55:00Z failed@2026-11-12T11:50:00Z failed@2026-11-12T11:45:00Z succeeded@2026-11-12T09:00:00Z succeeded@2026-11-12T08:55:00Z
+P="$root/alert-kept.md"; render "$P"
+whole "three failures above older successes give no start of the failing" "Phone alert: failing, last good run 2026-11-12 10:00 CET" "$P"
+
+# a cancelled run takes a failed run's place in what marvel keeps, so it can hide a failure
+alert_state alert-cancelled; alert_set
+answer fine 2026-11-12T11:40:00Z cancelled@2026-11-12T11:55:00Z cancelled@2026-11-12T11:50:00Z cancelled@2026-11-12T11:45:00Z succeeded@2026-11-12T11:40:00Z
+P="$root/alert-cancelled.md"; render "$P"
+whole "a success under three cancelled runs is not working" "Phone alert: not known" "$P"
+
+alert_state alert-old; alert_set
+answer fine 2026-11-11T10:00:00Z succeeded@2026-11-11T10:00:00Z
+P="$root/alert-old.md"; render "$P"
+whole "a good run more than a day old reads as stale" "Phone alert: stale, last good run 2026-11-11 11:00 CET" "$P"
+
+alert_state alert-future; alert_set
+answer fine 2026-11-12T13:00:00Z succeeded@2026-11-12T13:00:00Z
+P="$root/alert-future.md"; render "$P"
+whole "a good run in the future reads as not known" "Phone alert: not known" "$P"
+
+# odd NAME JSON: a reply whose Schedules are JSON reads as not known.
+odd() { alert_state "$1"; alert_set
+  printf 'team home/night\n{"Schedules": %s}\n' "$2" >"$DIRECTOR_STATE/marvel.out"
+  P="$root/$1.md"; render "$P"; whole "$3 reads as not known" "Phone alert: not known" "$P"; }
+good='{"outcome":"succeeded","ended_at":"2026-11-12T11:55:00Z"}'
+row="{\"role\":\"pager\",\"stale\":false,\"runs\":[$good]}"
+odd alert-two "[$row,$row]" "two rows with the role's name"
+odd alert-nostale "[{\"role\":\"pager\",\"runs\":[$good]}]" "a row with no stale value"
+odd alert-textstale "[{\"role\":\"pager\",\"stale\":\"\",\"runs\":[$good]}]" "a stale value that is not true or false"
+odd alert-outcome "[{\"role\":\"pager\",\"stale\":false,\"runs\":[{\"outcome\":\"skipped\",\"ended_at\":\"2026-11-12T11:58:00Z\"},$good]}]" "an outcome that is not known"
+
+# wrong NAME TABLE-LINE...: a wrong [phone_alert] table is refused, on the page and by the check.
+wrong() { local name=$1; shift; alert_state "$name"
+  printf '%s\n' '' '[phone_alert]' "$@" >>"$DIRECTOR_STATE/operating-profile.toml"
+  answer fine 2026-11-12T11:55:00Z succeeded@2026-11-12T11:55:00Z
+  P="$root/$name.md"; render "$P"
+  whole "$name: the page says not known" "Phone alert: not known" "$P"
+  if [[ -e "$DIRECTOR_STATE/marvel.calls" ]]; then bad "$name: no marvel call" "marvel was called"; else ok "$name: no marvel call"; fi
+  if "$here/director-profile" check "$DIRECTOR_STATE/operating-profile.toml" >"$root/check.out" 2>&1; then bad "$name: the check refuses it" "accepted"; else ok "$name: the check refuses it"; fi; }
+wrong no-role 'cluster = "east"' 'team = "home/night"'
+wrong bare-team 'cluster = "east"' 'team = "night"' 'role = "pager"'
+wrong option-like 'cluster = "--socket"' 'team = "home/night"' 'role = "pager"'
+
+# a python3 older than 3.11 cannot read the profile: the line must say so, not vanish
+PY="$(command -v python3)"
+old_render() { at "$NOW" env PATH="$PATH" "$PY" -c 'import runpy, sys; sys.version_info = (3, 9, 6, "final", 0); sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name="__main__")' "$DWS" status-page >"$1" 2>"$1.err" || true; }
+alert_state alert-oldpy; alert_set
+answer fine 2026-11-12T11:55:00Z succeeded@2026-11-12T11:55:00Z
+P="$root/alert-oldpy.md"; old_render "$P"
+whole "an old python3 reads as not known" "Phone alert: not known" "$P"
+rm -f "$DIRECTOR_STATE/operating-profile.toml"
+P="$root/alert-oldpy-none.md"; old_render "$P"
+hasnt "an old python3 with no profile adds no line" "Phone alert" "$P"
+
+alert_state alert-toml; printf 'schema_version = \n' >"$DIRECTOR_STATE/operating-profile.toml"
+P="$root/alert-toml.md"; render "$P"
+whole "a profile that is not TOML reads as not known" "Phone alert: not known" "$P"
 
 alert_state alert-stale; alert_set
 answer stale 2026-11-12T08:00:00Z succeeded@2026-11-12T08:00:00Z
