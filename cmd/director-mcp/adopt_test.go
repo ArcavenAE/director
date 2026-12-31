@@ -767,3 +767,34 @@ func TestAReplacedSeatAndItsSuccessorReadEverythingOnce(t *testing.T) {
 	sort.Strings(want)
 	wantIDs(t, "both seats together", got, want)
 }
+
+// Owed mail with a gap in it, where another seat read the message between.
+func TestAGapInTheOwedRoleMailDoesNotLeaveTheSourceOpen(t *testing.T) {
+	r := newAdoptRig(t)
+	b := r.bare(adoptB)
+	var seqs []uint64
+	for _, id := range []string{"role1", "role2", "role3"} {
+		body, _ := json.Marshal(testEnv(id, "sender-"+id, "INFORM", id))
+		ack, err := r.js.Publish(r.ctx, lineRole("supervisor"), body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seqs = append(seqs, ack.Sequence)
+	}
+	b.take(r.ctx, []dueInbox{{subject: lineRole("supervisor"), from: "the role inbox",
+		plan: subjectPlan{fresh: []unreadMsg{{seq: seqs[0]}, {seq: seqs[2]}}}}}, nil)
+	var res batchResult
+	b.drainInherited(r.ctx, 10, &res)
+	var got []string
+	for _, it := range res.Items {
+		got = append(got, it.Env.MessageID)
+	}
+	wantIDs(t, "the takeover", got, []string{"role1", "role3"})
+	info, err := b.inheritSources()[0].cons.Info(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left := info.NumPending + uint64(info.NumAckPending); left != 0 {
+		t.Errorf("%d message(s) still waiting on the role source after all it owed was read", left)
+	}
+}
