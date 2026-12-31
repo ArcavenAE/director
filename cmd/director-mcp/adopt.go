@@ -245,11 +245,6 @@ func (b *Bus) soleIn(v busView) bool {
 	return true
 }
 
-func (b *Bus) soleSeat(ctx context.Context) bool {
-	v, err := b.view(ctx)
-	return err == nil && b.soleIn(v)
-}
-
 // atHead writes the stream position a head start begins at into the durable's
 // config, so a later reader can tell what it skipped. A position that cannot be
 // read leaves DeliverNew, which covered reads by the durable's creation time.
@@ -279,9 +274,13 @@ func (b *Bus) headRole(ctx context.Context, cfg *jetstream.ConsumerConfig) strin
 	if err != nil {
 		return fmt.Sprintf("local role start: head (DIRECTOR_START=head; the unread count could not be read: %v)", err)
 	}
-	if p.acked && cfg.OptStartSeq > 1 && b.soleIn(v) {
+	// A killed seat's presence row outlives it, so who is live is asked again on
+	// each heartbeat; only what is owed is fixed here.
+	if p.acked && cfg.OptStartSeq > 1 {
 		b.adopt.roleUpto = cfg.OptStartSeq - 1
-		return "local role start: head (DIRECTOR_START=head); the only live seat of the role, so mail since the last ack follows as inherited"
+		if b.soleIn(v) {
+			return "local role start: head (DIRECTOR_START=head); the only live seat of the role, so mail since the last ack follows as inherited"
+		}
 	}
 	n := uint64(len(p.older) + len(p.fresh))
 	if n == 0 {
@@ -535,7 +534,9 @@ func (b *Bus) adoptTick(ctx context.Context, logf func(string, ...any)) {
 	lower := b.takenOver(v)
 	// The role inbox is due on the beat the departed seats' inboxes are.
 	role := b.roleSubject(b.self.Workspace, b.self.Team, b.self.Role)
-	if b.adopt.roleUpto > 0 && !b.adopt.done[role] && ticks+1 >= lineageEmptyReads {
+	// A linked successor is owed it whoever else is live.
+	if b.adopt.roleUpto > 0 && !b.adopt.done[role] && ticks+1 >= lineageEmptyReads &&
+		(predecessorID(b.self.AgentID) != "" || b.soleIn(v)) {
 		add(role, "the role inbox", b.adopt.roleUpto)
 		if lower > 0 && len(due) > 0 {
 			// Mail below what the predecessor read on its own durable is owed

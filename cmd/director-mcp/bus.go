@@ -1890,7 +1890,7 @@ func (b *Bus) globalReady(ctx context.Context) (*globalTier, error) {
 		return b.global, nil
 	}
 	gcfg := *b.globalCfg
-	gcfg.sole = b.self.Role != "" && startFromEnv().mode == startHead && b.soleSeat(ctx)
+	gcfg.resume = b.self.Role != "" && startFromEnv().mode == startHead
 	if b.handled != nil {
 		gcfg.AckWait = b.handled.ackWait
 	}

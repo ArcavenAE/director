@@ -68,8 +68,9 @@ var durableCheckEvery = 30 * time.Second
 // globalConfig is the launcher-assigned global identity. Like the local
 // identity levers it is validated and rejected, never rewritten (R-76).
 type globalConfig struct {
-	// sole is set when this is the only live seat of its role (adopt.go).
-	sole    bool
+	// resume marks a head start of a role: it begins at the role's last read
+	// position when one is found, whether or not that reader's row has expired.
+	resume  bool
 	Domain  string // the hub's JetStream domain, e.g. "global"
 	Cluster string // this cluster's subject token, e.g. "mokuzai" (R-94)
 	Role    string // supervisor | director
@@ -589,7 +590,7 @@ func (g *globalTier) ensureConsumer(ctx context.Context, agentID, instance strin
 		g.mu.Unlock()
 		return nil
 	}
-	if spec := startFromEnv(); spec.set() && !(spec.mode == startHead && g.cfg.sole && g.hasPosition(ctx, agentID, instance)) {
+	if spec := startFromEnv(); spec.set() && !(spec.mode == startHead && g.cfg.resume && g.hasPosition(ctx, agentID, instance)) {
 		// An explicit start replaces every lookup: the seat was told where to
 		// begin, so no floor is read and the probe does not run.
 		cfg := g.consumerConfig(agentID, instance, 0)
@@ -664,7 +665,7 @@ func (g *globalTier) ensureConsumer(ctx context.Context, agentID, instance strin
 	if err := g.createGlobalDurable(ctx, cfg, floor); err != nil {
 		return err
 	}
-	if g.cfg.sole && floor > 0 {
+	if g.cfg.resume && floor > 0 {
 		g.countWaiting(ctx)
 	}
 	return nil
@@ -753,6 +754,9 @@ func (g *globalTier) seatFloor(ctx context.Context, agentID, self string) (uint6
 	filters := []string{g.cfg.inboxSubject()}
 	liveGlobal := func(c context.Context) func(string) bool {
 		return func(inst string) bool {
+			if g.cfg.resume {
+				return false // a floor is a read position, live or not
+			}
 			_, err := g.kv.Get(c, g.cfg.presenceKey(inst))
 			return err == nil
 		}

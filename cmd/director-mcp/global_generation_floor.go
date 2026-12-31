@@ -71,6 +71,9 @@ func (g *globalTier) generationFloor(ctx context.Context, agentID, self string) 
 	filters := []string{g.cfg.inboxSubject()}
 	live := func(c context.Context) func(string) bool {
 		return func(inst string) bool {
+			if g.cfg.resume {
+				return false // a floor is a read position, live or not
+			}
 			_, err := g.kv.Get(c, g.cfg.presenceKey(inst))
 			return err == nil
 		}
