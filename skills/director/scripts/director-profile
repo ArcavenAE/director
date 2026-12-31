@@ -311,6 +311,8 @@ def host_zone():
     the C library would show UTC under a plausible label without a word. Not caught: a POSIX rule of
     the right shape whose dates are malformed shows UTC with no reason."""
     value = os.environ.get("TZ")
+    if value in ("", ":"):  # UTC by rule, but one C library labels it "Universal": name it here
+        return zoneinfo.ZoneInfo("UTC"), None
     if value:
         name = value[1:] if value.startswith(":") else value
         usable = host_zone_loads(name) or (not os.path.isabs(name) and POSIX_TZ.fullmatch(name))
