@@ -188,7 +188,7 @@ has "a time that is not a stamp is escaped like any text" 'Waiting since: \[t\](
 questions '[{"q":"Q-8","state":"open","text":"cost $x$ or $5"}]' '[]'
 P="$root/math.md"; render "$P"
 has "a dollar sign cannot start math" 'cost <span>$</span>x<span>$</span> or <span>$</span>5' "$P"
-questions '[{"q":"Q-9","state":"open","text":"\\ud800"}]' '[]'
+questions '[{"q":"Q-9","state":"open","text":"\ud800"}]' '[]'
 at "$NOW" "$DWS" status-page --out "$DIRECTOR_STATE/lone.md" >/dev/null 2>&1 || true
 if [[ -z "$(find "$DIRECTOR_STATE" -maxdepth 1 -name '.status-page.*')" ]]; then ok "text that cannot be written leaves no temporary file"
 else bad "text that cannot be written leaves no temporary file"; fi
