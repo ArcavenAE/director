@@ -3586,7 +3586,7 @@ CARD_BATCHES = os.path.join(STATE, "card-ingest")
 FEATURE_REQUIRED = ("project", "name", "team", "finish")
 FEATURE_DONE = ("done", "finished", "merged", "released", "deployed", "accepted", "closed")
 NOT_RECORDED = "not recorded"
-AS_OF = re.compile(r"\s*\(as of [^()]+\)\s*$")  # the date a typed state carries in its own text
+AS_OF = re.compile(r"\s*\(as of ([^()]+)\)\s*$")  # the date a typed state carries in its own text
 
 
 def md(value):
@@ -3692,8 +3692,42 @@ def status_title(feature):
     return f"{md(feature.get('project') or 'project not named')} / {md(feature.get('name') or 'feature not named')}"
 
 
-def status_entry(feature, rows):
-    """One feature as (finished, last moved, lines)."""
+def instant(stamp):
+    """A stored UTC stamp, with or without a fraction of a second, as a time; else None."""
+    stamp = re.sub(r"(\.\d{6})\d+Z$", r"\1Z", str(stamp))
+    for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S.%fZ"):
+        try:
+            return datetime.datetime.strptime(stamp, fmt).replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            pass
+    return None
+
+
+def typed_instant(state, t_now):
+    """The time the "(as of ...)" date of a typed state stands for, or None. A full UTC time is used
+    as it is. A date alone is the end of that day in the page's time zone, never later than now."""
+    found = AS_OF.search(state)
+    text = found.group(1).strip() if found else ""
+    if "T" in text:
+        return instant(text)
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d", text):
+        return None
+    try:
+        day, at_now = datetime.date.fromisoformat(text), instant(t_now)
+        if day >= datetime.date(*map(int, local_time(at_now, "%Y %m %d").split()[:3])):
+            return at_now
+        end = datetime.datetime.combine(day, datetime.time(23, 59, 59), datetime.timezone.utc)
+        at = end
+        for _ in range(2):  # the offset near that day's end, then at the instant it gives
+            at = end - datetime.datetime.strptime(local_time(at, "%z").split()[0], "%z").utcoffset()
+        return at
+    except (ValueError, OverflowError):
+        return None
+
+
+def status_entry(feature, rows, t_now):
+    """One feature as (finished, when it was last updated or None, lines). The time is that of the
+    rows that carry it; with no such row, of the date in its typed state."""
     links = status_links(feature)
     named = [rows[x[3:]] for x in links if x.startswith("ws:") and x[3:] in rows]
     carriers = named + [r for r in rows.values() if r not in named and set(links) & set(r["links"])]
@@ -3723,7 +3757,11 @@ def status_entry(feature, rows):
     unsettled = [k for k in FEATURE_REQUIRED if not feature.get(k)]
     if unsettled:
         lines.append("Not settled yet: " + ", ".join(unsettled))
-    return done, moved, lines
+    if carriers:
+        updated = max(filter(None, (instant(r["last_moved"]) for r in carriers)), default=None)
+    else:
+        updated = typed_instant(typed, t_now)
+    return done, updated, lines
 
 
 def status_page_text():
@@ -3789,9 +3827,10 @@ def status_page_text():
     if not blocks:
         blocks.append(["None."])
 
-    entries = [status_entry(f, rows) for f in features or []]
-    live = sorted((e for e in entries if not e[0]), key=lambda e: e[1], reverse=True)
-    done = sorted((e for e in entries if e[0]), key=lambda e: e[1], reverse=True)
+    entries = [status_entry(f, rows, t_now) for f in features or []]
+    never = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+    live = sorted((e for e in entries if not e[0]), key=lambda e: e[1] or never, reverse=True)
+    done = sorted((e for e in entries if e[0]), key=lambda e: e[1] or never, reverse=True)
     in_progress = "not read" if features is None else f"at least {len(live)}" if stray else str(len(live))
     # A lost row can move a feature either way, so this is not a floor.
     if features and (torn or not os.path.isfile(LEDGER)):
@@ -3812,13 +3851,14 @@ def status_page_text():
         out.append([features_why])
     elif not live and not stray:
         out.append(["None."])
-    day_ago = (datetime.datetime.strptime(t_now, "%Y-%m-%dT%H:%M:%SZ") - datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    recent, older = [e for e in live if e[1] >= day_ago], [e for e in live if e[1] < day_ago]
+    day_ago = instant(t_now) - datetime.timedelta(days=1)
+    recent = [e for e in live if e[1] and e[1] >= day_ago]
+    older = [e for e in live if not e[1] or e[1] < day_ago]
     if live:
-        out.append([f"**Changed in the last day ({len(recent)})**" if recent else "No feature changed in the last day."])
+        out.append([f"**Updated in the last day ({len(recent)})**" if recent else "No recorded update in the last day."])
     out += [e[2] for e in recent]
     if older:
-        out.append(["<details>", f"<summary>Not changed in the last day ({len(older)})</summary>"])
+        out.append(["<details>", f"<summary>No recorded update in the last day ({len(older)})</summary>"])
         out += [e[2] for e in older]
         out.append(["</details>"])
     unsettled = sum(any(not f.get(k) for k in FEATURE_REQUIRED) for f in features or [])

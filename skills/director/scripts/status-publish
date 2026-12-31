@@ -327,7 +327,11 @@ def attempt(source):
 
 
 def main(argv):
-    p = argparse.ArgumentParser(prog="status-publish", allow_abbrev=False, description="put the status page into one private issue")
+    p = argparse.ArgumentParser(prog="status-publish", allow_abbrev=False, description="put the status page into one private issue",
+                                formatter_class=argparse.RawDescriptionHelpFormatter,
+                                epilog="To list the recorded questions, the page needs DIRECTOR_QUESTIONS=1 in this\n"
+                                       "environment, and director-mcp on PATH or DIRECTOR_MCP set to its full path.\n"
+                                       "Without them the page says the list was not read.")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--file", help="publish this page instead of what dws status-page prints")
     g.add_argument("--clear", action="store_true", help="forget the failures and the stop")
