@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"fmt"
 	"net"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +41,7 @@ func announcingBroker(t *testing.T) (url string, dialled func() bool) {
 		}
 		defer c.Close()
 		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
-		fmt.Fprintf(c, `INFO {"server_id":"fake","version":"2.14.0","proto":1,"headers":true,"max_payload":1048576,"connect_urls":[%q]}`+"\r\n", second.Addr().String())
+		fmt.Fprintf(c, `INFO {"server_id":"fake","version":"2.14.0","proto":1,"headers":true,"max_payload":1048576,"nonce":"zz","connect_urls":[%q]}`+"\r\n", second.Addr().String())
 		in := bufio.NewScanner(c)
 		for in.Scan() {
 			if strings.TrimSpace(in.Text()) == "PING" {
@@ -86,6 +87,34 @@ func TestRefusedProbeIgnoresAnAnnouncedServer(t *testing.T) {
 	}
 	if dialled() {
 		t.Error("the probe connected to the announced server")
+	}
+}
+
+func TestDialObserverIgnoresAnAnnouncedServer(t *testing.T) {
+	seed := filepath.Join(t.TempDir(), "observer.nk")
+	newSeedFile(t, seed)
+	url, dialled := announcingBroker(t)
+	nc, _, err := dialObserver(&observerConfig{url: url, nkeyPath: seed})
+	if err == nil {
+		nc.Close()
+		t.Error("the refused login connected")
+	}
+	if dialled() {
+		t.Error("dialObserver connected to the announced server")
+	}
+}
+
+func TestDialHubIgnoresAnAnnouncedServer(t *testing.T) {
+	seed := filepath.Join(t.TempDir(), "admin.nk")
+	newSeedFile(t, seed)
+	url, dialled := announcingBroker(t)
+	nc, err := dialHub(hubCfg{adminURL: url}, seed, "", nil)
+	if err == nil {
+		nc.Close()
+		t.Error("the refused login connected")
+	}
+	if dialled() {
+		t.Error("dialHub connected to the announced server")
 	}
 }
 
