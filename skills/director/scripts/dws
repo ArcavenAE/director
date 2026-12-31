@@ -3941,9 +3941,8 @@ def highest_followup():
 
 
 def cmd_followup(a):
-    """add, close and list over $DIRECTOR_STATE/followups.jsonl. The ids are minted and checked under one lock,
-    A refusal before the write
-    begins writes nothing; a fault after it says that the row may have been written."""
+    """add, close and list over $DIRECTOR_STATE/followups.jsonl. The ids are minted and checked under one lock.
+    A refusal before the write begins writes nothing; a fault after it says that the row may have been written."""
     begun = None  # the id, from the moment its row may reach the file
     def read():
         try:
