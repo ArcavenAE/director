@@ -573,5 +573,27 @@ has "a deadline that is a time is shown in the user's zone" "Answer needed by: 2
 has "text around a time stays as written" "Re-check by: by 2026-11-19 22:00 EST at the latest" "$P"
 has "a card's expiry time is shown in the user's zone" "to be re-checked by 2026-11-12 22:00 EST." "$P"
 
+# --- near-time words and loose clock times beside a readable date -------------------------------------
+fresh near; : >"$DIRECTOR_STATE/features.toml"; snapshot 2026-11-12T11:00:00Z '["c-near"]'
+card c-near "c-near?" "2027-01-07, Friday at the latest"
+questions "[$(rq 1 'word before?' 'today 17:00; re-check 2027-01-07' ''),$(rq 2 'word after?' '' '2027-01-07, or today'),$(rq 3 'plain words?' '' 're-check 2027-01-07 after the release'),$(rq 4 'clock on the date?' '2027-01-07 17:00' ''),$(rq 5 'clock apart?' '' '2027-01-07, by 17:00'),$(rq 6 'inside a word?' '' '2027-01-07 once known')]" '[]'
+P="$root/near.md"; render "$P"
+same "a near time beside a date is due, in full" "**Due within two days**
+### project not recorded: word before?
+### project not recorded: word after?
+### project not recorded: clock apart?
+### project not recorded: c-near?
+**Not due within two days, or no date**" "$(starts "$P")"
+same "the rest keep their date and place" "**Not due within two days, or no date**
+project not recorded: plain words? (Q-3), re-check by 2027-01-07
+project not recorded: clock on the date? (Q-4), answer needed by 2027-01-07
+project not recorded: inside a word? (Q-6), re-check by 2027-01-07
+A question and its card can both be listed." "$(rest "$P")"
+has "the near time is shown" "Answer needed by: today 17:00; re-check 2027-01-07" "$P"
+same "each near-time line names its field" 'A near time stands beside the date in `reply_by`, so it is listed as due.
+A near time stands beside the date in `valid_until`, so it is listed as due.
+A near time stands beside the date in `valid_until`, so it is listed as due.
+A near time stands beside the date in `expiry`, so it is listed as due.' "$(grep '^A near time' "$P" || true)"
+
 echo "dws status-page: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]
