@@ -369,7 +369,7 @@ for f in later-time later-day; do
 moved_is "with a row, the row's time stays" carried "$P" "Last moved: 2026-11-09 10:00 CET"
 
 # --- a question waits since the time the record holds for it ---------------------------------------
-since_is() { local got; got="$(sed -n "/: ask $2\$/,/^Re-check by/p" "$3" | grep -E -m1 '^(Waiting since|Recorded):' || true)"
+since_is() { local got; got="$(sed -n "/: ask $2\$/,/^\$/p" "$3" | grep -E -m1 '^(Waiting since|Recorded):' || true)"
   if [[ "$got" == "$4" ]]; then ok "$1"; else bad "$1" "$got"; fi; }
 quiet_state waits 2026-11-12T11:00:00Z
 questions '[{"q":"Q-1","text":"ask 1","valid_until":"2026-11-12"},{"q":"Q-5","text":"ask 5","valid_until":"2026-11-12"},{"q":"Q-6","text":"ask 6","valid_until":"2026-11-12"},{"q":"Q-7","text":"ask 7","valid_until":"2026-11-12"},{"q":"Q-8","text":"ask 8","valid_until":"2026-11-12"},{"q":"Q-9","text":"ask 9","valid_until":"2026-11-12"},{"q":"Q-10","text":"ask 10","valid_until":"2026-11-12"},{"q":"Q-11","text":"ask 11","valid_until":"2026-11-12"}]' '[{"q":"Q-2","text":"ask 2","valid_until":"2026-11-12"},{"q":"Q-3","text":"ask 3","valid_until":"2026-11-12"},{"q":"Q-4","text":"ask 4","valid_until":"2026-11-12"}]'
