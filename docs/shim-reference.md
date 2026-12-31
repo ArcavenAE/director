@@ -409,7 +409,7 @@ times.
 
 The message is ordinary mail on any other seat, on an older director-mcp, when
 it is itself `automatic`, and when the answer cannot be sent (for one, the
-sender has no global presence row). An answer is tried once per id in a shim's
+sender has no global presence row). A refused answer (a cut-off one excepted, below) is tried once per id in a shim's
 life: after a failure the message is ordinary mail, and an answer that cannot be
 recorded is not sent again. A try cut off by its deadline is made again.
 `inbox_summary` shows `reach_tests_answered` (count, since, last sender) for
