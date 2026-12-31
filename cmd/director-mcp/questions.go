@@ -216,7 +216,8 @@ func (e qLine) after(reopened time.Time) bool {
 }
 
 // foldQuestions gives each row its state. The state depends on the set of events
-// and never on their order in the file.
+// and not on their order in the file, except that of two different lines with
+// one identity the first stands.
 func foldQuestions(b []byte) *qFold {
 	f := &qFold{}
 	evs, unreadable := parseQuestionLines(b)
@@ -410,30 +411,27 @@ func notConfirmed(op string, why error) error {
 
 func (s *qStore) path(name string) string { return filepath.Join(s.dir, name) }
 
-func (s *qStore) lock() (func(), error) {
+// lock takes the flock, and reports whether it made the directory.
+func (s *qStore) lock() (func(), bool, error) {
 	_, statErr := os.Stat(s.dir)
+	made := errors.Is(statErr, os.ErrNotExist)
 	if err := makeStateDir(s.dir); err != nil {
-		return nil, err
-	}
-	if errors.Is(statErr, os.ErrNotExist) {
-		if err := s.syncDir(filepath.Dir(s.dir)); err != nil {
-			return nil, err
-		}
+		return nil, false, err
 	}
 	f, err := os.OpenFile(s.path(questionsLock), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	deadline := time.Now().Add(s.lockWait)
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
-			return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
+			return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, made, nil
 		}
 		busy := errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN)
 		if !busy || time.Now().After(deadline) {
 			_ = f.Close()
-			return nil, fmt.Errorf("the lock %s is not free: %w", s.path(questionsLock), err)
+			return nil, false, fmt.Errorf("the lock %s is not free: %w", s.path(questionsLock), err)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -443,7 +441,7 @@ func (s *qStore) lock() (func(), error) {
 // The goroutine keeps the lock until it ends, so a stuck disk holds up this call
 // for that long and no longer, and no later call writes past it.
 func (s *qStore) commit(op string, fn func() (qResult, error)) (qResult, error) {
-	unlock, err := s.lock()
+	unlock, made, err := s.lock()
 	if err != nil {
 		return qResult{}, notConfirmed(op, err)
 	}
@@ -454,6 +452,12 @@ func (s *qStore) commit(op string, fn func() (qResult, error)) (qResult, error) 
 	ch := make(chan done, 1)
 	go func() {
 		defer unlock()
+		if made { // under the write limit: a stuck disk must not hold the call
+			if err := s.syncDir(filepath.Dir(s.dir)); err != nil {
+				ch <- done{err: err}
+				return
+			}
+		}
 		res, err := fn()
 		ch <- done{res, err}
 	}()
@@ -848,7 +852,15 @@ func (s *qStore) importRegister(path string) (qResult, error) {
 			if len(h.closedRows) > 1 {
 				res.ClosedAgain = append(res.ClosedAgain, h.q)
 			}
-			for _, c := range h.closedRows {
+			// Only rows after the last one already taken, in the register's order:
+			// an older line added above it must not come to stand.
+			from := 0
+			for i, c := range h.closedRows {
+				if closes[c.source] {
+					from = i + 1
+				}
+			}
+			for _, c := range h.closedRows[from:] {
 				if decided[h.q] || closes[c.source] {
 					continue
 				}

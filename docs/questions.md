@@ -138,7 +138,8 @@ line, in either of two shapes:
 It keeps the ids. A question with a `closed` row arrives closed, with that
 row's time, `ref` and `text` as its answer (`closed in the imported register`
 when that text is empty). A second `closed` row for an id is kept as a further
-decision, the later line standing, and the id is reported as
+decision, the later line standing; a line added to the register above one
+already imported is not taken and stays only there. In both cases the id is reported as
 `closed_more_than_once`. A question already decided with the tools keeps that
 decision. Every other one arrives open and
 `unchecked`, and `list` shows those apart until the question is revised or
