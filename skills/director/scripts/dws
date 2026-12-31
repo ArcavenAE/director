@@ -3836,7 +3836,8 @@ def cmd_status_page(a):
             f.write(text)
         os.replace(tmp, a.out)
     except BaseException:
-        os.unlink(tmp)  # this run made it
+        if os.path.exists(tmp):  # gone once the rename has happened
+            os.unlink(tmp)  # this run made it
         raise
 
 

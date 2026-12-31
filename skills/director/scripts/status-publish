@@ -15,10 +15,11 @@ no other variable changes the target, and the host is always github.com.
 The withholding list is one name per line; blank lines and lines that start with # are not names. A
 row is replaced when a listed name is found anywhere in it, so a row can be replaced that did not
 need to be. What is compared: the row as written and after each round of HTML character decoding,
-each also with tags, comments and link targets taken out. The list and the row are folded alike:
+each also with tags, comment marks and link targets taken out, and with whole comments taken out. The list and the row are folded alike:
 compatibility forms, case, spacing, control and invisible formatting characters, and the marks
-\\ * _ ~ ` [ ]. Both are compared a second time as letters and digits alone, so joined and punctuated
-forms are found, and a short name can be found inside other words. Not matched: another spelling or an alias, a name split across rows, and formatting
+\\ * _ ~ ` [ ]. A name with four or more letters and
+digits is compared a second time as those alone, so joined and punctuated forms are found. A row that
+nests character references more than eight deep stops the run. Not matched: another spelling or an alias, a name split across rows, and formatting
 beyond these in a page given with --file. The list stays on this host: it is never printed, stored or
 published. With no readable list, or an empty one, nothing is published. A page is taken only whole:
 a "Checked at" line, a made time that is a real date, and a last section with something in it.
@@ -43,6 +44,8 @@ FAILURES = os.path.join(STATE, "status-publish-failures.json")
 BODY_LIMIT = 65536  # GitHub's limit on an issue body, in characters
 RENEW_SECONDS = 3600
 STOP_AFTER = 3
+MAX_DECODINGS = 8  # rounds of HTML character decoding one row may need
+JOINED_MIN = 4  # the fewest letters and digits a name needs to be compared as those alone
 RETRY_SECONDS = 4 * 3600  # how long a stopped publisher waits between tries
 REPO = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*$")
 MADE = re.compile(r"^<!-- made: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) -->$", re.M)
@@ -58,6 +61,7 @@ SAID = re.compile(
     r"status-publish\.json( has no (repo|issue|gh|withhold)| cannot be read|: [A-Za-z/ ]+)|"
     r"the withholding list (cannot be read|is empty); nothing published|the page cannot be read|"
     r"the page is not whole; nothing published|that number is not an issue of that repository; nothing published|"
+    r"HTML character references are nested too deeply; nothing published|"
     r"another repository answered; nothing published|the repository is not PRIVATE; nothing published|"
     + UNFINISHED + "|the failure count cannot be read")
 
@@ -116,6 +120,8 @@ def decodings(text):
     """The text as written and after each round of HTML character decoding."""
     steps = [text]
     while html.unescape(steps[-1]) != steps[-1]:
+        if len(steps) > MAX_DECODINGS:  # each round keeps a copy, so the rounds are bounded
+            raise Failed("HTML character references are nested too deeply; nothing published")
         steps.append(html.unescape(steps[-1]))
     return steps
 
@@ -138,10 +144,11 @@ def held(text, names):
     views = []
     for step in decodings(text):
         bare = re.sub(r"\]\((?:[^()\s]|\([^()\s]*\))*(\s+\"[^\"]*\")?\)", "]", step)
-        views += [key(step), key(re.sub(r"<!--|-->|<[^<>]*>", "", bare))]
+        uncommented = re.sub(r"<!--.*?-->", "", bare, flags=re.S)
+        views += [key(step), key(re.sub(r"<!--|-->|<[^<>]*>", "", bare)), key(re.sub(r"<[^<>]*>", "", uncommented))]
     joined = [letters(v) for v in views]
     return (any(n in v for n in names for v in views)
-            or any(n in v for n in map(letters, names) if n for v in joined))
+            or any(n in v for n in map(letters, names) if len(n) >= JOINED_MIN for v in joined))
 
 
 def withheld(page, names):
