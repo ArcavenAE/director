@@ -61,6 +61,10 @@ an unreachable hub.
 | 2 | the arguments were refused | nothing |
 | 3 | no broker reachable at the address | nothing |
 
+With `--global` two of these mean more: 1 is that the local broker answered and
+the hub's presence rows could not be read, and 3 is that the local broker could
+not be connected for any reason.
+
 A read that failed once a broker answered is still exit status 1, as it was.
 A caller that must say "director is not present" and not "unreadable" tests for
 exit status 3. Before this contract a refused connection also exited 1; a caller
