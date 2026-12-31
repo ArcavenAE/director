@@ -38,6 +38,7 @@ case "$1 $2" in
   "pr view") verb=view ;;
   "pr list") verb=list ;;
   "repo view") verb=repo ;;
+  "api graphql") verb=graphql ;; # who ran each check, asked only when one failed
   api\ *check-suites*) verb=suites ;;
   api\ *) verb=commit ;; # the head commit read, repos/<r>/commits/<sha>
   *) echo "gh stub: unexpected call: $*" >&2; exit 97 ;;
@@ -650,6 +651,60 @@ grep -q "usage error" "$fx/out" && grep -q "PROCEED-KEEP-BRANCH" "$fx/out" && gr
   && grep -q "line never takes it for leave to delete" "$fx/out" \
   && ok "the usage text shows PROCEED, PROCEED-KEEP-BRANCH, STOP and usage error whole" \
   || bad "usage text" "$(cat "$fx/out")"
+
+# Only the newest run of a check is judged: same name, workflow and app.
+# run <conclusion|PENDING> <startedAt|-> [workflow|-] [app|-]
+run() {
+  local c="\"$1\"" st=COMPLETED t="\"$2\"" w="{\"workflow\":{\"databaseId\":${3:-1}}}" a="{\"databaseId\":${4:-7}}"
+  [[ "$1" != PENDING ]] || { c=null; st=IN_PROGRESS; }
+  [[ "$2" != - ]] || t=null
+  [[ "${3-}" != - ]] || w=null
+  [[ "${4-}" != - ]] || a=null
+  printf '{"__typename":"CheckRun","name":"label","status":"%s","conclusion":%s,"startedAt":%s,"checkSuite":{"app":%s,"workflowRun":%s}}' "$st" "$c" "$t" "$a" "$w"
+}
+runs() { # run-json...: the same runs in the PR view and in the identity reply
+  local IFS=,
+  fixture
+  view OPEN false CLEAN "[$SUCCESS_RUN,$*]" > "$fx/view.json"
+  printf '{"data":{"repository":{"object":{"oid":"abc1234def5678","statusCheckRollup":{"contexts":{"totalCount":%d,"nodes":[%s,%s]}}}}}}\n' \
+    "$(($# + 1))" "$SUCCESS_RUN" "$*" > "$fx/graphql.json"
+}
+T1=2026-09-28T10:01:00Z; T2=2026-09-28T10:06:00Z; T3=2026-09-28T10:23:00Z
+# A real case: one label check that failed once, then passed twice.
+runs "$(run FAILURE 2026-12-31T22:04:49Z)" "$(run SUCCESS 2026-12-31T22:09:58Z)" "$(run SUCCESS 2026-12-31T22:27:48Z)"
+expect_proceed "failed then passed twice on the same check: PROCEED"
+runs "$(run SUCCESS $T1)" "$(run FAILURE $T2)"
+expect_stop "the newest run failed: STOP" "label FAILURE"
+runs "$(run FAILURE $T1)" "$(run SUCCESS $T2)" "$(run FAILURE $T3)"
+expect_stop "passed, then the newest run failed: STOP" "label FAILURE"
+runs "$(run FAILURE $T1)" "$(run PENDING $T2)"
+expect_stop "the newest run is pending: STOP" "label IN_PROGRESS"
+runs "$(run FAILURE $T1)" "$(run SKIPPED $T2)"
+expect_stop "a later SKIPPED run does not clear a failure: STOP" "label FAILURE"
+runs "$(run FAILURE $T1 1)" "$(run SUCCESS $T2 2)"
+expect_stop "two workflows share a check name and one fails: STOP" "label FAILURE"
+runs "$(run FAILURE $T1 1 7)" "$(run SUCCESS $T2 1 8)"
+expect_stop "two apps share a check name and one fails: STOP" "label FAILURE"
+runs "$(run FAILURE -)" "$(run SUCCESS $T2)"
+expect_stop "the failed run has no time: STOP" "label FAILURE"
+runs "$(run FAILURE $T1)" "$(run SUCCESS -)"
+expect_stop "the passing run has no time: STOP" "label FAILURE"
+runs "$(run FAILURE $T1)" "$(run SUCCESS 'yesterday')"
+expect_stop "a time that cannot be compared: STOP" "label FAILURE"
+runs "$(run FAILURE $T2)" "$(run SUCCESS $T2)"
+expect_stop "a failure and a pass at the same time: STOP" "label FAILURE"
+runs "$(run FAILURE $T1 -)" "$(run SUCCESS $T2 -)"
+expect_stop "runs with no workflow: STOP" "label FAILURE"
+runs "$(run FAILURE $T1 1 -)" "$(run SUCCESS $T2 1 -)"
+expect_stop "runs with no app: STOP" "label FAILURE"
+runs "$(run FAILURE $T1)" "$(run SUCCESS $T2)"; echo 'not json' > "$fx/graphql.json"
+expect_stop "the identity reply is not JSON: STOP" "check identity"
+runs "$(run FAILURE $T1)" "$(run SUCCESS $T2)"; echo 1 > "$fx/graphql.rc"
+expect_stop "the identity read fails: STOP" "check identity"
+runs "$(run FAILURE $T1)" "$(run SUCCESS $T2)"; sed -i.orig 's/"totalCount":3/"totalCount":4/' "$fx/graphql.json"
+expect_stop "the identity reply does not list every check: STOP" "check identity"
+runs "$(run FAILURE $T1)" "$(run SUCCESS $T2)"; sed -i.orig 's/"oid":"abc1234def5678"/"oid":"0000000old"/' "$fx/graphql.json"
+expect_stop "the identity reply is for another commit: STOP" "check identity"
 
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]
