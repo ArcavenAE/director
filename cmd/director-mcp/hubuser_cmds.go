@@ -346,7 +346,7 @@ func dialHub(cfg hubCfg, seedPath, inboxPrefix string, onErr nats.ErrHandler) (*
 	if err != nil {
 		return nil, fmt.Errorf("cannot read the key %s: %v", seedPath, err)
 	}
-	opts := []nats.Option{opt, nats.Name("director-hub-user"), nats.Timeout(3 * time.Second), nats.MaxReconnects(0)}
+	opts := []nats.Option{opt, nats.Name("director-hub-user"), nats.Timeout(3 * time.Second), nats.MaxReconnects(0), nats.IgnoreDiscoveredServers()}
 	if inboxPrefix != "" {
 		opts = append(opts, nats.CustomInboxPrefix(inboxPrefix))
 	}

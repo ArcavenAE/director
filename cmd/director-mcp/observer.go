@@ -98,6 +98,7 @@ func dialObserver(cfg *observerConfig) (*nats.Conn, jetstream.JetStream, error) 
 		nats.CustomInboxPrefix(observerInboxPrefix),
 		nats.Timeout(observerConnectTimeout),
 		nats.MaxReconnects(0),
+		nats.IgnoreDiscoveredServers(),
 	}
 	if cfg.caPath != "" {
 		opts = append(opts, nats.RootCAs(cfg.caPath))
