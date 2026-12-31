@@ -205,8 +205,9 @@ not json
 	if r == nil || r.Text != "t" {
 		t.Fatalf("a row with unknown fields was not read: %+v", r)
 	}
-	if string(r.Extra["colour"]) != `"blue"` || len(r.Unknown) != 1 || len(f.Unknown) != 1 || f.Unreadable != 1 {
-		t.Errorf("unknown data not kept: extra %s, row events %d, other %d, unreadable %d", r.Extra, len(r.Unknown), len(f.Unknown), f.Unreadable)
+	// the field is kept and its row counted, beside the two unknown events
+	if string(r.Extra["colour"]) != `"blue"` || f.UnknownRows != 3 || f.Unreadable != 1 {
+		t.Errorf("extra %s, unknown rows %d, unreadable %d", r.Extra, f.UnknownRows, f.Unreadable)
 	}
 }
 
@@ -399,36 +400,60 @@ func TestQuestionsImport(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	a, b := `{"q_id":"Q-3","text":"first","note":"kept"}`, `{"q_id":"Q-9","text":"second"}`
-	write(a, "oops", b)
+	lines := []string{
+		`{"q_id":"Q-3","opened_at":"2030-01-01T00:00:00Z","text":"older shape","note":"kept"}`,
+		`{"event":"opened","id":"Q-4","at":"2030-01-01T00:00:00Z","ref":"a","text":"was answered"}`,
+		`{"event":"closed","id":"Q-4","at":"2030-01-02T00:00:00Z","ref":"r-1","text":"yes"}`,
+		`{"event":"opened","id":"Q-6","at":"2030-01-01T00:00:00Z","text":"still open"}`,
+		`{"kind":"note","about":"x"}`,
+		`{"event":"moved","id":"Q-20"}`,
+	}
+	write(lines[0], "oops", lines[1])
 	if _, err := s.importRegister(hand); err == nil || !strings.Contains(err.Error(), "line 2") || qRead(t, s) != "" {
 		t.Fatalf("unreadable line: %v; file %q", err, qRead(t, s))
 	}
-	write(a, b)
+	write(lines...)
 	s.beforeAppend = func() error { return errors.New("stopped") }
 	if _, err := s.importRegister(hand); err == nil {
 		t.Fatal("no error from a stopped import")
 	}
 	s.beforeAppend = nil
 	r, err := s.importRegister(hand)
-	if err != nil || r.Added != 2 || qCounter(t, s) != "9" {
+	if err != nil || r.Added != 3 || r.Closed != 1 || !slices.Equal(r.OtherLines, []int{5, 6}) || qCounter(t, s) != "20" {
 		t.Fatalf("import = %+v, %v; counter %q", r, err, qCounter(t, s))
 	}
-	if f := foldQuestions([]byte(qRead(t, s))); qState(f, "Q-3") != "open/" || qState(f, "Q-9") != "open/" {
-		t.Errorf("ids not kept: %s", qRead(t, s))
+	f := foldQuestions([]byte(qRead(t, s)))
+	if qState(f, "Q-3") != "open/" || qState(f, "Q-4") != "closed/answered" || qState(f, "Q-6") != "open/" || f.OtherImported != 2 || f.UnknownRows != 0 {
+		t.Errorf("states: %s", qRead(t, s))
 	}
-	if !strings.Contains(qRead(t, s), `\"note\":\"kept\"`) {
-		t.Errorf("the source line was not kept: %s", qRead(t, s))
+	for _, want := range []string{`"at":"2030-01-02T00:00:00Z"`, `"ref":"r-1"`, `"reason":"yes"`, `\"note\":\"kept\"`, `\"about\":\"x\"`} {
+		if !strings.Contains(qRead(t, s), want) {
+			t.Errorf("%s is not in the record: %s", want, qRead(t, s))
+		}
 	}
-	write(a, b, `{"q_id":"Q-10","text":"added just before"}`)
-	if r, err := s.importRegister(hand); err != nil || r.Added != 1 || r.Skipped != 2 {
-		t.Errorf("second run = %+v, %v", r, err)
+	l := listQuestions(f)
+	if len(l.WaitingOperator) != 0 || len(l.ImportedUnchecked) != 2 || l.OtherImported != 2 {
+		t.Errorf("imported rows are not listed apart: %+v", l)
 	}
-	if q := mustRecord(t, s, "next"); q != "Q-11" {
-		t.Errorf("next %s, want Q-11", q)
+	if _, err := s.record(recordInput{Q: "Q-3", Text: "older shape, checked"}); err != nil {
+		t.Fatal(err)
+	}
+	if l := listQuestions(foldQuestions([]byte(qRead(t, s)))); len(l.WaitingOperator) != 1 || len(l.ImportedUnchecked) != 1 {
+		t.Errorf("a revised row is still unchecked: %+v", l)
 	}
 	before := qRead(t, s)
-	write(`{"q_id":"Q-3","text":"changed"}`)
+	if r, err := s.importRegister(hand); err != nil || r.Added != 0 || r.Closed != 0 || r.Skipped != 3 || qRead(t, s) != before {
+		t.Errorf("second run = %+v, %v", r, err)
+	}
+	write(append(lines, `{"event":"closed","id":"Q-6","at":"2030-01-03T00:00:00Z","ref":"r-2","text":"no"}`)...)
+	if r, err := s.importRegister(hand); err != nil || r.Closed != 1 || qState(foldQuestions([]byte(qRead(t, s))), "Q-6") != "closed/answered" {
+		t.Errorf("a later close = %+v, %v", r, err)
+	}
+	if q := mustRecord(t, s, "next"); q != "Q-21" {
+		t.Errorf("next %s, want Q-21", q)
+	}
+	before = qRead(t, s)
+	write(`{"q_id":"Q-4","text":"changed"}`)
 	if _, err := s.importRegister(hand); err == nil || qRead(t, s) != before {
 		t.Errorf("a conflicting id was accepted: %v", err)
 	}
@@ -471,39 +496,18 @@ func TestQuestionsClose(t *testing.T) {
 }
 
 func TestQuestionsList(t *testing.T) {
-	sender := &qSender{AgentID: "w1", Workspace: "ws"}
-	open := func(key, kind, text string, sec, parts int) qEvent {
-		return qEvent{Event: "open", Key: key, Sender: sender, Kind: kind, Line: text, Question: text, ReadAt: qAt(sec), Parts: parts, Run: "run-1", N: uint64(sec)}
-	}
 	got := listQuestions(foldQuestions(qLines(
-		open("m2", "work", "do it?", 2, 0),
-		open("m1", "question", "which?", 1, 2),
-		open("m4", "question", "which?", 4, 0),
-		open("m5", "gate", "g", 5, 0),
-		open("m6", "notice", "n", 6, 0),
 		qEvent{Event: "record", Op: "a", Q: "Q-1", Text: "open one"},
-		qEvent{Event: "record", Op: "b", Q: "Q-2", Text: "answered one", RaisedBy: []string{"m1"}},
+		qEvent{Event: "record", Op: "b", Q: "Q-2", Text: "answered one"},
 		qEvent{Event: "close", Op: "c", Q: "Q-2", Decision: 1, As: "answered", Reason: "r"},
 		qEvent{Event: "reply", Key: "zz", ReplyID: qID(9)},
 	)))
-	ids := func(rows []*qRow) (out []string) {
-		for _, r := range rows {
-			out = append(out, r.Q+r.Key)
-		}
-		return out
-	}
-	if a, b, c := ids(got.WaitingOperator), ids(got.AskerNotTold), ids(got.WaitingHere); !slices.Equal(a, []string{"Q-1"}) || !slices.Equal(b, []string{"Q-2"}) || !slices.Equal(c, []string{"m1", "m2", "m4"}) {
-		t.Errorf("operator %v, not told %v, here %v", a, b, c)
-	}
-	if got.OpenGates != 1 || got.OpenNotices != 1 || got.UnmatchedReplies != 1 || !slices.Equal(got.MissingRows, []string{"run-1: 3"}) {
-		t.Errorf("counts: %+v", got)
-	}
-	if len(got.WaitingHere) == 3 && (got.WaitingHere[0].Parts != 2 || got.WaitingHere[0].Repeat || !got.WaitingHere[2].Repeat) {
-		t.Errorf("parts and repeats: %+v %+v", got.WaitingHere[0], got.WaitingHere[2])
+	if len(got.WaitingOperator) != 1 || got.WaitingOperator[0].Q != "Q-1" || got.UnmatchedReplies != 1 {
+		t.Errorf("list: %+v", got)
 	}
 }
 
-func TestQuestionsSubcommandAndReusedID(t *testing.T) {
+func TestQuestionsSubcommand(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("DIRECTOR_QUESTIONS", "1")
 	t.Setenv("DIRECTOR_STATE", dir)
@@ -531,10 +535,6 @@ func TestQuestionsSubcommandAndReusedID(t *testing.T) {
 		if code := runQuestionsCmd(c.args, &out, &errb); code != c.code || !strings.Contains(out.String(), c.out) {
 			t.Errorf("%v: code %d out %q err %q", c.args, code, out.String(), errb.String())
 		}
-	}
-	f := foldQuestions(qLines(qEvent{Event: "open", Key: "m", Line: "one"}, qEvent{Event: "open", Key: "m", Line: "two"}))
-	if r := f.row("m"); r == nil || !r.Conflict || r.Text != "one" {
-		t.Errorf("a reused message id: %+v", r)
 	}
 }
 

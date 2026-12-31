@@ -115,6 +115,7 @@ type qFold struct {
 	Unreadable       int
 	Unknown          []json.RawMessage
 	UnknownRows      int
+	OtherImported    int
 }
 
 func (f *qFold) row(id string) *qRow {
@@ -417,15 +418,17 @@ type closeInput struct {
 }
 
 type qResult struct {
-	Op        string `json:"op,omitempty"`
-	Q         string `json:"q,omitempty"`
-	Key       string `json:"key,omitempty"`
-	Decision  int    `json:"decision,omitempty"`
-	Unmatched bool   `json:"unmatched,omitempty"`
-	Added     int    `json:"added,omitempty"`
-	Skipped   int    `json:"skipped,omitempty"`
-	Counter   string `json:"counter,omitempty"`
-	Highest   string `json:"highest,omitempty"`
+	Op         string `json:"op,omitempty"`
+	Q          string `json:"q,omitempty"`
+	Key        string `json:"key,omitempty"`
+	Decision   int    `json:"decision,omitempty"`
+	Unmatched  bool   `json:"unmatched,omitempty"`
+	Added      int    `json:"added,omitempty"`
+	Skipped    int    `json:"skipped,omitempty"`
+	Closed     int    `json:"closed,omitempty"`
+	OtherLines []int  `json:"neither_shape_lines,omitempty"`
+	Counter    string `json:"counter,omitempty"`
+	Highest    string `json:"highest,omitempty"`
 }
 
 // notConfirmed is the answer when a write may or may not be on disk, or could
@@ -834,15 +837,17 @@ func (s *qStore) repair(to *int) (qResult, error) {
 }
 
 type qList struct {
-	WaitingOperator  []*qRow  `json:"waiting_on_operator"`
-	AskerNotTold     []*qRow  `json:"answered_asker_not_told"`
-	WaitingHere      []*qRow  `json:"waiting_on_this_seat"`
-	OpenGates        int      `json:"open_gates"`
-	OpenNotices      int      `json:"open_notices"`
-	UnmatchedReplies int      `json:"unmatched_replies"`
-	MissingRows      []string `json:"missing_rows"`
-	Unreadable       int      `json:"unreadable_lines"`
-	UnknownRows      int      `json:"unknown_rows"`
+	WaitingOperator   []*qRow  `json:"waiting_on_operator"`
+	AskerNotTold      []*qRow  `json:"answered_asker_not_told"`
+	WaitingHere       []*qRow  `json:"waiting_on_this_seat"`
+	OpenGates         int      `json:"open_gates"`
+	OpenNotices       int      `json:"open_notices"`
+	UnmatchedReplies  int      `json:"unmatched_replies"`
+	MissingRows       []string `json:"missing_rows"`
+	Unreadable        int      `json:"unreadable_lines"`
+	UnknownRows       int      `json:"unknown_rows"`
+	ImportedUnchecked []*qRow  `json:"imported_not_checked"`
+	OtherImported     int      `json:"imported_other_rows"`
 }
 
 func listQuestions(f *qFold) qList {
