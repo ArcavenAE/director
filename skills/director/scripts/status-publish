@@ -13,10 +13,15 @@ no other variable changes the target, and the host is always github.com.
   {"repo": "owner/name", "issue": 7, "gh": "/full/path/to/gh", "withhold": "/path/to/names"}
 
 The withholding list is one name per line; blank lines and lines that start with # are not names. A
-row is replaced when it holds a name anywhere in it, whatever its case, spacing or formatting, so a
-row can be replaced that did not need to be. Another spelling or an alias is not matched, nor is a
-name split across rows. The list stays on this host: it is never printed, stored or published. With
-no readable list, or an empty one, nothing is published.
+row is replaced when a listed name is found anywhere in it, so a row can be replaced that did not
+need to be. What is compared: the row as written and after each round of HTML character decoding,
+each also with tags, comments and link targets taken out. The list and the row are folded alike:
+compatibility forms, case, spacing, control and invisible formatting characters, and the marks
+\\ * _ ~ ` [ ]. Both are compared a second time as letters and digits alone, so joined and punctuated
+forms are found, and a short name can be found inside other words. Not matched: another spelling or an alias, a name split across rows, and formatting
+beyond these in a page given with --file. The list stays on this host: it is never printed, stored or
+published. With no readable list, or an empty one, nothing is published. A page is taken only whole:
+a "Checked at" line, a made time that is a real date, and a last section with something in it.
 
 It writes only to an issue of that repository, only when the repository answers PRIVATE just before
 the write, and when something other than the time changed, else at most once an hour to renew the
@@ -24,7 +29,7 @@ the write, and when something other than the time changed, else at most once an 
 the run. After three failures in a row it is stopped: it tries once every four hours, counted from
 the last try. A try that works resets the count; one that fails leaves it stopped, with the time of
 the first failure and the newest reason. Between tries it makes no GitHub call, says since when, why
-and when it tries next, and exits nonzero; --clear ends the stop at once. A count file that cannot
+and when it tries next, and exits nonzero; --clear ends the stop, once any run in progress has finished. A count file that cannot
 be read is a stop too, and its four hours run from the file's own time. One run works at a time.
 What gh prints on a failure is never shown or stored; only its exit number is.
 It never reads, prints or stores a token.
@@ -52,7 +57,7 @@ SAID = re.compile(
     r"dws status-page failed \(exit -?\d+\)|unexpected error \(\w+\)|the page is \d+ characters; GitHub takes \d+|"
     r"status-publish\.json( has no (repo|issue|gh|withhold)| cannot be read|: [A-Za-z/ ]+)|"
     r"the withholding list (cannot be read|is empty); nothing published|the page cannot be read|"
-    r"the page is missing its header lines; nothing published|that number is not an issue of that repository; nothing published|"
+    r"the page is not whole; nothing published|that number is not an issue of that repository; nothing published|"
     r"another repository answered; nothing published|the repository is not PRIVATE; nothing published|"
     + UNFINISHED + "|the failure count cannot be read")
 
@@ -94,10 +99,25 @@ def settings():
 
 
 def key(text):
-    """One form for a listed name and for the text it is looked for in."""
+    """One form for a listed name and for the text it is looked for in, with whitespace and control
+    characters treated as dws treats them."""
     text = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
-    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    text = " ".join(text.split())
+    text = "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf"))
     return " ".join(text.translate(MARKS).split())
+
+
+def letters(text):
+    """The letters and digits of a key alone."""
+    return "".join(c for c in text if c.isalnum())
+
+
+def decodings(text):
+    """The text as written and after each round of HTML character decoding."""
+    steps = [text]
+    while html.unescape(steps[-1]) != steps[-1]:
+        steps.append(html.unescape(steps[-1]))
+    return steps
 
 
 def withholding(path):
@@ -107,20 +127,21 @@ def withholding(path):
             lines = [line.strip() for line in f]
     except (OSError, ValueError):
         raise Failed("the withholding list cannot be read; nothing published")
-    names = [k for k in (key(x) for x in lines if not x.startswith("#")) if k]
+    names = list(dict.fromkeys(k for x in lines if not x.startswith("#") for k in map(key, decodings(x)) if k))
     if not names:  # a list emptied by accident must not publish everything
         raise Failed("the withholding list is empty; nothing published")
     return names
 
 
 def held(text, names):
-    """Whether a row holds a name, as written or as a reader of the rendered page sees it."""
-    while html.unescape(text) != text:
-        text = html.unescape(text)
-    seen = re.sub(r"\]\([^()\s]*(\s+\"[^\"]*\")?\)", "]", text)
-    seen = re.sub(r"<!--|-->|<[^<>]*>", "", seen)
-    views = (key(text), key(seen))
-    return any(n in v for n in names for v in views)
+    """Whether a row holds a name, in any of the forms compared."""
+    views = []
+    for step in decodings(text):
+        bare = re.sub(r"\]\((?:[^()\s]|\([^()\s]*\))*(\s+\"[^\"]*\")?\)", "]", step)
+        views += [key(step), key(re.sub(r"<!--|-->|<[^<>]*>", "", bare))]
+    joined = [letters(v) for v in views]
+    return (any(n in v for n in names for v in views)
+            or any(n in v for n in map(letters, names) if n for v in joined))
 
 
 def withheld(page, names):
@@ -164,6 +185,16 @@ def timeless(body):
             if not (x.startswith("Checked at ") or MADE.match(x))]
 
 
+def whole(page):
+    """A "Checked at" line, a made time that is a real date, and a last section that is not empty."""
+    made = MADE.search(page)
+    try:
+        stamp(made.group(1) if made else "")
+    except ValueError:
+        return False
+    return bool(re.search(r"^Checked at ", page, re.M) and re.search(r"^## Features\n\s*\S", page, re.M))
+
+
 def publish(source):
     repo, issue, gh, listed = settings()
     names = withholding(listed)
@@ -173,8 +204,8 @@ def publish(source):
                 page = f.read()
         except (OSError, ValueError):
             raise Failed("the page cannot be read")
-        if not (re.search(r"^Checked at ", page, re.M) and MADE.search(page)):
-            raise Failed("the page is missing its header lines; nothing published")
+        if not whole(page):
+            raise Failed("the page is not whole; nothing published")
         body = withheld(page, names)
         if len(body) > BODY_LIMIT:
             raise Failed(f"the page is {len(body)} characters; GitHub takes {BODY_LIMIT}")
