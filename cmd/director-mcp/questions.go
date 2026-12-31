@@ -383,17 +383,18 @@ type closeInput struct {
 }
 
 type qResult struct {
-	Op         string `json:"op,omitempty"`
-	Q          string `json:"q,omitempty"`
-	Key        string `json:"key,omitempty"`
-	Decision   int    `json:"decision,omitempty"`
-	Unmatched  bool   `json:"unmatched,omitempty"`
-	Added      int    `json:"added,omitempty"`
-	Skipped    int    `json:"skipped,omitempty"`
-	Closed     int    `json:"closed,omitempty"`
-	OtherLines []int  `json:"neither_shape_lines,omitempty"`
-	Counter    string `json:"counter,omitempty"`
-	Highest    string `json:"highest,omitempty"`
+	Op          string   `json:"op,omitempty"`
+	Q           string   `json:"q,omitempty"`
+	Key         string   `json:"key,omitempty"`
+	Decision    int      `json:"decision,omitempty"`
+	Unmatched   bool     `json:"unmatched,omitempty"`
+	Added       int      `json:"added,omitempty"`
+	Skipped     int      `json:"skipped,omitempty"`
+	Closed      int      `json:"closed,omitempty"`
+	OtherLines  []int    `json:"neither_shape_lines,omitempty"`
+	ClosedAgain []string `json:"closed_more_than_once,omitempty"`
+	Counter     string   `json:"counter,omitempty"`
+	Highest     string   `json:"highest,omitempty"`
 }
 
 // notConfirmed is the answer when a write may or may not be on disk, or could

@@ -601,3 +601,169 @@ not json
 		t.Errorf("unknown %d/%d, unreadable %d, state %s", f.UnknownRows, l.UnknownRows, l.Unreadable, qState(f, "Q-1"))
 	}
 }
+
+func qImport(t *testing.T, s *qStore, lines ...string) (qResult, error) {
+	t.Helper()
+	p := filepath.Join(s.dir, "hand.jsonl")
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return s.importRegister(p)
+}
+
+func TestQuestionsImportClosedRows(t *testing.T) {
+	closed := func(at, text string) string {
+		return `{"event":"closed","id":"Q-1","at":"` + at + `","ref":"r","text":"` + text + `"}`
+	}
+	t.Run("a closed row alone cannot close another question", func(t *testing.T) {
+		s := testQStore(t)
+		mustRecord(t, s, "mine")
+		if _, err := qImport(t, s, closed("2030-01-01T00:00:00Z", "theirs")); err == nil || strings.Contains(qRead(t, s), `"event":"close"`) {
+			t.Errorf("imported over another question: %v", err)
+		}
+	})
+	t.Run("two closed rows are both kept and reported", func(t *testing.T) {
+		s := testQStore(t)
+		a, b := closed("2030-01-02T02:00:00+02:00", "first"), closed("2030-01-03T00:00:00Z", "second")
+		r, err := qImport(t, s, a, b)
+		if err != nil || r.Closed != 2 || !slices.Equal(r.ClosedAgain, []string{"Q-1"}) {
+			t.Fatalf("import = %+v, %v", r, err)
+		}
+		file := qRead(t, s)
+		for _, want := range []string{`"reason":"first"`, `"reason":"second"`, `"at":"2030-01-02T00:00:00Z"`} {
+			if !strings.Contains(file, want) {
+				t.Errorf("%s missing: %s", want, file)
+			}
+		}
+		if r, err := qImport(t, s, a, b); err != nil || r.Closed != 0 || qRead(t, s) != file {
+			t.Errorf("repeat = %+v, %v", r, err)
+		}
+		if r, err := qImport(t, s, a, b, closed("2030-01-04T00:00:00Z", "third")); err != nil || r.Closed != 1 || !strings.Contains(qRead(t, s), `"decision":3`) {
+			t.Errorf("a later closed row = %+v, %v", r, err)
+		}
+	})
+	t.Run("a register with no numbered row lets numbering start", func(t *testing.T) {
+		for _, line := range []string{`{"kind":"note"}`, ""} {
+			s := testQStore(t)
+			p := filepath.Join(s.dir, handRegisterFile)
+			if err := os.WriteFile(p, []byte(line+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.importRegister(p); err != nil {
+				t.Fatalf("%q: %v", line, err)
+			}
+			if r, err := s.record(recordInput{Text: "a"}); err != nil || r.Q != "Q-1" {
+				t.Errorf("%q: record = %+v, %v", line, r, err)
+			}
+		}
+	})
+	t.Run("a reopened import is not unchecked again", func(t *testing.T) {
+		s := testQStore(t)
+		if _, err := qImport(t, s, `{"q_id":"Q-2","text":"t"}`); err != nil {
+			t.Fatal(err)
+		}
+		for _, in := range []closeInput{{Q: "Q-2", As: "answered", Reason: "r"}, {Q: "Q-2", Reopen: true, Reason: "again"}} {
+			if _, err := s.closeRow(in); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if l := listQuestions(foldQuestions([]byte(qRead(t, s)))); len(l.WaitingOperator) != 1 || len(l.ImportedUnchecked) != 0 {
+			t.Errorf("list: %+v", l)
+		}
+	})
+}
+
+func TestQuestionsDurable(t *testing.T) {
+	s := testQStore(t)
+	var synced []string
+	s.syncFile = func(f *os.File) error {
+		name := filepath.Base(f.Name())
+		if f.Name() == s.dir {
+			name = "dir"
+		}
+		synced = append(synced, name)
+		return f.Sync()
+	}
+	mustRecord(t, s, "a")
+	want := []string{questionsCounter + ".tmp", "dir", questionsFile, "dir"}
+	if !slices.Equal(synced, want) {
+		t.Errorf("first record synced %v, want %v", synced, want)
+	}
+}
+
+func TestQuestionsFoldOrder(t *testing.T) {
+	open := qEvent{Event: "open", Key: "m", Sender: &qSender{AgentID: "w"}}
+	cl := func(n, at int) qEvent {
+		return qEvent{Event: "close", Op: fmt.Sprint("c", n), Key: "m", Decision: n, As: "answered", At: qAt(at)}
+	}
+	re := func(n, at int) qEvent {
+		return qEvent{Event: "reopen", Op: fmt.Sprint("r", n), Key: "m", Decision: n, At: qAt(at)}
+	}
+	// the clock is set back between two reopens: the later decision gives the cut-off
+	f := foldQuestions(qLines(open, cl(1, 1), re(2, 10), cl(3, 11), re(4, 5), qEvent{Event: "reply", Key: "m", ReplyID: qID(7), Performative: "INFORM"}))
+	if got := qState(f, "m"); got != "answered/" {
+		t.Errorf("reopen cut-off: %s", got)
+	}
+	cancel := func(at int) qEvent {
+		return qEvent{Event: "cancel", Key: "m", CancelID: "x", Sender: &qSender{AgentID: "w"}, ReadAt: qAt(at)}
+	}
+	for _, evs := range [][]qEvent{{open, cl(1, 3), re(2, 5), cancel(2), cancel(6)}, {open, cl(1, 3), re(2, 5), cancel(6), cancel(2)}} {
+		if got := qState(foldQuestions(qLines(evs...)), "m"); got != "withdrawn/" {
+			t.Errorf("one cancel id read twice: %s", got)
+		}
+	}
+	if f := foldQuestions([]byte("null\n[1]\n")); f.Unreadable != 2 || f.UnknownRows != 0 {
+		t.Errorf("lines that are no object: %d unreadable, %d unknown", f.Unreadable, f.UnknownRows)
+	}
+}
+
+func TestQuestionsRepeats(t *testing.T) {
+	s := testQStore(t)
+	in := recordInput{Op: "o", Text: "t", Options: []string{"a"}, Ask: "i"}
+	if _, err := s.record(in); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*recordInput){
+		"options": func(r *recordInput) { r.Options = []string{"b"} }, "ask": func(r *recordInput) { r.Ask = "" },
+		"recommend": func(r *recordInput) { r.Recommend = "a" }, "raised_by": func(r *recordInput) { r.RaisedBy = []string{"m"} },
+	} {
+		c := in
+		change(&c)
+		if _, err := s.record(c); err == nil {
+			t.Errorf("same op with other %s was accepted", name)
+		}
+	}
+	if _, err := s.record(recordInput{Op: "v", Q: "Q-1", Text: "u"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.record(recordInput{Op: "v", Text: "u"}); err == nil {
+		t.Error("a revise op repeated without its q was accepted")
+	}
+	cl := closeInput{Op: "c", Q: "Q-1", As: "director", Reason: "r", Ref: "x", Basis: "b"}
+	if _, err := s.closeRow(cl); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []closeInput{{Op: "c", Q: "Q-1", As: "director", Reason: "r", Ref: "y", Basis: "b"}, {Op: "c", Q: "Q-1", As: "director", Reason: "r", Ref: "x", Basis: "z"}} {
+		if _, err := s.closeRow(c); err == nil {
+			t.Errorf("same op with other ref or basis was accepted: %+v", c)
+		}
+	}
+	n := 9
+	for range 2 {
+		if _, err := s.repair(&n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Count(qRead(t, s), `"event":"baseline"`); got != 1 {
+		t.Errorf("%d baseline rows after a repeated repair", got)
+	}
+	s.syncFile = func(*os.File) error { return errors.New("disk") }
+	_, ierr := qImport(t, s, `{"q_id":"Q-20","text":"t"}`)
+	n = 30
+	_, rerr := s.repair(&n)
+	for _, err := range []error{ierr, rerr} {
+		if err == nil || !strings.Contains(err.Error(), "run the same command again") || strings.Contains(err.Error(), "with op") {
+			t.Errorf("import or repair not confirmed: %v", err)
+		}
+	}
+}
