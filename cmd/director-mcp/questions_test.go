@@ -678,16 +678,25 @@ func TestQuestionsDurable(t *testing.T) {
 	var synced []string
 	s.syncFile = func(f *os.File) error {
 		name := filepath.Base(f.Name())
-		if f.Name() == s.dir {
+		switch f.Name() {
+		case s.dir:
 			name = "dir"
+		case filepath.Dir(s.dir):
+			name = "parent"
 		}
 		synced = append(synced, name)
 		return f.Sync()
 	}
 	mustRecord(t, s, "a")
-	want := []string{questionsCounter + ".tmp", "dir", questionsFile, "dir"}
+	// the parent is synced only while the file holds no row
+	want := []string{"parent", questionsCounter + ".tmp", "dir", questionsFile, "dir"}
 	if !slices.Equal(synced, want) {
 		t.Errorf("first record synced %v, want %v", synced, want)
+	}
+	synced = nil
+	mustRecord(t, s, "b")
+	if slices.Contains(synced, "parent") {
+		t.Errorf("a later record synced the parent: %v", synced)
 	}
 }
 
