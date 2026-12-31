@@ -3831,6 +3831,7 @@ def status_entry(feature, rows, t_now):
 
 PHONE_ALERT_UNKNOWN = "Phone alert: not known"
 RUN_OUTCOMES = ("succeeded", "failed", "cancelled")
+PHONE_ALERT_AHEAD = datetime.timedelta(minutes=5)  # how far marvel's host may run ahead of this one
 
 
 def phone_alert_row(table):
@@ -3894,7 +3895,7 @@ def phone_alert_line(t_now):
         return PHONE_ALERT_UNKNOWN
     ran = runs[0][1]
     age = instant(t_now) - ran
-    if age < datetime.timedelta(0):
+    if age < -PHONE_ALERT_AHEAD:
         return PHONE_ALERT_UNKNOWN
     if age > datetime.timedelta(days=1):
         return f"Phone alert: stale, last good run {at(ran)}"
