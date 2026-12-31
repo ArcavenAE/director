@@ -139,7 +139,8 @@ class WatchCase(unittest.TestCase):
                    LOGIN_EXPIRY_STATE=os.path.join(self.dir, "le"))
         r = subprocess.run([sys.executable, os.path.join(HERE, "login-expiry"), "--expiry"],
                            env=env, capture_output=True, text=True, timeout=60)
-        self.assertEqual((r.returncode, r.stdout), (0, "2027-02-01T00:00:00Z\n"))
+        self.assertEqual((r.returncode, r.stdout), (0, "2027-02-01T00:00:00Z\n"),
+                         "login-expiry --expiry must print the time alone and exit 0")
         with open(claude, "w") as fh:
             fh.write("#!/bin/sh\necho not-json a@example.com\n")
         r = subprocess.run([sys.executable, os.path.join(HERE, "login-expiry"), "--expiry"],
@@ -169,6 +170,13 @@ class WatchCase(unittest.TestCase):
                 self.assertTrue(got, "no reading recorded")
                 self.assertEqual(got[-1]["observation"], want)
 
+    def test_a_reader_that_cannot_see_fails_the_run(self):
+        for kw in ({"rc": 2}, {"rc": 3}, {"rc": 1, "err": "authorization violation"}):
+            self.bus(**kw)
+            self.assertEqual(self.tick().returncode, 1, "a blind reader must not exit 0: %r" % kw)
+        self.bus("live")
+        self.assertEqual(self.tick().returncode, 0)
+
     def test_stalled_pushes_once_after_thirty_observed_minutes(self):
         self.bus("stalled")  # the bus program runs and the row is fresh
         self.ticks(6)  # first sight plus 25 minutes
@@ -185,7 +193,8 @@ class WatchCase(unittest.TestCase):
         self.ticks(10)
         self.bus("live")
         self.ticks(3)
-        self.assertEqual(len(self.pushed()), 2, self.pushed())
+        self.assertEqual(len(self.pushed()), 2,
+                         "one push for the event and one for the recovery: %r" % self.pushed())
         self.assertIn("reading its mail again", self.pushed()[1])
 
     def test_short_stall_and_unknown_push_nothing(self):
@@ -217,7 +226,8 @@ class WatchCase(unittest.TestCase):
         self.tick()
         self.tick(minutes=180)  # the host slept
         self.assertEqual(self.pushed(), [], "a wake rang the phone")
-        self.assertIn("gap", [r.get("observation") for r in self.readings()])
+        self.assertIn("gap", [r.get("observation") for r in self.readings()],
+                      "a sleep must be recorded as a gap")
         self.ticks(2)
         self.assertEqual(self.pushed(), [], "slept time was counted")
         self.ticks(1)
@@ -229,7 +239,7 @@ class WatchCase(unittest.TestCase):
         self.ticks(6)
         r = self.tick()
         self.assertNotEqual(r.returncode, 0, "a failed push must not exit 0")
-        self.assertIn("push failed", r.stderr)
+        self.assertIn("push failed", r.stderr, "a failed push must be said on stderr")
         self.assertIn("push-failed", [x.get("observation") for x in self.readings()])
         self.srv.fail = False
         self.ticks(3)
