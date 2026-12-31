@@ -490,7 +490,7 @@ moved_is "a feature that names no row is not marked" names-none "$P" "Last moved
 # Today is 2026-11-12 in Europe/Paris, so "within two days" ends with 2026-11-14 there.
 waiting() { sed -n '/^## Waiting for you$/,/^## Features$/p' "$1" | sed '1d;$d' | grep -v '^$' || true; }
 starts() { waiting "$1" | grep -E '^(\*\*|### )' || true; }
-rest() { waiting "$1" | sed -n '/^\*\*Not due within two days\*\*$/,$p'; }
+rest() { waiting "$1" | sed -n '/^\*\*Not due within two days, or no date\*\*$/,$p'; }
 same() { if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1" "want: $2 | got: $3"; fi; }
 fresh due; : >"$DIRECTOR_STATE/features.toml"
 card c-far "Far card?" 2026-11-25
@@ -500,50 +500,61 @@ dq() { printf '{"q":"Q-%s","text":"%s","valid_until":"%s"}' "$1" "$2" "$3"; }
 questions "[$(dq 1 'thirtieth?' 2026-11-30),$(dq 2 'two dates?' 'by 2026-12-05, or sooner 2026-11-13'),$(dq 3 'overdue?' 2026-11-01),$(dq 4 'last minute of day two?' 2026-11-14T22:59:00Z),$(dq 5 'first minute of day three?' 2026-11-14T23:00:00Z),{\"q\":\"Q-6\",\"text\":\"no date?\"},$(dq 7 'bad date?' 'when it lands, or 2026-13-40'),{\"q\":\"Q-8\",\"text\":\"first line?\\nsecond line\",\"valid_until\":\"2026-11-20\",\"project\":\"photo app\",\"feature\":\"sync\"}]" '[]'
 P="$root/due.md"; render "$P"
 same "due entries come first, earliest first, then the rest" "**Due within two days**
+### project not recorded: bad date?
 ### project not recorded: overdue?
 ### project not recorded: Due card?
 ### project not recorded: two dates?
 ### project not recorded: last minute of day two?
-**Not due within two days**" "$(starts "$P")"
-same "the rest is one line each, earliest first, undated last" "**Not due within two days**
+**Not due within two days, or no date**" "$(starts "$P")"
+same "the rest is one line each, earliest first, undated last" "**Not due within two days, or no date**
 project not recorded: first minute of day three? (Q-5), re-check by 2026-11-15
 photo app / sync: first line? (Q-8), re-check by 2026-11-20
 project not recorded: Far card? (Desk card c-far), re-check by 2026-11-25
 project not recorded: thirtieth? (Q-1), re-check by 2026-11-30
 project not recorded: no date? (Q-6), no re-check date recorded
-project not recorded: bad date? (Q-7), no readable re-check date (recorded: when it lands, or 2026-13-40)
 A question and its card can both be listed." "$(rest "$P")"
 has "a due question is in full" "Re-check by: by 2026-12-05, or sooner 2026-11-13" "$P"
 has "every decision is still counted" "Recorded decisions waiting: 10." "$P"
 if grep -B1 -F '(Q-8), re-check by' "$P" | head -1 | grep -qx ''; then ok "one-line entries are blank-line blocks"; else bad "one-line entries are blank-line blocks"; fi
 snapshot 2026-11-12T11:00:00Z '[]'; questions '[{"q":"Q-6","text":"no date?"}]' '[]'
 P="$root/nothing-due.md"; render "$P"
-same "with nothing due there is no empty heading" "**Not due within two days**
+same "with nothing due there is no empty heading" "**Not due within two days, or no date**
 project not recorded: no date? (Q-6), no re-check date recorded" "$(waiting "$P")"
 questions '[]' '[]'; P="$root/none-due.md"; render "$P"
 same "with no decision there is no heading at all" "None." "$(waiting "$P")"
 
-for e in c-bad:someday c-none:; do card "${e%%:*}" "${e%%:*}?" "${e#*:}"; done
-snapshot 2026-11-12T11:00:00Z '["c-bad","c-none"]'; P="$root/cards-undated.md"; render "$P"
-has "a card with an unreadable date stays listed" "c-bad? (Desk card c-bad), no readable re-check date (recorded: someday)" "$P"
-has "a card with no date stays listed" "c-none? (Desk card c-none), no re-check date recorded" "$P"
+# --- a date that cannot be read is never put down the page --------------------------------------------
+fresh unread; : >"$DIRECTOR_STATE/features.toml"
+card c-bad "c-bad?" someday; card c-none "c-none?" ""
+snapshot 2026-11-12T11:00:00Z '["c-bad","c-none"]'
+questions "[$(rq 1 'words alone?' 'today 17:00' ''),$(rq 2 'words beside a date?' 'tomorrow' '2027-01-07; someone re-checks it then'),$(rq 3 'a date beside words?' 2027-01-07 '2 January 2027'),$(rq 4 'nothing at all?' '' ''),$(rq 5 'see [here](https://example.test/a) *now*' '' 2027-02-01)]" '[]'
+P="$root/unread.md"; render "$P"
+same "unreadable dates are among the due, in full" "**Due within two days**
+### project not recorded: words alone?
+### project not recorded: words beside a date?
+### project not recorded: a date beside words?
+### project not recorded: c-bad?
+**Not due within two days, or no date**" "$(starts "$P")"
+same "each warning names its field" 'No readable date in `reply_by`, so it is listed as due.
+No readable date in `reply_by`, so it is listed as due.
+No readable date in `valid_until`, so it is listed as due.
+No readable date in `expiry`, so it is listed as due.' "$(grep '^No readable date' "$P" || true)"
+has "the unreadable deadline is still shown" "Answer needed by: tomorrow" "$P"
+has "a card with no date stays in the lower list" "c-none? (Desk card c-none), no re-check date recorded" "$P"
+has "markdown in a one-line entry is not live" 'see \[here\](https:' "$P"
 
-# --- the answer deadline, and the forms a date comes in ----------------------------------------------
-fresh replyby; : >"$DIRECTOR_STATE/features.toml"; snapshot 2026-11-12T11:00:00Z '[]'
-rq() { printf '{"q":"Q-%s","text":"%s","reply_by":"%s","valid_until":"%s"}' "$@"; }
-questions "[$(rq 1 'due by the deadline?' 2026-11-13 2026-11-25),$(rq 2 'due by the re-check?' 2026-11-25 2026-11-14),$(rq 3 'later, by the deadline?' 2026-11-18 2026-11-21),$(rq 4 'no seconds?' '' 2026-11-14T23:30Z),$(rq 5 'no seconds, spaced?' '2026-11-14 23:30Z' ''),$(rq 6 'said in words?' '' '2026-11-13; someone re-checks it then')]" '[]'
-P="$root/replyby.md"; render "$P"
-same "the earlier of the two dates places a question" "**Due within two days**
-### project not recorded: due by the deadline?
-### project not recorded: said in words?
-### project not recorded: due by the re-check?
-**Not due within two days**" "$(starts "$P")"
-same "a time without seconds is a time, and the line names the date that placed it" "**Not due within two days**
-project not recorded: no seconds? (Q-4), re-check by 2026-11-15
-project not recorded: no seconds, spaced? (Q-5), answer needed by 2026-11-15
-project not recorded: later, by the deadline? (Q-3), answer needed by 2026-11-18" "$(rest "$P")"
-same "a full entry shows the deadline above the re-check date" "Answer needed by: 2026-11-13
-Re-check by: 2026-11-25" "$(waiting "$P" | grep -A1 -m1 '^Answer needed by:')"
+# --- times are shown in the zone that placed them ------------------------------------------------------
+fresh west; printf '%s\n' 'schema_version = 1' 'time_zone = "America/New_York"' >"$DIRECTOR_STATE/operating-profile.toml"
+: >"$DIRECTOR_STATE/features.toml"; snapshot 2026-11-12T11:00:00Z '["c-west"]'; card c-west "c-west?" 2026-11-13T03:00:00Z
+questions "[$(rq 1 'evening of day two?' '2026-11-15T02:00Z' 'by 2026-11-20 03:00:00Z at the latest'),$(rq 2 'day three?' '' 2026-11-15T06:00:00Z)]" '[]'
+P="$root/west.md"; render "$P"
+same "west of UTC the user's day places a question" "**Due within two days**
+### project not recorded: c-west?
+### project not recorded: evening of day two?
+**Not due within two days, or no date**" "$(starts "$P")"
+has "a deadline that is a time is shown in the user's zone" "Answer needed by: 2026-11-14 21:00 EST" "$P"
+has "text around a time stays as written" "Re-check by: by 2026-11-19 22:00 EST at the latest" "$P"
+has "a card's expiry time is shown in the user's zone" "to be re-checked by 2026-11-12 22:00 EST." "$P"
 
 echo "dws status-page: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]
