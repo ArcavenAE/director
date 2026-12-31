@@ -1059,3 +1059,65 @@ func TestTheKeptRolePlanIsDroppedBesideALiveSeat(t *testing.T) {
 		t.Errorf("the role plan is kept while another seat of the role is live")
 	}
 }
+
+// keysKV answers the presence listing as the test says.
+type keysKV struct {
+	jetstream.KeyValue
+	keys func(context.Context) ([]string, error)
+}
+
+func (k keysKV) Keys(ctx context.Context, _ ...jetstream.WatchOpt) ([]string, error) {
+	return k.keys(ctx)
+}
+
+func failedKeys(context.Context) ([]string, error) { return nil, errors.New("no answer") }
+
+func TestAFailedPresenceReadDropsNoOpenSource(t *testing.T) {
+	r := newAdoptRig(t)
+	r.departed(1)
+	b := r.bare(adoptB)
+	for i := 0; i <= lineageEmptyReads; i++ {
+		b.adoptTick(r.ctx, nil)
+	}
+	if len(b.inheritSources()) != 1 {
+		t.Fatalf("setup: %d sources", len(b.inheritSources()))
+	}
+	b.kv = keysKV{b.kv, failedKeys}
+	b.adoptTick(r.ctx, nil)
+	var res batchResult
+	b.drainInherited(r.ctx, 10, &res)
+	if len(res.Items) != 1 {
+		t.Errorf("read %d after a failed presence read, want the 1 taken over", len(res.Items))
+	}
+}
+
+func TestAPresenceReadThatTimesOutTakesNothingFromALiveSeat(t *testing.T) {
+	r := newAdoptRig(t)
+	r.seat(adoptA, "supervisor", "", "")
+	r.send(lineInbox(adoptA), "own", 1, 1)
+	b := r.bare(adoptB)
+	// As the client library does when the call's time ends: no keys, no
+	// error worth the name.
+	b.kv = keysKV{b.kv, func(ctx context.Context) ([]string, error) {
+		<-ctx.Done()
+		return nil, jetstream.ErrNoKeysFound
+	}}
+	for i := 0; i <= lineageEmptyReads; i++ {
+		b.adoptTick(r.ctx, nil)
+	}
+	if n := len(b.inheritSources()); n != 0 {
+		t.Errorf("%d source(s) taken from a live seat", n)
+	}
+}
+
+func TestAFailedPresenceReadOnTheLastBeatSaysSo(t *testing.T) {
+	r := newAdoptRig(t)
+	r.departed(1)
+	b := r.bare(adoptB)
+	b.adopt.ticks = adoptTicks - 1
+	b.kv = keysKV{b.kv, failedKeys}
+	b.adoptTick(r.ctx, nil)
+	if lines := strings.Join(b.startLinesCopy(), "\n"); !strings.Contains(lines, "the takeover ended without") {
+		t.Errorf("start lines %q do not say the takeover ended", lines)
+	}
+}
