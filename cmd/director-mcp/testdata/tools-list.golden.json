@@ -25,6 +25,10 @@
             "description": "one of INFORM REQUEST AGREE REFUSE FAILURE CFP PROPOSE ACCEPT-PROPOSAL REJECT-PROPOSAL CANCEL QUERY NOT-UNDERSTOOD",
             "type": "string"
           },
+          "reach_test": {
+            "description": "optional, REQUEST or QUERY only. Marks a test of whether the bus reaches the director: the director's director-mcp answers it automatically and NOBODY READS THE TEXT, so never put a request in it.",
+            "type": "boolean"
+          },
           "refs": {
             "description": "pointers: bd:, finding:, file:, url:, pr:",
             "items": {

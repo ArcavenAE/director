@@ -144,6 +144,10 @@ globalTier.sweepForeign	Msg.Nak	4	GLOBAL_TO_<own>
 globalTier.watchScan	KeyValue.Get	2	bucket GLOBAL_PRESENCE
 globalTier.watchScan	KeyValue.Keys	1	bucket GLOBAL_PRESENCE
 globalTier.writePresenceWith	KeyValue.Put	1	bucket GLOBAL_PRESENCE
+globalTier.dropForeign	Msg.Ack	1	GLOBAL_TO_<own>
+reachResponder.tick	Consumer.FetchNoWait	1	GLOBAL_TO_<own>
+reachResponder.tick	Msg.DoubleAck	1	GLOBAL_TO_<own>
+reachResponder.tick	Msg.Nak	1	GLOBAL_TO_<own>
 handledState.ack	Msg.DoubleAck	1	AGENT_INBOX, GLOBAL_TO_<own>
 handledState.reject	Msg.Term	1	AGENT_INBOX, GLOBAL_TO_<own>
 handledState.startKeepalive	Msg.InProgress	1	AGENT_INBOX, GLOBAL_TO_<own>

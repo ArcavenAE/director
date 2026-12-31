@@ -319,8 +319,11 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 // for a message that does not decode, nothing is left out. The decision is
 // forFilter.decideOff, the one dropForeign and the cue's count act on.
 func (g *globalTier) leaveOutForeign(ctx context.Context, items []summaryItem) ([]summaryItem, int) {
-	if g == nil || g.forFilter == nil {
+	if g == nil {
 		return items, 0
+	}
+	if g.forFilter == nil {
+		return g.leaveOutReach(items) // the director runs no FOR filter
 	}
 	kept := make([]summaryItem, 0, len(items))
 	// One deadline for every notice the list sends. A bus that is slow to acknowledge

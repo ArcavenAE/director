@@ -709,6 +709,13 @@ func rosterOnce(read func(context.Context) ([]map[string]any, error)) func(conte
 // reports true, so a message proven foreign is never delivered; the broker
 // redelivers it and it is dropped again.
 func (g *globalTier) dropForeign(ctx context.Context, m jetstream.Msg, e *Envelope, seq uint64) bool {
+	// A reach test this seat answers is acked here, on the same paths.
+	if g.reach.answer(ctx, g, e) {
+		_ = m.Ack()
+		g.noteAcked(seq)
+		g.forDrops.Add(1)
+		return true
+	}
 	if g.forFilter == nil {
 		return false
 	}

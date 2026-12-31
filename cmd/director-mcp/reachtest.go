@@ -1,0 +1,251 @@
+package main
+
+// The reach test: a seat marks a message reach_test to learn that the bus and
+// the director's director-mcp work. The director's shim answers it itself and
+// the director never reads it. Only the seat that holds global://director does
+// this, and only for its global inbox.
+//
+// The answer is published before the message is acked. When it cannot be
+// published the message stays ordinary mail, so nothing is lost. Answered
+// message ids are appended to a file in the seat's state directory, so a
+// redelivery or a restart is not answered twice. An id older than reachKeep,
+// longer than the hub stream keeps a message, is ignored.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	reachFile   = "reach-answered.tsv"
+	reachKeep   = globalConsumerInactive
+	reachNotice = "Automatic answer from director-mcp: the bus and director-mcp got your reach test. This does not show that a director is reading."
+)
+
+type reachResponder struct {
+	b     *Bus
+	mu    sync.Mutex
+	count uint64 // answers sent since this shim started
+	since string
+	last  string
+}
+
+func isReachTest(e *Envelope) bool {
+	return e != nil && e.ReachTest && !e.Automatic && (e.Performative == "REQUEST" || e.Performative == "QUERY")
+}
+
+// answered reads the ids answered within reachKeep.
+func (r *reachResponder) answered() (map[string]bool, string, error) {
+	dir, err := seatStateDir()
+	if err != nil {
+		return nil, "", err
+	}
+	path := filepath.Join(dir, reachFile)
+	body, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, "", err
+	}
+	out := map[string]bool{}
+	for _, line := range strings.Split(string(body), "\n") {
+		at, id, ok := strings.Cut(line, "\t")
+		sec, perr := strconv.ParseInt(at, 10, 64)
+		if ok && perr == nil && time.Since(time.Unix(sec, 0)) < reachKeep {
+			out[id] = true
+		}
+	}
+	return out, path, nil
+}
+
+// answer reports whether e is a reach test that has its answer, sending it
+// first if need be. False leaves the message as ordinary mail.
+func (r *reachResponder) answer(ctx context.Context, g *globalTier, e *Envelope) bool {
+	if r == nil || !isReachTest(e) {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	done, path, err := r.answered()
+	if err != nil {
+		log.Printf("director-mcp: reach test %s kept: %v", e.MessageID, err)
+		return false
+	}
+	if done[e.MessageID] {
+		return true
+	}
+	if err := r.send(ctx, g, e); err != nil {
+		log.Printf("director-mcp: reach test %s kept: %v", e.MessageID, err)
+		return false
+	}
+	r.count++
+	r.last = senderLabel(e)
+	if r.since == "" {
+		r.since = time.Now().UTC().Format(time.RFC3339)
+	}
+	log.Printf("director-mcp: reach test %s from %s answered", e.MessageID, r.last)
+	if err := appendReach(path, e.MessageID); err != nil {
+		log.Printf("director-mcp: reach test %s answered but not recorded: %v", e.MessageID, err)
+	}
+	return true
+}
+
+func appendReach(path, id string) error {
+	if err := makeStateDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := fmt.Fprintf(f, "%d\t%s\n", time.Now().Unix(), id)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	return werr
+}
+
+// send publishes the answer to the global address the sender's presence row
+// names. The envelope carries no cluster, so the row is found by instance.
+func (r *reachResponder) send(ctx context.Context, g *globalTier, e *Envelope) error {
+	rows, _, err := g.records(ctx, "")
+	if err != nil {
+		return err
+	}
+	to := ""
+	for _, row := range rows {
+		inst, _ := row["instance"].(string)
+		cluster, _ := row["cluster"].(string)
+		role, _ := row["role"].(string)
+		if inst != "" && inst == e.Sender.Instance && cluster != "" && role == roleSupervisor {
+			to = "global://" + cluster + "/" + roleSupervisor
+			break
+		}
+	}
+	if to == "" {
+		return fmt.Errorf("no global presence row for the sender %s", senderLabel(e))
+	}
+	a := newEnvelope(r.b.self)
+	a.Recipient.Address = to
+	a.Performative = "INFORM"
+	a.Automatic = true
+	a.InReplyTo = e.MessageID
+	a.CorrelationID = e.MessageID
+	if e.ConversationID != "" {
+		a.ConversationID = e.ConversationID
+	}
+	a.Content = Content{Type: "text", Data: fmt.Sprintf("FOR %s\n%s sent_at %s, answered_at %s.",
+		e.Sender.AgentID, reachNotice, e.SentAt, a.SentAt)}
+	_, err = r.b.publish(ctx, a, "")
+	return err
+}
+
+// tick answers the marked messages waiting on the global inbox, then acks the
+// ones with no ordinary mail ahead of them. It returns how many answered ones
+// are still waiting behind ordinary mail, for the cue's count to leave out.
+func (r *reachResponder) tick(ctx context.Context, g *globalTier) uint64 {
+	if r == nil {
+		return 0
+	}
+	// The cue waits on this, so the read is bounded as its own tier read is.
+	pctx, cancel := context.WithTimeout(ctx, streamReadTimeout)
+	defer cancel()
+	items, _, _, err := peekWaiting(pctx, g.js, g.cons(), "global", cueFilterPeekMax)
+	if err != nil {
+		return 0
+	}
+	head := map[uint64]bool{} // the leading run of answered tests
+	var behind uint64
+	ordinary := false
+	for _, it := range items {
+		switch {
+		case !r.answer(ctx, g, it.Env):
+			ordinary = true
+		case ordinary:
+			behind++
+		default:
+			head[it.Seq] = true
+		}
+	}
+	if len(head) == 0 {
+		return behind
+	}
+	batch, err := g.cons().FetchNoWait(len(head))
+	if err != nil {
+		return behind
+	}
+	for m := range batch.Messages() {
+		md, merr := m.Metadata()
+		if merr != nil || !head[md.Sequence.Stream] {
+			_ = m.Nak()
+			continue
+		}
+		if err := m.DoubleAck(ctx); err == nil {
+			g.noteAcked(md.Sequence.Stream)
+		}
+	}
+	return behind
+}
+
+// reachTick runs tick on the global tier of the seat that answers.
+func (b *Bus) reachTick(ctx context.Context) uint64 {
+	if b.globalCfg == nil || b.globalCfg.Role != roleDirector {
+		return 0
+	}
+	g, err := b.globalReady(ctx)
+	if err != nil {
+		return 0
+	}
+	return g.reach.tick(ctx, g)
+}
+
+// summary is the reach_tests_answered field of inbox_summary.
+func (b *Bus) reachSummary() map[string]any {
+	b.globalMu.Lock()
+	g := b.global
+	b.globalMu.Unlock()
+	if g == nil || g.reach == nil {
+		return nil
+	}
+	g.reach.mu.Lock()
+	defer g.reach.mu.Unlock()
+	return map[string]any{"count": g.reach.count, "since": g.reach.since, "last_sender": g.reach.last}
+}
+
+// leaveOutReach drops from a listing the tests already answered.
+func (g *globalTier) leaveOutReach(items []summaryItem) ([]summaryItem, int) {
+	if g.reach == nil {
+		return items, 0
+	}
+	g.reach.mu.Lock()
+	done, _, err := g.reach.answered()
+	g.reach.mu.Unlock()
+	if err != nil {
+		return items, 0
+	}
+	kept := make([]summaryItem, 0, len(items))
+	for _, it := range items {
+		if !isReachTest(it.Env) || !done[it.Env.MessageID] {
+			kept = append(kept, it)
+		}
+	}
+	return kept, len(items) - len(kept)
+}
+
+// reachArg refuses a mark on anything but a REQUEST or a QUERY.
+func reachArg(raw json.RawMessage, performative string) (bool, error) {
+	var a struct {
+		ReachTest bool `json:"reach_test"`
+	}
+	_ = json.Unmarshal(raw, &a)
+	if a.ReachTest && performative != "REQUEST" && performative != "QUERY" {
+		return false, fmt.Errorf("reach_test is for a REQUEST or a QUERY, not %s", performative)
+	}
+	return a.ReachTest, nil
+}

@@ -65,6 +65,7 @@ func toolCatalog(gcfg *globalConfig, cueOn bool) []toolDef {
 					"in_reply_to":  str("optional message_id being answered"),
 					"reply_by":     str("optional RFC3339 deadline"),
 					"wake":         str("optional: the only value is now. It makes the receiving seat treat this message as one to act on at once, and it never lowers a message. Send it on a gate or an order that must be read at once, so the raise rides on the envelope and not on the body text; a body that starts with GATE and carries no wake gets a wake_warning on the result."),
+					"reach_test":   map[string]any{"type": "boolean", "description": "optional, REQUEST or QUERY only. Marks a test of whether the bus reaches the director: the director's director-mcp answers it automatically and NOBODY READS THE TEXT, so never put a request in it."},
 					"ask":          str("optional: the intake id (I-<n>) of the operator ask this send answers. When the send is accepted, the shim writes the relay-log entry for it (ask, recipient, text, message id). An id that is not in asks.jsonl refuses the send. One recipient only; not for broadcast addresses."),
 					"kind":         str("optional, with ask: relay, ruling, build, research, question or answer. Defaults to relay when ask is set."),
 					"workspace":    str("optional recipient workspace. Omit and it is resolved from the recipient's live presence; a send to a recipient with no live presence is then refused, not silently misdelivered. Set it to address a known mailbox (no live presence) verbatim; the send is then refused unless a durable consumer filters that subject with that exact filter, or cold is true. Ignored for a global:// address, whose subject carries no workspace."),
@@ -238,6 +239,8 @@ type sendArgs struct {
 	// Cold is read by toolSend from the raw args; it is declared here so a
 	// send that carries it passes an unknown-argument check on sendArgs.
 	Cold bool `json:"cold"`
+	// ReachTest is checked by reachArg.
+	ReachTest bool `json:"reach_test"`
 }
 
 // sendArgNames are the send_message arguments, in the order the schema lists them.
@@ -282,6 +285,11 @@ func buildSendEnvelope(self Sender, raw json.RawMessage) (*Envelope, string, err
 	e.InReplyTo = a.InReplyTo
 	e.ReplyBy = a.ReplyBy
 	e.Wake = a.Wake
+	mark, err := reachArg(raw, e.Performative)
+	if err != nil {
+		return e, "", atStage("validate", err)
+	}
+	e.ReachTest = mark
 	if a.InReplyTo != "" {
 		e.CorrelationID = a.InReplyTo
 	}
@@ -760,6 +768,9 @@ func toolSummary(ctx context.Context, bus *Bus, raw json.RawMessage) (any, error
 		"waiting": res.Expected,
 		"read":    res.Read,
 		"note":    "nothing was acked; drain in order with wait_for_message max=N",
+	}
+	if r := bus.reachSummary(); r != nil {
+		out["reach_tests_answered"] = r
 	}
 	if ff := bus.forFilterSummary(); ff != nil {
 		out["for_filter"] = ff

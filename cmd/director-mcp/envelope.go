@@ -57,6 +57,10 @@ type Envelope struct {
 	// value (aae-orc-admvc, party record 4ptdd-director-cue-2026-11-12, T2).
 	Wake      string `json:"wake,omitempty"`
 	ExpiresAt string `json:"expires_at,omitempty"`
+	// ReachTest asks the director's shim to answer by itself, and Automatic
+	// marks an answer no seat wrote (reachtest.go).
+	ReachTest bool   `json:"reach_test,omitempty"`
+	Automatic bool   `json:"automatic,omitempty"`
 	SentAt    string `json:"sent_at"`
 	Trace     struct {
 		OtelTraceparent any `json:"otel_traceparent"`

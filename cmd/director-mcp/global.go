@@ -447,6 +447,8 @@ func noGlobalPresenceText(addr, prefix string, scan presenceScan, seen *seenView
 // handle, the presence bucket, and this session's durable on its own inbox
 // stream.
 type globalTier struct {
+	reach *reachResponder // set on the director seat only (reachtest.go)
+
 	// violations is the connection's record of publish permission violations,
 	// shared with the Bus (nil in a tier built without one).
 	violations *violationRing

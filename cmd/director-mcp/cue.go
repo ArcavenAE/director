@@ -864,11 +864,13 @@ func (s busCueSource) count(ctx context.Context) (uint64, error) {
 	// clean or full-limit peek it stores the slot, and the read below hits that entry and
 	// counts nothing. After a peek error or a roster doubt nothing is stored, so the read
 	// below peeks again, uncounted.
+	behind := s.b.reachTick(ctx)
 	c, err := s.b.pendingTiersFor(ctx, true)
 	if err != nil {
 		return 0, err
 	}
-	return c.local + leaveOutDropped(ctx, c), nil
+	global := leaveOutDropped(ctx, c)
+	return c.local + global - min(behind, global), nil
 }
 
 func (s busCueSource) oldestMeta(ctx context.Context) (*cueMeta, error) {

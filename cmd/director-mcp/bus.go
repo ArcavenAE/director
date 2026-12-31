@@ -1908,6 +1908,9 @@ func (b *Bus) globalReady(ctx context.Context) (*globalTier, error) {
 	}
 	g.handled = b.handled
 	g.violations = b.violations
+	if gcfg.Role == roleDirector {
+		g.reach = &reachResponder{b: b}
+	}
 	log.Print(forFilterStatus(os.Getenv("DIRECTOR_FOR_FILTER"), b.self.Team, gcfg.Cluster, gcfg.Role))
 	if os.Getenv("DIRECTOR_FOR_FILTER") == "1" {
 		g.forFilter = newForFilter(b.self, gcfg, func(ctx context.Context) ([]map[string]any, error) {
@@ -2364,6 +2367,10 @@ func (b *Bus) heartbeat(ctx context.Context, every time.Duration, logf func(stri
 			// Mail the FOR filter proves foreign is acked here, so an idle seat
 			// that never pulls does not hold it (director#843).
 			b.sweepForeignTick(ctx, logf)
+			// The cue's count answers reach tests; with no cue, the beat does.
+			if b.cueSampling == nil || !b.cueSampling() {
+				b.reachTick(ctx)
+			}
 			if h := b.hbBeforeWrite; h != nil {
 				h()
 			}
