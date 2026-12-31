@@ -653,11 +653,17 @@ grep -q "usage error" "$fx/out" && grep -q "PROCEED-KEEP-BRANCH" "$fx/out" && gr
   || bad "usage text" "$(cat "$fx/out")"
 
 # Only the newest run of a check is judged: same name, workflow and app.
-# run <conclusion|PENDING> <startedAt|-> [workflow|-] [app|-]
+# run <conclusion|PENDING> <startedAt|-> [workflow|-] [app|-] [run-id|-] [event|-]
+# The run id defaults to one workflow run per conclusion and time.
 run() {
-  local c="\"$1\"" st=COMPLETED t="\"$2\"" w="{\"workflow\":{\"databaseId\":${3:-1}}}" a="{\"databaseId\":${4:-7}}"
+  local c="\"$1\"" st=COMPLETED t="\"$2\"" a="{\"databaseId\":${4:-7}}"
   [[ "$1" != PENDING ]] || { c=null; st=IN_PROGRESS; }
   [[ "$2" != - ]] || t=null
+  local id="${5-}" ev="\"${6:-pull_request}\""
+  [[ -n "$id" ]] || id="$(cksum <<<"$1$2" | cut -d' ' -f1)"
+  [[ "$id" != - ]] || id=null
+  [[ "${6-}" != - ]] || ev=null
+  w="{\"databaseId\":$id,\"event\":$ev,\"workflow\":{\"databaseId\":${3:-1}}}"
   [[ "${3-}" != - ]] || w=null
   [[ "${4-}" != - ]] || a=null
   printf '{"__typename":"CheckRun","name":"label","status":"%s","conclusion":%s,"startedAt":%s,"checkSuite":{"app":%s,"workflowRun":%s}}' "$st" "$c" "$t" "$a" "$w"
@@ -705,6 +711,18 @@ runs "$(run FAILURE $T1)" "$(run SUCCESS $T2)"; sed -i.orig 's/"totalCount":3/"t
 expect_stop "the identity reply does not list every check: STOP" "check identity"
 runs "$(run FAILURE $T1)" "$(run SUCCESS $T2)"; sed -i.orig 's/"oid":"abc1234def5678"/"oid":"0000000old"/' "$fx/graphql.json"
 expect_stop "the identity reply is for another commit: STOP" "check identity"
+runs "$(run FAILURE $T1 1 7 50)" "$(run SUCCESS $T2 1 7 50)"
+expect_stop "a sibling job in the same workflow run passed later: STOP" "label FAILURE"
+runs "$(run FAILURE $T1 1 7 50)" "$(run FAILURE $T2 1 7 51)" "$(run SUCCESS $T3 1 7 51)"
+expect_stop "the newest run holds two same-name jobs and one failed: STOP" "label FAILURE"
+runs "$(run FAILURE $T1 1 7 50 push)" "$(run SUCCESS $T2 1 7 51 pull_request)"
+expect_stop "a push failed and a pull_request passed later: STOP" "label FAILURE"
+runs "$(run FAILURE $T1 1 7 -)" "$(run SUCCESS $T2 1 7 -)"
+expect_stop "runs with no workflow run id: STOP" "label FAILURE"
+runs "$(run FAILURE $T1 1 7 50 -)" "$(run SUCCESS $T2 1 7 51 -)"
+expect_stop "runs with no event: STOP" "label FAILURE"
+runs "$(run FAILURE $T2 1 7 50)" "$(run SUCCESS $T1 1 7 51)" "$(run SUCCESS $T3 1 7 51)"
+expect_stop "the failure started after a job of the newest run: STOP" "label FAILURE"
 
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

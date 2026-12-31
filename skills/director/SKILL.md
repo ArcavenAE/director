@@ -517,9 +517,11 @@ for that PR, and act only on its line:
   PRs were merged into their parents that way). Retarget the PR to the default
   branch. Only for a merge into a parent on purpose, pass
   `--allow-base <X>` with that exact base name; it waives this check alone.
-- `STOP checks not passing`: an older failed run is set aside only when the
-  newest run of the same check (name, workflow and app) started later and
-  succeeded. A run with no workflow, app or comparable time, a later SKIPPED or
+- `STOP checks not passing`: a failed run is set aside only by a
+  later workflow run of the same check (name, workflow, app and event): the
+  failure started before every same-name job of that run, and all of them
+  succeeded. A sibling job in the failure's own run never clears it. A run with
+  no workflow, app, event, run id or comparable time, a later SKIPPED or
   NEUTRAL run, more than 100 checks, or a check identity that cannot be read
   leaves the failure standing.
 - `STOP no check ran`: the check list is empty, or no check-run or status
