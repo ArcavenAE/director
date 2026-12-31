@@ -139,6 +139,7 @@ has "a typed state with its date is printed as written" "State: building it (as 
 hasnt "a dated typed state gets no date note" "(as of 2026-11-01) (typed" "$P"
 has "a typed state with no date says so" "State: waiting on a supplier (typed, date unknown)" "$P"
 has "a typed finished state with a date still folds" "Features in progress: 5." "$P"
+has "a question and its card both listed is said on the page" "A question and its card can both be listed." "$P"
 has "a ws link with no row says so" "ws:no-such-row: not found in the ledger" "$P"
 has "a mention cannot notify anyone" "ask @$(printf '\342\200\213')someone about &lt;paper&gt; sizes" "$P"
 if head -1 "$P" | grep -qF "Checked at 2026-11-12 13:00 CET. If that is more than two hours ago, this page has stopped."
@@ -168,6 +169,7 @@ questions '[]' '[]'
 P="$root/stale.md"; render "$P"
 has "an old snapshot gets one line" "Decision Desk not read since 2026-11-09 12:00 CET." "$P"
 hasnt "no old card is listed as open" "Should the upload retry by itself?" "$P"
+hasnt "one kind alone gets no note about both" "can both be listed" "$P"
 has "the count says it is a floor" "Features in progress: 0. Decisions waiting: at least 0." "$P"
 
 # --- source text stays text -----------------------------------------------------------------------
@@ -182,6 +184,24 @@ has "a bare address is not live" "www$Z.example.test" "$P"
 has "an issue number is not live" "#${Z}12 example/app#${Z}3 GH$Z-4" "$P"
 has "emphasis and code marks are not live" '\*bold\* \_it\_ \`run\`' "$P"
 has "a time that is not a stamp is escaped like any text" 'Waiting since: \[t\](https:'"$Z"'//example.test/t)' "$P"
+
+questions '[{"q":"Q-8","state":"open","text":"cost $x$ or $5"}]' '[]'
+P="$root/math.md"; render "$P"
+has "a dollar sign cannot start math" 'cost <span>$</span>x<span>$</span> or <span>$</span>5' "$P"
+questions '[{"q":"Q-9","state":"open","text":"\\ud800"}]' '[]'
+at "$NOW" "$DWS" status-page --out "$DIRECTOR_STATE/lone.md" >/dev/null 2>&1 || true
+if [[ -z "$(find "$DIRECTOR_STATE" -maxdepth 1 -name '.status-page.*')" ]]; then ok "text that cannot be written leaves no temporary file"
+else bad "text that cannot be written leaves no temporary file"; fi
+
+# --- a ledger read in part leaves the features count uncertain -------------------------------------
+NOTE="(the workstream ledger was not read in full, so a feature may be on the wrong side)"
+fresh noledger
+printf '[[feature]]\nproject = "p"\nname = "n"\nteam = "t"\nfinish = "f"\n' >"$DIRECTOR_STATE/features.toml"
+P="$root/noledger.md"; render "$P"
+has "with no ledger the features count says so" "Features in progress: 1 $NOTE." "$P"
+echo 'torn' >"$DIRECTOR_STATE/workstreams.jsonl"
+P="$root/tornledger.md"; render "$P"
+has "with a torn ledger the features count says so" "Features in progress: 1 $NOTE." "$P"
 
 # --- a source that fails is named, never read as empty ---------------------------------------------
 fresh empty
