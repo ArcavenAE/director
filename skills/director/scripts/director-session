@@ -286,12 +286,18 @@ rules_hook_args() {
 
 # The director's bus program publishes when the login expires, so it is told where the check is: a value
 # already set wins, else the login-expiry beside this launcher. Without one the launch goes on without it.
-login_expiry_env() {
+login_expiry_cmd() {
   local cmd="${DIRECTOR_LOGIN_EXPIRY_CMD:-}"
   if [[ -z "$cmd" ]]; then
     cmd="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/login-expiry"
     [[ -x "$cmd" ]] || return 0
   fi
+  printf '%s' "$cmd"
+}
+login_expiry_env() {
+  local cmd
+  cmd="$(login_expiry_cmd)"
+  [[ -n "$cmd" ]] || return 0
   env_json="$(printf '%s' "$env_json" | jq --arg c "$cmd" '. + {DIRECTOR_LOGIN_EXPIRY_CMD:$c}')"
 }
 
@@ -531,5 +537,9 @@ if [[ $channel -eq 1 ]]; then
   announce_channel "$name"
   echo "director-session: the cue fires only if that server's own environment sets DIRECTOR_CUE=1; this launcher does not read or change it" >&2
 fi
+# The bus program inherits this environment. The export reaches anything else started from the session
+# too, and is left there: only the director seat's bus program runs the check.
+le="$(login_expiry_cmd)"
+if [[ -n "$le" ]]; then export DIRECTOR_LOGIN_EXPIRY_CMD="$le"; fi
 rules_hook_args
 exec claude ${rules_args[@]+"${rules_args[@]}"} ${chan_args[@]+"${chan_args[@]}"} ${claude_args[@]+"${claude_args[@]}"}
