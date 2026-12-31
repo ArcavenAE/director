@@ -425,6 +425,8 @@ Limits:
 - The presence row still counts an answered test that waits behind other mail,
   and a listing leaves answered tests out only with the FOR filter off.
 
+One reach pass and one answer each have 1.5 seconds. A try cut off there is made once more with the same message id; after two cut-off tries the test is ordinary mail.
+
 ### `wait_for_message`
 
 | Argument | Default | Meaning |

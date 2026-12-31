@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -381,5 +382,80 @@ func TestAForeignReachTestBehindMailIsTakenOffTheCountOnce(t *testing.T) {
 	r.send(t, b, "t1", "REQUEST", reachSender, map[string]any{"reach_test": true, "content": foreign})
 	if n := tick(t, r, b); n != 1 {
 		t.Errorf("the tick counts %d with one ordinary message waiting, want 1", n)
+	}
+}
+
+// stuckKV is a presence bucket whose read never returns before its context ends,
+// so an answer blocks there until the reach pass gives up.
+type stuckKV struct{ jetstream.KeyValue }
+
+func (stuckKV) Keys(ctx context.Context, _ ...jetstream.WatchOpt) ([]string, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// cueCount is one count under the cue tick's own deadline.
+func cueCount(r *reachRig, b *Bus) (uint64, error) {
+	ctx, cancel := context.WithTimeout(r.ctx, 4*time.Second) // two polls of 2s
+	defer cancel()
+	return (busCueSource{b}).count(ctx)
+}
+
+func TestASlowAnswerDoesNotHoldBackTheCueForOtherMail(t *testing.T) {
+	r := newReachRig(t)
+	b := r.seat(t, roleDirector)
+	b.global.kv = stuckKV{b.global.kv}
+	r.send(t, b, "t1", "REQUEST", reachSender, marked)
+	r.send(t, b, "m1", "REQUEST", reachSender, nil)
+	if n, err := cueCount(r, b); err != nil || n != 2 {
+		t.Errorf("the tick counts %d (%v), want 2 and no error", n, err)
+	}
+}
+
+func TestAReachTestCutOffTwiceIsOrdinaryMail(t *testing.T) {
+	r := newReachRig(t)
+	b := r.seat(t, roleDirector)
+	real := b.global.kv
+	b.global.kv = stuckKV{real}
+	r.send(t, b, "t1", "REQUEST", reachSender, marked)
+	_, _ = cueCount(r, b)
+	_, _ = cueCount(r, b)
+	b.global.kv = real
+	if n, err := cueCount(r, b); err != nil || n != 1 {
+		t.Errorf("the tick counts %d (%v), want 1", n, err)
+	}
+	if got := len(r.answers(t)); got != 0 {
+		t.Errorf("%d answers, want 0: both tries were cut off", got)
+	}
+	if id := r.read(t, b); id != "t1" {
+		t.Errorf("read %q, want t1 as ordinary mail", id)
+	}
+}
+
+// lateAck publishes and then loses the ack until the context ends.
+type lateAck struct{ jetstream.JetStream }
+
+func (l lateAck) PublishMsg(ctx context.Context, m *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	if _, err := l.JetStream.PublishMsg(ctx, m, opts...); err != nil {
+		return nil, err
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestAnAnswerCutOffAfterItArrivedIsNotSentTwice(t *testing.T) {
+	r := newReachRig(t)
+	b := r.seat(t, roleDirector)
+	real := b.global.js
+	b.global.js = lateAck{real}
+	r.send(t, b, "t1", "REQUEST", reachSender, marked)
+	_, _ = cueCount(r, b)
+	b.global.js = real
+	_, _ = cueCount(r, b)
+	if got := len(r.answers(t)); got != 1 {
+		t.Errorf("%d answers, want 1", got)
+	}
+	if id := r.read(t, b); id != "" {
+		t.Errorf("read %q, want t1 answered and skipped", id)
 	}
 }

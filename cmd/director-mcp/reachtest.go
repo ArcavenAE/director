@@ -12,13 +12,16 @@ package main
 // ignored. reachKeep rests on the hub streams' declared max_age of 168 hours
 // (hubconf.go); a stream set to keep longer can bring a second answer.
 //
-// Each id is also held in memory and tried once in a shim's life: an answer
-// that cannot be recorded is not sent again, and a test that could not be
-// answered is ordinary mail from then on.
+// Each id is also held in memory. A refused or recorded-nowhere answer is tried
+// once in a shim's life: an answer that cannot be recorded is not sent again,
+// and a refused test is ordinary mail from then on. A try cut off by
+// reachBudget is made again with the same answer envelope, so the hub drops a
+// copy that had arrived; after reachTries cuts the test is ordinary mail.
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -30,8 +33,11 @@ import (
 )
 
 const (
-	reachFile   = "reach-answered.tsv"
-	reachBudget = 5 * time.Second // one tick's reads, answers and acks together
+	reachFile = "reach-answered.tsv"
+	// One tick's reads, answers and acks together, and one answer's own limit.
+	// It stays well inside the cue tick's deadline of two polls.
+	reachBudget = 1500 * time.Millisecond
+	reachTries  = 2 // cut-off tries before a test is ordinary mail
 	reachKeep   = globalConsumerInactive
 	reachNotice = "Automatic answer from director-mcp: the bus and director-mcp got your reach test. This does not show that a director is reading."
 )
@@ -40,9 +46,12 @@ type reachResponder struct {
 	b     *Bus
 	mu    sync.Mutex
 	tried map[string]bool // by message id: true answered, false ordinary mail
-	count uint64          // answers sent since this shim started
-	since string
-	last  string
+	cut   map[string]int  // tries cut off by reachBudget
+	// unsent holds the answer built for a test, so a retry repeats its id.
+	unsent map[string]*Envelope
+	count  uint64 // answers sent since this shim started
+	since  string
+	last   string
 }
 
 func isReachTest(e *Envelope) bool {
@@ -95,10 +104,25 @@ func (r *reachResponder) answer(ctx context.Context, g *globalTier, e *Envelope)
 		r.tried[e.MessageID] = true
 		return true
 	}
-	err = r.send(ctx, g, e)
-	// A context that ended says nothing about the test: it is tried again.
-	if err == nil || ctx.Err() == nil {
+	// A context that had already ended says nothing about the test.
+	if ctx.Err() != nil {
+		return false
+	}
+	actx, stop := context.WithTimeout(ctx, reachBudget)
+	defer stop()
+	err = r.send(actx, g, e)
+	switch {
+	case err == nil || actx.Err() == nil:
 		r.tried[e.MessageID] = err == nil
+		delete(r.unsent, e.MessageID)
+	case errors.Is(actx.Err(), context.DeadlineExceeded):
+		if r.cut == nil {
+			r.cut = map[string]int{}
+		}
+		if r.cut[e.MessageID]++; r.cut[e.MessageID] >= reachTries {
+			r.tried[e.MessageID] = false
+			delete(r.unsent, e.MessageID)
+		}
 	}
 	if err != nil {
 		log.Printf("director-mcp: reach test %s kept: %v", e.MessageID, err)
@@ -134,9 +158,30 @@ func appendReach(path, id string) error {
 // send publishes the answer to the global address the sender's presence row
 // names. The envelope carries no cluster, so the row is found by instance.
 func (r *reachResponder) send(ctx context.Context, g *globalTier, e *Envelope) error {
-	rows, _, err := g.records(ctx, "")
+	a := r.unsent[e.MessageID]
+	if a == nil {
+		var err error
+		if a, err = r.build(ctx, g, e); err != nil {
+			return err
+		}
+		if r.unsent == nil {
+			r.unsent = map[string]*Envelope{}
+		}
+		r.unsent[e.MessageID] = a
+	}
+	body, err := json.Marshal(a)
 	if err != nil {
 		return err
+	}
+	// Not publish: a cut-off try must not be held for a later release.
+	_, err = r.b.publishGlobalOnce(ctx, a, body)
+	return err
+}
+
+func (r *reachResponder) build(ctx context.Context, g *globalTier, e *Envelope) (*Envelope, error) {
+	rows, _, err := g.records(ctx, "")
+	if err != nil {
+		return nil, err
 	}
 	to := ""
 	for _, row := range rows {
@@ -149,7 +194,7 @@ func (r *reachResponder) send(ctx context.Context, g *globalTier, e *Envelope) e
 		}
 	}
 	if to == "" {
-		return fmt.Errorf("no global presence row for the sender %s", senderLabel(e))
+		return nil, fmt.Errorf("no global presence row for the sender %s", senderLabel(e))
 	}
 	a := newEnvelope(r.b.self)
 	a.Recipient.Address = to
@@ -162,8 +207,7 @@ func (r *reachResponder) send(ctx context.Context, g *globalTier, e *Envelope) e
 	}
 	a.Content = Content{Type: "text", Data: fmt.Sprintf("FOR %s\n%s sent_at %s, answered_at %s.",
 		e.Sender.AgentID, reachNotice, e.SentAt, a.SentAt)}
-	_, err = r.b.publish(ctx, a, "")
-	return err
+	return a, nil
 }
 
 // tick answers the marked messages waiting on the global inbox, then acks the
