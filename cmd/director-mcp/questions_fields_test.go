@@ -138,3 +138,27 @@ func TestQuestionsFieldsOffered(t *testing.T) {
 		}
 	}
 }
+
+func TestQuestionsListGivesReplyBy(t *testing.T) {
+	srv := qFieldsSeat(t)
+	for _, args := range []string{`{"text":"which?","reply_by":"2027-01-02T09:00:00Z"}`, `{"text":"bare"}`} {
+		if err := qCall(t, srv, "record_question", args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, unknown := qListed(t)
+	qWant(t, "record", rows["Q-1"], map[string]string{"reply_by": "2027-01-02T09:00:00Z"})
+	if _, has := rows["Q-2"]["reply_by"]; has || unknown != 0 {
+		t.Errorf("Q-2 has a reply_by it was not given, or unknown rows: %d", unknown)
+	}
+	for _, c := range []struct{ args, want string }{
+		{`{"q":"Q-1","text":"which one?"}`, "2027-01-02T09:00:00Z"},
+		{`{"q":"Q-1","text":"which one?","reply_by":"2027-01-03"}`, "2027-01-03"},
+	} {
+		if err := qCall(t, srv, "record_question", c.args); err != nil {
+			t.Fatal(err)
+		}
+		rows, _ = qListed(t)
+		qWant(t, "revise", rows["Q-1"], map[string]string{"reply_by": c.want})
+	}
+}
