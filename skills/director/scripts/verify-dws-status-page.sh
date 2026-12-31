@@ -410,7 +410,7 @@ quiet_state others 2026-11-12T11:00:00Z
 : >"$DIRECTOR_STATE/questions.jsonl"
 others '[]' 0 3
 has "none open: the count is exact" "Decisions waiting: 0." "$P"
-hasnt "none open: no line about them" "not read:" "$P"
+hasnt "none open: no line about them" "imported rows" "$P"
 others '[]' 2 3
 has "unknown rows still count, with no zero named" "not read: 2 unknown rows in the question record" "$P"
 others '[{"q":"Q-1","text":"ask 1"}]' 0 3
