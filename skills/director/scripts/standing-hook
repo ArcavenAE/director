@@ -6,7 +6,7 @@ their own: they run only inside turns the operator starts, so a fast run of
 questions crowds them out. This hook is the cue. Wired as a Claude Code
 UserPromptSubmit hook, it prints, before each answer:
 
-  now <HH:MM> <CST|CDT>
+  now <HH:MM> <zone>
   drain age: <N>m since the last drain (<stamp>)
   Before you answer:
   1. ...three lines...
@@ -34,7 +34,7 @@ one line, an RFC 3339 UTC stamp, in $DIRECTOR_STATE/last-drain (default
 $HOME/.director/state/last-drain). It is written to a temp file and renamed
 into place, and the stamp is the clock's: there is no argument to set it. With
 no heartbeat the hook says so rather than inventing an age. The first line is
-the local-time clock (`now HH:MM CST|CDT`) and nothing else; the drain age is on the line after it. Inbox depth is not shown, because a number
+the local-time clock (`now HH:MM ZONE`) and nothing else; the drain age is on the line after it. Inbox depth is not shown, because a number
 nobody has checked teaches the reader to trust it.
 
 The line before it says when the operations dashboard was last applied: `dash last applied: T`, the
@@ -119,7 +119,6 @@ the dash and scan stamps, and the two inputs above. The waiting line widens the 
 "reads one file" stated, on purpose.
 """
 import datetime, json, math, os, re, shutil, subprocess, sys, tempfile
-import zoneinfo
 
 CHECKLIST = """Before you answer:
 1. Drained, and answered Desk cards and page picks read, since my last answer? If not, do them first.
@@ -128,9 +127,27 @@ CHECKLIST = """Before you answer:
 
 FMT = "%Y-%m-%dT%H:%M:%SZ"
 
-# Every time shown to the operator is local, America/Chicago (CST or CDT), read from the tz database by
-# name and never from the host clock's zone. Records, logs, ledgers and bus text stay UTC.
-LOCAL_ZONE = "America/Chicago"
+# Every time shown to the operator is local: the operating profile's time_zone, else the host's zone.
+# Records, logs, ledgers and bus text stay UTC.
+
+
+PROFILE = []  # director-profile's names, loaded once from beside this script
+
+
+def local_time(t, fmt):
+    """The aware time t in the user's zone. director-profile, beside this script, is the one reader of
+    the setting. If it cannot be loaded the time shows as UTC and says why, never as a guess."""
+    try:
+        if not PROFILE:
+            path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "director-profile")
+            names = {"__name__": "director_profile", "__file__": path}
+            with open(path, encoding="utf-8") as fh:
+                exec(compile(fh.read(), path, "exec"), names)
+            PROFILE.append(names)
+        return PROFILE[0]["local_time"](t, fmt)
+    except Exception as err:
+        utc = t.astimezone(datetime.timezone.utc).strftime(fmt)
+        return "%s (time_zone not read: %s)" % (utc, type(err).__name__)
 
 
 def clock_utc():
@@ -143,17 +160,8 @@ def clock_utc():
 
 
 def clock_line():
-    """First line of the hook: the local clock, so each turn starts from the operator's time. DIRECTOR_TZ
-    is a test-only override of the zone, honored only with DWS_TEST_CLOCK=1. A zone this host cannot read
-    is said, and the time then shows as UTC, never as a guess."""
-    t = clock_utc()
-    name = LOCAL_ZONE
-    if os.environ.get("DWS_TEST_CLOCK") == "1" and os.environ.get("DIRECTOR_TZ"):
-        name = os.environ["DIRECTOR_TZ"]
-    try:
-        return "now " + t.astimezone(zoneinfo.ZoneInfo(name)).strftime("%H:%M %Z")
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError, KeyError, OSError) as err:
-        return t.strftime("now %H:%M UTC") + f" (the {name} zone is unreadable here: {type(err).__name__})"
+    """First line of the hook: the local clock, so each turn starts from the operator's time."""
+    return local_time(clock_utc(), "now %H:%M %Z")
 
 
 def state_file():

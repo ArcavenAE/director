@@ -279,7 +279,8 @@ mv "$root/digest.hold" "$DIRECTOR_STATE/digest.md"; mv "$root/ledger.hold" "$DIR
 # (a quiet Desk, a 50-hour-old digest.md and workstreams.jsonl, no loop-status.json, no drain, dash or scan stamp),
 # made with: env -i HOME=<scratch> PATH=/opt/homebrew/bin:/usr/bin:/bin LANG=C DIRECTOR_STATE=<scratch state>
 # DWS_TEST_CLOCK=1 DWS_NOW=2026-11-18T12:00:00Z <main's skills/director/scripts>/standing-hook
-DWS_TEST_CLOCK=1 DWS_NOW=2026-11-18T12:00:00Z "$H" >"$root/no-status.out"
+# Its first line is the clock in the zone the run below names, Europe/Paris.
+DWS_TEST_CLOCK=1 DWS_NOW=2026-11-18T12:00:00Z DIRECTOR_TZ=Europe/Paris "$H" >"$root/no-status.out"
 # The due line now says the status file is missing, and the shelf line reads UNKNOWN with no relay log path
 # (ask 01M9XGCJ9M-B); every other byte is main's.
 grep -qx 'due: UNKNOWN (loop-status.json missing)' "$root/no-status.out" && ok "no status file: the due line says so" || bad "no status file: no due line"

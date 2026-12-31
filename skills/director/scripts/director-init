@@ -16,7 +16,7 @@ director's rulings of 2026-11-12 recorded on that ticket). It does five things:
      that routing into a team is refused until an entry role is named;
   3. writes the profile atomically, after director-profile check passes on it. An
      existing profile is replaced only on --yes and a backup copy is kept first. A rewrite
-     keeps the rules_text the old profile had;
+     keeps the rules_text and time_zone the old profile had;
   4. prints the profile summary and the shadow scan: a function, an alias or an
      earlier PATH entry named director-session, as "file:line: kind". A function or
      alias that calls $DIRECTOR_HOME/bin/director-session is a wrapper, reported as
@@ -242,9 +242,23 @@ def kept_rules_text(target):
     return value
 
 
-def render(fleet, teams, rules_text=None):
+def kept_time_zone(target):
+    """The time_zone of the profile being replaced, or None, so a rewrite changes no shown time."""
+    if not os.path.exists(target):
+        return None
+    try:
+        with open(target, "rb") as fh:
+            value = tomllib.load(fh).get("time_zone")
+    except (OSError, ValueError):
+        return None  # kept_rules_text says that the file could not be read
+    return value if isinstance(value, str) else None
+
+
+def render(fleet, teams, rules_text=None, time_zone=None):
     out = ["# operating profile, written by director-init", "schema_version = 1",
            "fleet_sources = [%s]" % ", ".join(json.dumps(f) for f in fleet)]
+    if time_zone is not None:
+        out.append("time_zone = %s" % json.dumps(time_zone, ensure_ascii=False))
     if rules_text is not None:
         out.append("rules_text = [%s]" % ", ".join(json.dumps(p, ensure_ascii=False) for p in rules_text))
     for glob, role in teams:
@@ -272,7 +286,7 @@ def do_init(opts):
         err("%s already exists; pass --yes to replace it (a backup is kept)" % target)
         return 1
     fleet = ["marvel-register", "bus-presence"] if found["marvel"] is not None else ["bus-presence"]
-    text = render(fleet, teams, kept_rules_text(target))
+    text = render(fleet, teams, kept_rules_text(target), kept_time_zone(target))
     os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".operating-profile.", suffix=".tmp", dir=os.path.dirname(os.path.abspath(target)))
     try:

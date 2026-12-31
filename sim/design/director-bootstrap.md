@@ -112,6 +112,7 @@ or else `$DIRECTOR_STATE/operating-profile.toml`. First-build fields:
 
 ```toml
 name = "example"
+time_zone = "Europe/Paris" # zone director shows times in; unset: the host's zone
 fleet_sources = ["marvel-register", "bus-presence"]
 handoff = "$DIRECTOR_STATE/handoff.md"
 doc_domain = ["**/*.md"] # where director authors docs (the default; section 5)

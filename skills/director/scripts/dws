@@ -148,7 +148,7 @@ writes nothing.
 The actor is a claim, not an identity: the writer table is an allowlist over
 --actor, and a caller that passes --actor refresh is believed (section 6).
 """
-import argparse, datetime, fcntl, hashlib, html as htmlmod, json, os, re, subprocess, sys, tempfile, time, unicodedata, zoneinfo
+import argparse, datetime, fcntl, hashlib, html as htmlmod, json, os, re, subprocess, sys, tempfile, time, unicodedata
 
 HOME = os.path.expanduser("~")
 STATE = os.environ.get("DIRECTOR_STATE") or f"{HOME}/.director/state"
@@ -212,26 +212,35 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-# Every time shown to the operator is local, America/Chicago (CST or CDT), read from the tz database by
-# name and never from the host clock's zone; stored and bus values stay UTC. DIRECTOR_TZ is a test-only
-# override of the zone, honored only with DWS_TEST_CLOCK=1.
-LOCAL_ZONE = "America/Chicago"
+# Every time shown to the operator is local: the operating profile's time_zone, else the host's zone;
+# stored and bus values stay UTC.
+PROFILE = []  # director-profile's names, loaded once from beside this script
+
+
+def local_time(t, fmt):
+    """The aware time t in the user's zone. director-profile, beside this script, is the one reader of
+    the setting. If it cannot be loaded the time shows as UTC and says why, never as a guess."""
+    try:
+        if not PROFILE:
+            path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "director-profile")
+            names = {"__name__": "director_profile", "__file__": path}
+            with open(path, encoding="utf-8") as fh:
+                exec(compile(fh.read(), path, "exec"), names)
+            PROFILE.append(names)
+        return PROFILE[0]["local_time"](t, fmt)
+    except Exception as err:
+        utc = t.astimezone(datetime.timezone.utc).strftime(fmt)
+        return "%s (time_zone not read: %s)" % (utc, type(err).__name__)
 
 
 def local_text(stamp):
-    """A UTC stamp as the operator reads it: "2026-11-12 13:44 CST". A value that is not a UTC stamp, or
-    a zone this host cannot read, comes back as it was, with the zone problem said, never guessed."""
-    name = LOCAL_ZONE
-    if os.environ.get("DWS_TEST_CLOCK") == "1" and os.environ.get("DIRECTOR_TZ"):
-        name = os.environ["DIRECTOR_TZ"]
+    """A UTC stamp as the operator reads it: "2026-11-12 13:44 CET". A value that is not a UTC stamp
+    comes back as it was."""
     try:
         t = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
     except (ValueError, TypeError):
         return stamp
-    try:
-        return t.astimezone(zoneinfo.ZoneInfo(name)).strftime("%Y-%m-%d %H:%M %Z")
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError, KeyError, OSError) as err:
-        return f"{stamp} ({name} unreadable: {type(err).__name__})"
+    return local_time(t, "%Y-%m-%d %H:%M %Z")
 
 
 def stored_form(value):
