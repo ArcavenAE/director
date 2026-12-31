@@ -1192,3 +1192,10 @@ no longer answers `kill -0` is a shim that died inside the TTL.
 - It does not hold a hub credential. In global mode the leaf link holds the
   cluster credential and the broker holds the leaf link.
 - It does not rename. An id is validated and used as given, or refused.
+
+## The question record
+
+Off unless `DIRECTOR_QUESTIONS=1`, read once at start. It adds the
+`record_question` and `close_question` tools and the `director-mcp questions`
+subcommand. The file, its rows and the commands are in
+[questions.md](questions.md).
