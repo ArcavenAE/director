@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# Prove `dws status-page`: one GitHub Markdown page, open decisions first, then one entry for each
+# feature in $DIRECTOR_STATE/features.toml. Open decisions come from `director-mcp questions list`
+# (a fake here), then from Desk cards while the snapshot is fresh. It reads only; a source that cannot
+# be read says so.
+# All names are made up.
+#
+# Usage: skills/director/scripts/verify-dws-status-page.sh   Exit nonzero on any miss.
+set -euo pipefail
+export DIRECTOR_PAGE_NAMESPACE_TEST=1 GH=/usr/bin/false DWS_TEST_CLOCK=1 DWS_NO_RERENDER=1 PYTHONDONTWRITEBYTECODE=1
+unset DIRECTOR_PROFILE DIRECTOR_TZ
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DWS="${DWS:-$here/dws}"
+pass=0; fail=0
+ok()  { echo "PASS $1"; pass=$((pass+1)); }
+bad() { echo "FAIL $1${2:+ -- $2}"; fail=$((fail+1)); }
+has()  { if grep -qF -- "$2" "$3"; then ok "$1"; else bad "$1" "no line with: $2"; fi; }
+hasnt() { if [[ -s "$3" ]] && ! grep -qF -- "$2" "$3"; then ok "$1"; else bad "$1" "empty page, or it holds: $2"; fi; }
+line() { { grep -nF -- "$1" "$2" || true; } | head -1 | cut -d: -f1; }
+before() { local a b; a="$(line "$2" "$4")"; b="$(line "$3" "$4")"
+  if [[ -n "$a" && -n "$b" && $a -lt $b ]]; then ok "$1"; else bad "$1" "'$2' at ${a:-none}, '$3' at ${b:-none}"; fi; }
+
+root="$(mktemp -d)"
+trap 'rm -rf "$root"' EXIT
+export HOME="$root/home"; mkdir -p "$HOME"
+NOW=2026-11-12T12:00:00Z
+at() { local t=$1; shift; DWS_NOW="$t" "$@"; }
+# A fake director-mcp: prints $DIRECTOR_STATE/fake-questions.json, or fails when there is none.
+cat >"$root/director-mcp" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == "questions list --json" && -f "$DIRECTOR_STATE/fake-questions.json" ]] || { echo "usage" >&2; exit 2; }
+cat "$DIRECTOR_STATE/fake-questions.json"
+EOF
+chmod +x "$root/director-mcp"
+export DIRECTOR_MCP="$root/director-mcp"
+questions() { printf '{"waiting_on_operator":%s,"imported_not_checked":%s,"unreadable_lines":0}\n' "$1" "$2" >"$DIRECTOR_STATE/fake-questions.json"; }
+render() { local out=$1; at "$NOW" "$DWS" status-page >"$out" 2>"$out.err" || true; }
+fresh() { export DIRECTOR_STATE="$root/$1"; mkdir -p "$DIRECTOR_STATE/desk" "$DIRECTOR_STATE/card-ingest"
+  printf '%s\n' 'schema_version = 1' 'time_zone = "Europe/Paris"' >"$DIRECTOR_STATE/operating-profile.toml"; }
+
+# card ID QUESTION: one card as card-ingest leaves it (a cards.jsonl line naming a batch that holds the text).
+card() {
+  python3 - "$DIRECTOR_STATE" "$1" "$2" <<'EOF'
+import json, sys
+state, cid, q = sys.argv[1:]
+data = {"title": q, "question": q, "rec": "Take Option 1, the small one.", "expiry": "2026-11-20", "opened": "2026-11-10T08:00:00Z"}
+json.dump({"writes": [{"op": "set", "doc_id": cid, "data": data}]}, open(f"{state}/card-ingest/{cid}.json", "w"))
+open(f"{state}/desk/cards.jsonl", "a").write(json.dumps({"at": "2026-11-10T08:00:00Z", "slug": cid, "op": "set", "batch": f"{cid}.json"}) + "\n")
+EOF
+}
+snapshot() { printf '{"read_at":"%s","open":%s}\n' "$1" "$2" >"$DIRECTOR_STATE/desk-snapshot.json"; }
+
+# --- a full fixture ------------------------------------------------------------------------------
+fresh full
+card c-open "Should the upload retry by itself?"
+card c-loose "Which colour for the badge?"
+card c-shut "An old settled question?"
+snapshot 2026-11-12T11:00:00Z '["c-open","c-loose","c-bare"]'
+questions '[{"q":"Q-4","state":"open","text":"Ship the sync on Friday?","options":["ship","wait"],"recommend":"wait","valid_until":"2026-11-15","project":"photo app","feature":"offline upload","if_nothing":"the release waits"},{"q":"Q-5","state":"open","text":"Keep the old icons?"}]' '[{"q":"Q-2","state":"open","text":"An imported one?","unchecked":true}]'
+at 2026-11-11T09:00:00Z "$DWS" open offline-upload --title 'offline upload' --owner mobile --stage building \
+  --next "test on a slow network" --link ask:c-open 'pr:example/app#12' >/dev/null
+at 2026-11-12T10:00:00Z "$DWS" open album-search --title 'album search' --owner web --stage designed --next "write the query" >/dev/null
+cat >"$DIRECTOR_STATE/features.toml" <<'EOF'
+[[feature]]
+project = "photo app"
+name = "offline upload"
+team = "mobile"
+host = "laptop-1"
+finish = "a photo taken offline appears in the album without a tap"
+links = ["ws:offline-upload", "pr:example/app#12"]
+
+[[feature]]
+project = "photo app"
+name = "album search"
+team = "web"
+finish = "a search by date finds the album"
+links = ["ws:album-search"]
+
+[[feature]]
+project = "photo app"
+name = "print order"
+team = "shop"
+state = "waiting on a supplier"
+next = "ask @someone about <paper> sizes"
+finish = "an order reaches the printer"
+
+[[feature]]
+project = "photo app"
+name = "old importer"
+team = "web"
+state = "finished"
+finish = "the old files are imported"
+
+[[feature]]
+project = "photo app"
+name = "half described"
+EOF
+(cd "$DIRECTOR_STATE" && find . -type f -exec shasum {} + | LC_ALL=C sort) >"$root/before"
+P="$root/full.md"; render "$P"
+(cd "$DIRECTOR_STATE" && find . -type f -exec shasum {} + | LC_ALL=C sort) >"$root/after"
+
+before "decisions come before features" "## Waiting for you" "## Features" "$P"
+has "both counts are stated" "Features in progress: 4. Decisions waiting: 6." "$P"
+has "an open card shows its question" "Should the upload retry by itself?" "$P"
+has "an open card shows the recommendation" "Recommendation: Take Option 1, the small one." "$P"
+has "doing nothing is stated" "If you do nothing: nothing happens on its own; the recommendation is to be re-checked by 2026-11-20." "$P"
+has "an open card says since when, in local time" "Waiting since: 2026-11-10 09:00 CET" "$P"
+has "a card is tied to its feature through the row's ask link" "### photo app / offline upload: Should the upload retry by itself?" "$P"
+has "a card with no feature says so" "### project not recorded: Which colour for the badge?" "$P"
+has "an open card with no text on disk is listed" "c-bare: text not recorded here" "$P"
+has "a recorded question leads with project and feature" "### photo app / offline upload: Ship the sync on Friday?" "$P"
+has "its options are listed" "Options: ship; wait" "$P"
+has "its recommendation is shown" "Recommendation: wait" "$P"
+has "what happens with no answer is shown when recorded" "If you do nothing: the release waits" "$P"
+has "a question without the fields says not recorded" "If you do nothing: not recorded" "$P"
+has "an imported question is marked unchecked" "Q-2, imported and not checked since" "$P"
+before "recorded questions come before Desk cards" "Ship the sync on Friday?" "Should the upload retry by itself?" "$P"
+hasnt "a card that is not open is left out" "An old settled question?" "$P"
+has "state comes from the linked row" "State: building" "$P"
+has "state comes from the file when no link gives one" "State: waiting on a supplier" "$P"
+has "team and host are shown" "Team: mobile on laptop-1" "$P"
+has "next step comes from the linked row" "Next: test on a slow network" "$P"
+has "last movement comes from the linked row" "Last moved: 2026-11-11 10:00 CET" "$P"
+has "the finish line is shown" "Done when: a photo taken offline appears in the album without a tap" "$P"
+has "an unobserved pr link says so" "pr:example/app#12: not observed" "$P"
+before "newest movement comes first" "### photo app / album search" "### photo app / offline upload" "$P"
+before "finished features are folded" "<summary>Finished (1)</summary>" "### photo app / old importer" "$P"
+has "a missing required field is named" "Missing: team, finish" "$P"
+has "a mention cannot notify anyone" "ask @$(printf '\342\200\213')someone about &lt;paper&gt; sizes" "$P"
+if head -1 "$P" | grep -qF "Checked at 2026-11-12 13:00 CET. If that is more than two hours ago, this page has stopped."
+then ok "the first line says when it was checked and when to distrust it"
+else bad "the first line says when it was checked and when to distrust it" "$(head -1 "$P")"; fi
+if cmp -s "$root/before" "$root/after"; then ok "it reads only"; else bad "it reads only" "$(diff "$root/before" "$root/after" || true)"; fi
+
+at "$NOW" "$DWS" status-page --out "$root/out.md" >"$root/out.stdout" 2>/dev/null || true
+if [[ -s "$root/out.md" ]] && cmp -s "$root/out.md" "$P" && [[ ! -s "$root/out.stdout" ]]; then ok "--out writes the same page to the file"
+else bad "--out writes the same page to the file"; fi
+
+# --- sources that cannot be read, and a stale one -------------------------------------------------
+fresh broken
+printf 'not = [toml\n' >"$DIRECTOR_STATE/features.toml"
+P="$root/broken.md"; render "$P"
+has "an unreadable feature list says so" "not read: features.toml" "$P"
+has "a missing Desk snapshot says so" "not read: desk-snapshot.json" "$P"
+has "an unreadable question record says so" "not read: director-mcp questions list" "$P"
+has "counts are unknown, not zero" "Features in progress: not read. Decisions waiting: not read." "$P"
+hasnt "nothing is called none" "None." "$P"
+
+fresh stale
+card c-open "Should the upload retry by itself?"
+snapshot 2026-11-09T11:00:00Z '["c-open"]'
+questions '[]' '[]'
+: >"$DIRECTOR_STATE/features.toml"
+P="$root/stale.md"; render "$P"
+has "an old snapshot gets one line" "Decision Desk not read since 2026-11-09 12:00 CET." "$P"
+hasnt "no old card is listed as open" "Should the upload retry by itself?" "$P"
+has "the count says it is a floor" "Features in progress: 0. Decisions waiting: at least 0." "$P"
+
+echo "dws status-page: $pass passed, $fail failed"
+[[ "$fail" -eq 0 ]]

@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Prove status-publish: it puts the status page into one existing private issue, only when the
+# repository answers PRIVATE on that run, and writes only when something but the time changed.
+# Rows that hold a name on the private withholding list are replaced before the write; with no
+# readable list nothing is published. The target comes from the settings file alone. After three
+# failures in a row it stops calling GitHub until a person clears it. gh is a fake on PATH; nothing
+# real is called. All names are made up.
+#
+# Usage: skills/director/scripts/verify-status-publish.sh   Exit nonzero on any miss.
+set -euo pipefail
+export DIRECTOR_PAGE_NAMESPACE_TEST=1 DWS_TEST_CLOCK=1 DWS_NO_RERENDER=1 PYTHONDONTWRITEBYTECODE=1
+unset DIRECTOR_PROFILE DIRECTOR_TZ
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PUB="${PUB:-$here/status-publish}"
+pass=0; fail=0
+ok()  { echo "PASS $1"; pass=$((pass+1)); }
+bad() { echo "FAIL $1${2:+ -- $2}"; fail=$((fail+1)); }
+
+root="$(mktemp -d)"
+trap 'rm -rf "$root"' EXIT
+export HOME="$root/home"; mkdir -p "$HOME"
+
+# The fake gh logs each call, answers the visibility in $FAKE/visibility, keeps the issue body in
+# $FAKE/body, and fails the verb named in $FAKE/fail.
+cat >"$root/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE/calls"
+echo "env GH_REPO=${GH_REPO:-unset} GH_HOST=${GH_HOST:-unset}" >>"$FAKE/env"
+verb="$1 $2"
+if [[ -f "$FAKE/fail" && "$verb" == "$(cat "$FAKE/fail")" ]]; then echo "boom: token ghp_notreal" >&2; exit 1; fi
+case "$verb" in
+  "repo view") cat "$FAKE/visibility" ;;
+  "issue view") cat "$FAKE/body" ;;
+  "issue edit") while [[ $# -gt 0 ]]; do if [[ "$1" == --body-file ]]; then cp "$2" "$FAKE/body"; fi; shift; done ;;
+  *) exit 9 ;;
+esac
+EOF
+chmod +x "$root/gh"
+export PATH="$root:$PATH"
+
+fresh() { export DIRECTOR_STATE="$root/$1" FAKE="$root/$1.fake"; mkdir -p "$DIRECTOR_STATE" "$FAKE"
+  printf '{"repo":"example/private-notes","issue":7,"withhold":"%s"}\n' "$DIRECTOR_STATE/names" >"$DIRECTOR_STATE/status-publish.json"
+  : >"$DIRECTOR_STATE/names"
+  echo PRIVATE >"$FAKE/visibility"; : >"$FAKE/body"; : >"$FAKE/calls"; }
+page() { printf '%s\n' "Checked at $2." "<!-- made: $3 -->" '' '# Status' "$1" >"$root/page.md"; }
+edits() { grep -c '^issue edit' "$FAKE/calls" || true; }
+run() { local now=$1; shift; rc=0; DWS_NOW="$now" "$PUB" "$@" >"$FAKE/out" 2>"$FAKE/err" || rc=$?; }
+# A refusal: nonzero, one plain line on stderr, no edit.
+refused() { if [[ $rc -ne 0 && $(wc -l <"$FAKE/err") -eq 1 && $(edits) -eq 0 ]] && grep -qF -- "$2" "$FAKE/err"; then ok "$1"
+  else bad "$1" "rc=$rc edits=$(edits) err=$(cat "$FAKE/err")"; fi; }
+
+fresh first
+page "one" "12:00" 2026-11-12T12:00:00Z
+run 2026-11-12T12:00:00Z --file "$root/page.md"
+if [[ $rc -eq 0 && $(edits) -eq 1 ]] && cmp -s "$root/page.md" "$FAKE/body"; then ok "a private repository gets the page"; else bad "a private repository gets the page" "rc=$rc $(cat "$FAKE/err")"; fi
+if grep -q '^issue edit 7 --repo example/private-notes --body-file ' "$FAKE/calls"; then ok "it edits the one named issue"; else bad "it edits the one named issue" "$(cat "$FAKE/calls")"; fi
+if head -1 "$FAKE/calls" | grep -q '^repo view example/private-notes '; then ok "visibility is asked first"; else bad "visibility is asked first" "$(head -1 "$FAKE/calls")"; fi
+
+page "one" "12:30" 2026-11-12T12:30:00Z
+run 2026-11-12T12:30:00Z --file "$root/page.md"
+if [[ $rc -eq 0 && $(edits) -eq 1 ]]; then ok "only the time changed: no write inside the hour"; else bad "only the time changed: no write inside the hour" "rc=$rc edits=$(edits)"; fi
+
+page "one" "13:01" 2026-11-12T13:01:00Z
+run 2026-11-12T13:01:00Z --file "$root/page.md"
+if [[ $rc -eq 0 && $(edits) -eq 2 ]]; then ok "only the time changed: refreshed after an hour"; else bad "only the time changed: refreshed after an hour" "rc=$rc edits=$(edits)"; fi
+
+page "two" "13:02" 2026-11-12T13:02:00Z
+run 2026-11-12T13:02:00Z --file "$root/page.md"
+if [[ $rc -eq 0 && $(edits) -eq 3 ]] && grep -qx two "$FAKE/body"; then ok "a changed page is written at once"; else bad "a changed page is written at once" "rc=$rc edits=$(edits)"; fi
+if grep -Eq '^(issue create|repo create|repo edit)' "$FAKE/calls"; then bad "it creates nothing"; elif [[ -s "$FAKE/calls" ]]; then ok "it creates nothing"; else bad "it creates nothing" "no calls"; fi
+
+fresh public; echo PUBLIC >"$FAKE/visibility"; page one 12:00 2026-11-12T12:00:00Z
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "a public repository is refused" "not PRIVATE"
+
+fresh internal; echo INTERNAL >"$FAKE/visibility"
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an internal repository is refused" "not PRIVATE"
+
+fresh blind; echo "repo view" >"$FAKE/fail"
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an unanswered visibility check is refused" "cannot check"
+
+fresh big; { page one 12:00 2026-11-12T12:00:00Z; head -c 70000 /dev/zero | tr '\0' x; } >"$root/big.md"
+run 2026-11-12T12:00:00Z --file "$root/big.md"; refused "a body over GitHub's limit is refused" "65536"
+
+fresh unset; rm "$DIRECTOR_STATE/status-publish.json"; page one 12:00 2026-11-12T12:00:00Z
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "no settings file is refused" "status-publish.json"
+
+fresh wrong; printf '{"repo":"--web","issue":"7; x"}\n' >"$DIRECTOR_STATE/status-publish.json"
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "settings that are not owner/name and a number are refused" "status-publish.json"
+
+fresh noread; echo "issue view" >"$FAKE/fail"
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an issue that cannot be read is refused" "cannot read"
+
+fresh noedit; echo "issue edit" >"$FAKE/fail"
+run 2026-11-12T12:00:00Z --file "$root/page.md"
+if [[ $rc -ne 0 && $(wc -l <"$FAKE/err") -eq 1 ]] && grep -qF "cannot write the issue" "$FAKE/err"; then ok "a failed write exits nonzero with one line"; else bad "a failed write exits nonzero with one line" "rc=$rc $(cat "$FAKE/err")"; fi
+if [[ -s "$FAKE/err" ]] && ! grep -rqF ghp_notreal "$FAKE/err" "$FAKE/out" "$DIRECTOR_STATE"; then ok "what gh prints is neither shown nor stored"; else bad "what gh prints is neither shown nor stored"; fi
+
+fresh held
+printf '%s\n' 'Zebulon' 'blue heron' >"$DIRECTOR_STATE/names"
+printf '%s\n' 'Checked at 12:00.' '<!-- made: 2026-11-12T12:00:00Z -->' '' '### app / sync' 'Team: web' 'Next: ask Zebulon' '' \
+  '### app / search' 'Next: the blue heron run' '' '### app / print' 'Next: Zebulons and zebulon stay' >"$root/held.md"
+run 2026-11-12T12:00:00Z --file "$root/held.md"
+if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 2 ]] && ! grep -qE 'Zebulon$|blue heron|app / sync|app / search' "$FAKE/body"; then
+  ok "a row holding a listed name is replaced whole"; else bad "a row holding a listed name is replaced whole" "rc=$rc $(cat "$FAKE/body")"; fi
+if grep -qF 'Zebulons and zebulon stay' "$FAKE/body"; then ok "only whole words, case as written"; else bad "only whole words, case as written"; fi
+if grep -qF '2 rows withheld.' "$FAKE/body"; then ok "it says how many rows were withheld"; else bad "it says how many rows were withheld"; fi
+if [[ -s "$FAKE/body" ]] && ! cat "$FAKE/out" "$FAKE/err" | grep -qiE 'zebulon|heron'; then ok "no listed name is printed"; else bad "no listed name is printed"; fi
+
+fresh nolist; rm "$DIRECTOR_STATE/names"; page one 12:00 2026-11-12T12:00:00Z
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "a missing withholding list publishes nothing" "withholding list"
+
+fresh listunset; printf '{"repo":"example/private-notes","issue":7}\n' >"$DIRECTOR_STATE/status-publish.json"
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "settings with no withholding list publish nothing" "withhold"
+
+fresh elsewhere; page one 12:00 2026-11-12T12:00:00Z
+GH_REPO=other/place GH_HOST=example.invalid run 2026-11-12T12:00:00Z --file "$root/page.md"
+if [[ $rc -eq 0 && $(edits) -eq 1 ]] && ! grep -qE 'other/place|example.invalid' "$FAKE/env" "$FAKE/calls"; then ok "the environment cannot point it elsewhere"; else bad "the environment cannot point it elsewhere" "rc=$rc"; fi
+run 2026-11-12T12:00:00Z --repo other/place --file "$root/page.md"
+if [[ $rc -eq 2 ]] && ! grep -q other/place "$FAKE/calls"; then ok "no flag can point it elsewhere"; else bad "no flag can point it elsewhere" "rc=$rc"; fi
+
+# Three failures in a row stop it; a success in between resets the count.
+fresh stops; page one 12:00 2026-11-12T12:00:00Z
+echo "issue view" >"$FAKE/fail"
+run 2026-11-12T12:00:00Z --file "$root/page.md"; run 2026-11-12T12:30:00Z --file "$root/page.md"
+rm "$FAKE/fail"; run 2026-11-12T13:00:00Z --file "$root/page.md"; first=$rc
+echo "issue view" >"$FAKE/fail"
+for t in 13:30 14:00 14:30; do run "2026-11-12T$t:00Z" --file "$root/page.md"; done
+: >"$FAKE/calls"; rm "$FAKE/fail"
+run 2026-11-12T15:00:00Z --file "$root/page.md"
+if [[ $first -eq 0 && $rc -ne 0 && ! -s "$FAKE/calls" && $(wc -l <"$FAKE/err") -eq 1 ]]; then ok "after three failures in a row it makes no call"; else bad "after three failures in a row it makes no call" "first=$first rc=$rc calls=$(cat "$FAKE/calls")"; fi
+if grep -qF "stopped since 2026-11-12T14:30:00Z" "$FAKE/err" && grep -qF "cannot read the issue" "$FAKE/err"; then ok "it says since when and why"; else bad "it says since when and why" "$(cat "$FAKE/err")"; fi
+run 2026-11-12T15:05:00Z --clear; cleared=$rc
+run 2026-11-12T15:10:00Z --file "$root/page.md"
+if [[ $cleared -eq 0 && $rc -eq 0 ]] && grep -q '^issue' "$FAKE/calls"; then ok "a person clears the stop"; else bad "a person clears the stop" "cleared=$cleared rc=$rc"; fi
+
+fresh own
+run 2026-11-12T12:00:00Z
+if [[ $rc -eq 0 && $(edits) -eq 1 ]] && grep -qF "## Waiting for you" "$FAKE/body"; then ok "with no --file it publishes what dws status-page prints"; else bad "with no --file it publishes what dws status-page prints" "rc=$rc $(cat "$FAKE/err")"; fi
+
+echo "status-publish: $pass passed, $fail failed"
+[[ "$fail" -eq 0 ]]
