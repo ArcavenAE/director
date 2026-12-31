@@ -272,6 +272,37 @@ class WatchCase(unittest.TestCase):
         self.tick()
         self.assertEqual(self.pushed(), [], "a warning for a replaced login was still sent")
 
+    def queue_a_warning_then_drop_the_expiry(self):
+        self.srv.fail = True
+        self.bus("live", expiry="2027-01-17T08:00:00Z")
+        self.tick()
+        self.bus("live")  # the rows stop carrying the expiry for more than three hours
+        self.ticks(40)
+        self.srv.fail = False
+        self.tick()
+
+    def test_a_waiting_login_warning_is_dropped_with_its_expiry(self):
+        self.queue_a_warning_then_drop_the_expiry()
+        self.assertEqual(self.pushed(), [], "a warning for a dropped expiry was still sent")
+
+    def test_an_unsent_warning_is_sent_once_when_the_dropped_expiry_returns(self):
+        self.queue_a_warning_then_drop_the_expiry()
+        self.assertEqual(self.pushed(), [], "a warning for a dropped expiry was still sent")
+        self.bus("live", expiry="2027-01-17T08:00:00Z")
+        self.ticks(3)
+        self.assertEqual(self.pushed(), ["director's login expires at 2027-01-17 08:00 UTC"],
+                         "an expiry that came back was not warned once")
+
+    def test_a_sent_warning_is_not_repeated_when_the_dropped_expiry_returns(self):
+        self.bus("live", expiry="2027-01-17T08:00:00Z")
+        self.tick()
+        self.bus("live")
+        self.ticks(40)
+        self.bus("live", expiry="2027-01-17T08:00:00Z")
+        self.ticks(3)
+        self.assertEqual(self.pushed(), ["director's login expires at 2027-01-17 08:00 UTC"],
+                         "a warning already sent was sent again")
+
     def block_the_log(self):
         path = os.path.join(self.env["DIRECTOR_WATCH_STATE"], "readings.jsonl")
         os.makedirs(path)
