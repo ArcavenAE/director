@@ -54,8 +54,8 @@ arguments: `agent_id`, `instance`, `cluster` (empty when no cluster is set). A
 write by the subcommand has no shim: it carries `via: "cli"`, and its
 `instance` is one made for that process.
 
-Events. `record`, `revise`, `close`, `reopen` and `baseline` are written by the
-tools and the subcommand. `open`, `cancel`, `ack`, `reply` and `run` are for
+Events. `record`, `revise`, `close`, `reopen`, `baseline` and `import_other` are
+written by the tools and the subcommand. `open`, `cancel`, `ack`, `reply` and `run` are for
 rows taken from mail; a reader handles them, and nothing writes them yet. The
 names `claim` and `release` are reserved: nothing writes them now.
 
@@ -63,7 +63,7 @@ names `claim` and `release` are reserved: nothing writes them now.
 |---|---|---|
 | `record` | `op`, `q`, `text` | `options`, `recommend`, `valid_until`, `reply_by`, `raised_by`, `ask`, `card`, `waits_on`, `source`, `unchecked` |
 | `revise` | `op`, `q`, `text` | the optional fields of `record` |
-| `close` | `op`, `q` or `key`, `decision`, `as`, `reason` | `ref`, `basis` (required with `as: director`) |
+| `close` | `op`, `q` or `key`, `decision`, `as`, `reason` | `ref`, `basis` (required with `as: director`), `source` |
 | `reopen` | `op`, `q` or `key`, `decision`, `reason` | `ref` |
 | `baseline` | `op`, `q`, `reason` | |
 | `import_other` | `op`, `source` | `q` |
@@ -126,7 +126,7 @@ row's time, `ref` and `text` as its answer. Every other one arrives open and
 `unchecked`, and `list` shows those apart until the question is revised or
 closed. An object in neither shape is kept whole in `source` as an
 `import_other` row, counted and reported by line number. A line that is not
-JSON stops the import, and so does an id already held with other text. Run
-again, it adds only what is missing. While a file named
+JSON stops the import, and so do two different texts for the same id inside the
+register, or an id already held with other text. Run again, it adds only what is missing. While a file named
 `questions-interim.jsonl` sits in the state directory and nothing is recorded,
 no number is given until `import` has run.
