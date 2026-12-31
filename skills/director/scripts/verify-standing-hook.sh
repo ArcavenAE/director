@@ -666,5 +666,87 @@ dh | grep -q '^due: Desk read overdue (last ' && dh | grep -q '^due: dash write 
 
 export DIRECTOR_STATE="$saved_state"
 
+# --- sources the profile says are unused, and overdue follow-ups --------------------------------
+ustate() { # NAME [profile line]: a state with an old dashboard stamp, an unchecked card batch and no loop status
+  export DIRECTOR_STATE="$root/u-$1"; mkdir -p "$DIRECTOR_STATE/desk"
+  printf '%s\n' 'schema_version = 1' 'time_zone = "UTC"' "${2:-}" >"$DIRECTOR_STATE/operating-profile.toml"
+  printf '{"last_run":"2026-01-02T00:00:00Z"}' >"$DIRECTOR_STATE/dash-writer.json"
+  printf '{"at":"2026-01-02T00:00:00Z","slug":"c-1","op":"set","batch":"b-1.json"}\n' >"$DIRECTOR_STATE/desk/cards.jsonl"
+}
+says()  { if printf '%s\n' "$out" | grep -qE -- "$2"; then ok "$1"; else bad "$1" "no line matching: $2"; fi; }
+quiet() { if [[ -n "$out" ]] && ! printf '%s\n' "$out" | grep -qE -- "$2"; then ok "$1"; else bad "$1" "a line matches: $2"; fi; }
+export RELAY_LOG="$root/relay.md"; : >"$RELAY_LOG"
+line1='^1\. Drained,? since my last answer\? If not, do them first\.$'
+
+ustate none; out="$(hook)"
+for want in '^dash last applied: ' '^stalled ideas: ' '^card batches parsed and never checked: 1' '^due: UNKNOWN \(loop-status.json missing\)' '^1\. Drained, and answered Desk cards'; do
+  says "nothing listed, the line is printed: $want" "$want"
+done
+ustate desk 'unused = ["desk"]'; out="$(hook)"
+says "desk unused: the checklist drops the cards and picks" "$line1"
+quiet "desk unused: no card batch line" '^card batches'
+says "desk unused: the dashboard still speaks" '^dash last applied: '
+says "desk unused: the missing loop status still speaks" '^due: UNKNOWN \(loop-status.json missing\)'
+ustate deskenv; out="$(DIRECTOR_DESK=0 hook)"
+says "DIRECTOR_DESK=0: the checklist drops the cards and picks" "$line1"
+quiet "DIRECTOR_DESK=0: no card batch line" '^card batches'
+ustate dash 'unused = ["dashboard"]'; out="$(hook)"
+quiet "dashboard unused: no dashboard line" '^dash last applied'
+says "dashboard unused: the idea scan still speaks" '^stalled ideas: '
+ustate scan 'unused = ["idea_scan"]'; out="$(hook)"
+quiet "idea_scan unused: no scan line" '^stalled ideas'
+says "idea_scan unused: the dashboard still speaks" '^dash last applied: '
+ustate loop 'unused = ["loop"]'; out="$(hook)"
+quiet "loop unused: no missing-status line" 'loop-status'
+says "loop unused: a used Desk is still judged" '^due: Desk read overdue \(never read'
+says "loop unused: a used dashboard is still judged" '^due: dash write overdue \(last '
+ustate all 'unused = ["desk", "dashboard", "idea_scan", "loop"]'; out="$(hook)"
+quiet "all unused: none of the dead lines" '^(dash last|stalled ideas|card batches|due:|waiting:|loop:)'
+says "all unused: the drain age stays" '^drain age: '
+ustate broken 'unused = ["dashboard"]'; echo 'not json' >"$DIRECTOR_STATE/desk/cards.jsonl"; out="$(hook)"
+says "a used source that is broken still says so" '^card batches parsed and never checked: UNKNOWN'
+ustate badtoml 'unused = ['; out="$(hook)"
+says "a profile that cannot be read silences nothing" '^dash last applied: '
+
+# with a loop status: the Desk parts of waiting and due go, the rest stays
+loopstate() {
+  ustate "$1" "${2:-}"
+  printf '{"schema":1,"ran_at":"%s","steps":{},"due":{},"seats":[]}' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$DIRECTOR_STATE/loop-status.json"
+  printf '{"written_at":"%s","approved_not_merged":[{"approved_at":"2026-01-02T00:00:00Z"}]}' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$DIRECTOR_STATE/waiting-prs.json"
+  printf '## R-1 (%s) -> team\n**Kind:** question\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$RELAY_LOG"
+}
+loopstate wait-used; out="$(hook)"
+says "desk used: a missing Desk read is said" '^waiting: UNKNOWN \(desk-reads.jsonl missing'
+says "desk used: a question with no card is said" 'with no card in the last 24 h'
+loopstate wait-unused 'unused = ["desk"]'; out="$(hook)"
+says "desk unused: waiting PRs stay" '^waiting: 1 approved PRs not merged'
+quiet "desk unused: no Desk read or answers" 'Desk|desk-reads'
+quiet "desk unused: no card line" 'with no card'
+loopstate loop-stale 'unused = ["loop"]'; sed -i.orig 's/"ran_at":"[^"]*"/"ran_at":"2026-01-02T00:00:00Z"/' "$DIRECTOR_STATE/loop-status.json"; out="$(hook)"
+quiet "loop unused: no stale tick lines" '^loop: |loop-status'
+: >"$RELAY_LOG"
+
+fstate() { ustate "f-$1" 'unused = ["desk", "dashboard", "idea_scan", "loop"]'; F="$DIRECTOR_STATE/followups.jsonl"; }
+fadd() { printf '{"event":"add","id":"F-%s","at":"2026-01-01T00:00:00Z","what":"%s","owner":"%s","due":"%s"}\n' "$1" "$2" "$3" "$4" >>"$F"; }
+fstate none; out="$(hook)"; quiet "no follow-up file, no follow-up line" 'follow-up'
+fstate many
+long="$(printf 'x%.0s' $(seq 80))TAIL"
+fadd 1 "fourth oldest" ann 2026-01-05T00:00:00Z; fadd 2 "$long" bo 2026-01-03T09:00:00Z
+fadd 3 "oldest" cy 2026-01-02T10:00:00Z; fadd 4 "third" di 2026-01-04T00:00:00Z
+fadd 5 "newest" ed 2026-01-06T00:00:00Z; fadd 6 "later" fi 2999-01-01T00:00:00Z
+fadd 7 "done already" gu 2026-01-01T00:00:00Z
+printf '{"event":"close","id":"F-7","at":"2026-01-01T01:00:00Z"}\n' >>"$F"
+out="$(hook)"
+says "overdue follow-ups are counted" '^follow-ups overdue: 5$'
+got="$(printf '%s\n' "$out" | grep -oE '^  F-[0-9]+' | tr -d ' ' | tr '\n' ' ' || true)"
+[[ "$got" == "F-3 F-2 F-4 " ]] && ok "three rows, oldest due first" || bad "three rows, oldest due first" "$got"
+says "a row names owner, due and what" '^  F-3 \(cy, due 02 Jan 10:00\) oldest$'
+says "a long text is cut at 80 characters" '^  F-2 .*x{80}$'
+says "the rest is counted" '^  \+2 more: dws followup list$'
+fstate quietones; fadd 1 "later" ann 2999-01-01T00:00:00Z; fadd 2 "today" bo "$(date -u +%F)"; out="$(hook)"
+quiet "nothing overdue, no line; a date is due at the end of its day" 'follow-up'
+fstate bad; echo 'not json' >"$F"; out="$(hook)"
+says "an unreadable line is said" '^follow-ups: UNKNOWN \('
+
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]
