@@ -3628,7 +3628,8 @@ def status_questions():
             missed.append(f"not read: {unknown} unknown row{'' if unknown == 1 else 's'} in the question record")
         # Imported rows in neither shape get a line of their own, less those already looked at.
         seen = os.environ.get("DIRECTOR_IMPORTED_SEEN", "")
-        other = max(0, other - (int(seen) if re.fullmatch(r"[0-9]+", seen) else 0))
+        seen = int(seen) if re.fullmatch(r"[0-9]+", seen) else 0
+        other -= seen if seen <= other else 0  # more than there are is a mistake, not "all seen"
         note = [f"{other} imported row{'' if other == 1 else 's'} in the question record "
                 f"{'has' if other == 1 else 'have'} not been checked."] if other else []
         # `list` answers a missing record with no rows.

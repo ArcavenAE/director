@@ -433,8 +433,10 @@ has "one open: the same line" "3 imported rows in the question record have not b
 has "they do not make the count a floor" "Decisions waiting: 1." "$P"
 DIRECTOR_IMPORTED_SEEN=2 others '[]' 0 3
 has "only rows above the number seen are printed" "1 imported row in the question record has not been checked." "$P"
-for n in 3 5; do DIRECTOR_IMPORTED_SEEN=$n others '[]' 0 3
-  hasnt "seen $n of 3: no line" "imported row" "$P"; done
+DIRECTOR_IMPORTED_SEEN=3 others '[]' 0 3
+hasnt "seen equal to the count: no line" "imported row" "$P"
+DIRECTOR_IMPORTED_SEEN=5 others '[]' 0 3
+has "seen above the count counts as 0" "3 imported rows in the question record have not been checked." "$P"
 DIRECTOR_IMPORTED_SEEN=2.5 others '[]' 0 3
 has "a value that is not a whole number counts as 0" "3 imported rows in the question record have not been checked." "$P"
 
