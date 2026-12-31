@@ -3,8 +3,8 @@
 # repository answers PRIVATE on that run, and writes only when something but the time changed.
 # Rows that hold a name on the private withholding list are replaced before the write; with no
 # readable list nothing is published. The target comes from the settings file alone. After three
-# failures in a row it stops calling GitHub until a person clears it. gh is a fake on PATH; nothing
-# real is called. All names are made up.
+# failures in a row it is stopped: it tries once every four hours from the last try, until a try
+# works or a person clears it. gh is a fake on PATH; nothing real is called. All names are made up.
 #
 # Usage: skills/director/scripts/verify-status-publish.sh   Exit nonzero on any miss.
 set -euo pipefail
@@ -26,6 +26,7 @@ export HOME="$root/home"; mkdir -p "$HOME"
 cat >"$root/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE/calls"
+cp "$DIRECTOR_STATE/status-publish-failures.json" "$FAKE/seen" 2>/dev/null || true
 echo "env GH_REPO=${GH_REPO:-unset} GH_HOST=${GH_HOST:-unset}" >>"$FAKE/env"
 verb="$1 $2"
 if [[ -f "$FAKE/fail" && "$verb" == "$(cat "$FAKE/fail")" ]]; then echo "boom: token ghp_notreal" >&2; exit 1; fi
@@ -153,7 +154,8 @@ if [[ $rc -eq 0 && $(edits) -eq 1 ]] && ! grep -qE 'other/place|example.invalid'
 run 2026-11-12T12:00:00Z --repo other/place --file "$root/page.md"
 if [[ $rc -eq 2 ]] && ! grep -q other/place "$FAKE/calls"; then ok "no flag can point it elsewhere"; else bad "no flag can point it elsewhere" "rc=$rc"; fi
 
-# Three failures in a row stop it; a success in between resets the count.
+# Three failures in a row stop it; a success in between resets the count. Stopped, it tries once
+# every four hours from the last try.
 fresh stops; page one 12:00 2026-11-12T12:00:00Z
 echo "issue view" >"$FAKE/fail"
 run 2026-11-12T12:00:00Z --file "$root/page.md"; run 2026-11-12T12:30:00Z --file "$root/page.md"
@@ -161,12 +163,46 @@ rm "$FAKE/fail"; run 2026-11-12T13:00:00Z --file "$root/page.md"; first=$rc
 echo "issue view" >"$FAKE/fail"
 for t in 13:30 14:00 14:30; do run "2026-11-12T$t:00Z" --file "$root/page.md"; done
 : >"$FAKE/calls"; rm "$FAKE/fail"
-run 2026-11-12T15:00:00Z --file "$root/page.md"
-if [[ $first -eq 0 && $rc -ne 0 && ! -s "$FAKE/calls" && $(wc -l <"$FAKE/err") -eq 1 ]]; then ok "after three failures in a row it makes no call"; else bad "after three failures in a row it makes no call" "first=$first rc=$rc calls=$(cat "$FAKE/calls")"; fi
-if grep -qF "stopped since 2026-11-12T14:30:00Z" "$FAKE/err" && grep -qF "could not read GitHub" "$FAKE/err"; then ok "it says since when and why"; else bad "it says since when and why" "$(cat "$FAKE/err")"; fi
-run 2026-11-12T15:05:00Z --clear; cleared=$rc
-run 2026-11-12T15:10:00Z --file "$root/page.md"
+run 2026-11-12T18:29:59Z --file "$root/page.md"
+# said NAME SINCE WHY NEXT: no call, and one line that says it is stopped, since when, why and when it tries next.
+said() { if [[ $rc -eq 1 && ! -s "$FAKE/calls" && $(wc -l <"$FAKE/err") -eq 1 ]] && grep -qF "stopped since $2" "$FAKE/err" && grep -qF -- "$3" "$FAKE/err" \
+    && grep -qF "next try at $4" "$FAKE/err"; then ok "$1"; else bad "$1" "rc=$rc calls=$(cat "$FAKE/calls") err=$(cat "$FAKE/err")"; fi; }
+[[ $first -eq 0 ]] || bad "a success between failures resets the count" "rc=$first"
+said "it says since the first failure, why, and when it tries next" 2026-11-12T13:30:00Z "could not read GitHub" 2026-11-12T18:30:00Z
+
+echo PUBLIC >"$FAKE/visibility"; : >"$FAKE/calls"
+run 2026-11-12T18:30:00Z --file "$root/page.md"
+if [[ $rc -eq 1 && $(grep -c '^repo view' "$FAKE/calls") -eq 1 ]]; then ok "four hours after the last try it tries once"; else bad "four hours after the last try it tries once" "rc=$rc calls=$(cat "$FAKE/calls")"; fi
+if grep -qF '"tried": "2026-11-12T18:30:00Z"' "$FAKE/seen" 2>/dev/null; then ok "the try is recorded before the first call"; else bad "the try is recorded before the first call" "$(cat "$FAKE/seen" 2>/dev/null)"; fi
+: >"$FAKE/calls"
+run 2026-11-12T19:00:00Z --file "$root/page.md"
+said "a try that fails keeps the first time and shows the newest reason" 2026-11-12T13:30:00Z "not PRIVATE" 2026-11-12T22:30:00Z
+
+echo PRIVATE >"$FAKE/visibility"
+run 2026-11-12T22:30:00Z --file "$root/page.md"; tried=$rc
+if [[ $tried -eq 0 && $(edits) -eq 2 ]] && grep -q '"count": 0' "$DIRECTOR_STATE/status-publish-failures.json"; then ok "a try that works resets the count"; else bad "a try that works resets the count" "rc=$tried edits=$(edits) err=$(cat "$FAKE/err")"; fi
+
+fresh cleared; page one 12:00 2026-11-12T12:00:00Z
+echo "issue view" >"$FAKE/fail"
+for t in 12:00 12:30 13:00; do run "2026-11-12T$t:00Z" --file "$root/page.md"; done
+rm "$FAKE/fail"
+run 2026-11-12T13:05:00Z --clear; cleared=$rc
+run 2026-11-12T13:10:00Z --file "$root/page.md"
 if [[ $cleared -eq 0 && $rc -eq 0 ]] && grep -q '^issue' "$FAKE/calls"; then ok "a person clears the stop"; else bad "a person clears the stop" "cleared=$cleared rc=$rc"; fi
+
+# A count file that cannot be read is a stop, and its four hours run from the file's own time.
+garbled() { echo 'not json' >"$DIRECTOR_STATE/status-publish-failures.json"
+  TZ=UTC0 touch -t 202611121200.00 "$DIRECTOR_STATE/status-publish-failures.json"; }
+fresh garbled; page one 12:00 2026-11-12T12:00:00Z; garbled
+run 2026-11-12T15:59:59Z --file "$root/page.md"
+said "an unreadable count file is a stop" unknown "cannot be read" 2026-11-12T16:00:00Z
+run 2026-11-12T16:00:00Z --file "$root/page.md"
+if [[ $rc -eq 0 && $(edits) -eq 1 ]]; then ok "four hours after the file's time it tries"; else bad "four hours after the file's time it tries" "rc=$rc err=$(cat "$FAKE/err")"; fi
+
+fresh garbled2; garbled; echo "repo view" >"$FAKE/fail"
+run 2026-11-12T16:00:00Z --file "$root/page.md"
+run 2026-11-12T16:30:00Z --file "$root/page.md"
+said "a failed try on an unreadable count stays stopped" unknown "could not read GitHub" 2026-11-12T20:00:00Z
 
 fresh own
 run 2026-11-12T12:00:00Z
