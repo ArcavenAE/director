@@ -592,9 +592,16 @@ run "$work/plain" "${base[@]}" DIRECTOR_AUTO_COMPACT_WINDOW=100000 -- --own-conf
 run "$work/plain" "${base[@]}" DIRECTOR_AUTO_COMPACT_WINDOW=200000 CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 -- ; [[ "$window" == 200000 && "$out" == *"replaces the CLAUDE_CODE_AUTO_COMPACT_WINDOW"* ]] || miss "compact window: the setting did not win and say so (got '$window': $out)"
 run "$work/plain" "${base[@]}" DIRECTOR_AUTO_COMPACT_WINDOW=200000 -- --own-config planner; [[ "$window" == unset ]] || miss "compact window: a planner seat got it (got '$window')"
 run "$work/plain" "${base[@]}" "${seat_env[@]}" DIRECTOR_AUTO_COMPACT_WINDOW=200000 -- --marvel-role; [[ "$window" == unset ]] || miss "compact window: a marvel role got it (got '$window')"
-run "$work/plain" "${base[@]}" DIRECTOR_AUTO_COMPACT_SET=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000 -- --own-config planner; [[ "$window" == unset ]] || miss "compact window: a seat started from the director's shell kept it (got '$window')"
+run "$work/plain" "${base[@]}" DIRECTOR_AUTO_COMPACT_SET=200000 CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000 -- --own-config planner; [[ "$window" == unset ]] || miss "compact window: a seat started from the director's shell kept it (got '$window')"
 run "$work/plain" "${base[@]}" CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 -- --own-config planner; [[ "$window" == 300000 ]] || miss "compact window: a seat lost a variable the director did not set (got '$window')"
-for bad in 99999 200k 0 -200000 2e5 0200000 ' 200000' 'x'; do
+# Upper bound, and the size is said at each launch that sets it.
+run "$work/plain" "${base[@]}" DIRECTOR_AUTO_COMPACT_WINDOW=1000000 -- ;        [[ "$window" == 1000000 && "$(printf '%s\n' "$out" | grep -c 'compaction size.*1000000')" -eq 1 ]] || miss "compact window: the limit was not set and said in one line (got '$window': $out)"
+# A director restarted from its own shell with the setting removed.
+run "$work/plain" "${base[@]}" DIRECTOR_AUTO_COMPACT_SET=200000 CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000 -- ; [[ "$window" == unset ]] || miss "compact window: a restarted director kept the removed size (got '$window')"
+# A user's own size, for a launch from the director's shell.
+run "$work/plain" "${base[@]}" DIRECTOR_AUTO_COMPACT_SET=200000 CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 -- --own-config planner; [[ "$window" == 300000 ]] || miss "compact window: a planner lost the user's own size (got '$window')"
+run "$work/plain" "${base[@]}" "${seat_env[@]}" DIRECTOR_AUTO_COMPACT_SET=200000 CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 -- --marvel-role; [[ "$window" == 300000 ]] || miss "compact window: a marvel role lost the user's own size (got '$window')"
+for bad in 99999 200k 0 -200000 2e5 0200000 ' 200000' 'x' 1000001 2000000 99999999999999999999; do
   run "$work/plain" "${base[@]}" "DIRECTOR_AUTO_COMPACT_WINDOW=$bad" -- ;
   [[ $rc -ne 0 && -z "$ran" && "$(printf '%s\n' "$out" | grep -c .)" -eq 1 && "$out" == *DIRECTOR_AUTO_COMPACT_WINDOW* ]] || miss "compact window: '$bad' was not refused with one line before the launch (rc=$rc: $out)"
 done
