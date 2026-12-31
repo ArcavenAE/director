@@ -75,7 +75,7 @@ func (c *cue) readClasses(ctx context.Context, n uint64, now time.Time) *classRe
 	}
 	cs := c.cs
 	needFloors := !cs.floorsSet
-	timerDue := len(cs.held) > 0 && !cs.holdStart.IsZero() && !now.Before(cs.holdStart.Add(c.cfg.Window))
+	timerDue := len(cs.held) > 0 && c.holdOver(cs, now)
 	// While anything is held the waiting set is read on every tick: the count
 	// alone cannot show that the seat read the held mail and a new message
 	// arrived in the same tick, and that message must not wait for a window.
@@ -158,18 +158,19 @@ func (c *cue) applyClasses(cr *classRead, add uint64, now time.Time) uint64 {
 		switch {
 		case c.cls.isBacklog(it.Tier, it.Seq):
 			counted++
-		case class == classAct || c.openWaits > 0:
+		case c.wakesNow(class, it, now) || c.openWaits > 0:
 			// An open wait delivers what arrives, so nothing is held for it.
 			counted++
-			if cs.wake == nil && class == classAct {
+			if cs.wake == nil && c.wakesNow(class, it, now) {
 				cs.wake = m
 			}
 		default:
 			cs.held[k] = m
 			cs.order = append(cs.order, k)
 			if cs.holdStart.IsZero() {
-				cs.holdStart = now
+				cs.holdStart = now.Round(0) // wall clock: a monotonic reading stops while the host sleeps
 			}
+			c.cls.noteHeld(k, now)
 		}
 	}
 	if add > seen {
@@ -198,7 +199,7 @@ func (c *cue) raiseHeld(items []summaryItem, now time.Time) uint64 {
 			continue
 		}
 		data, _ := json.Marshal(it.Env)
-		if c.cls.classify(it.Tier, it.Seq, data, now) != classAct {
+		if !c.wakesNow(c.cls.classify(it.Tier, it.Seq, data, now), it, now) {
 			continue
 		}
 		delete(cs.held, k)
@@ -219,7 +220,7 @@ func (c *cue) raiseHeld(items []summaryItem, now time.Time) uint64 {
 // message already is. The caller holds mu.
 func (c *cue) fireHeld(now time.Time) {
 	cs := c.cs
-	if cs == nil || len(cs.held) == 0 || cs.holdStart.IsZero() || now.Before(cs.holdStart.Add(c.cfg.Window)) || c.openWaits > 0 {
+	if cs == nil || len(cs.held) == 0 || cs.holdStart.IsZero() || !c.holdOver(cs, now) || c.openWaits > 0 {
 		return
 	}
 	c.fold += uint64(len(cs.held))

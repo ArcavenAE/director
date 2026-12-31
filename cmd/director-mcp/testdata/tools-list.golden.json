@@ -70,7 +70,7 @@
       "inputSchema": {
         "properties": {
           "max": {
-            "description": "most messages to return in one call (default 1, max 50). Above 1, waiting messages return at once, oldest first.",
+            "description": "most messages to return in one call (default 1, max 50). Above 1, waiting messages return at once, oldest first. On a seat with the strict hold (DIRECTOR_CUE_STRICT=1), a call with no max returns everything waiting that fits, and remaining says what is left.",
             "type": "integer"
           },
           "older": {

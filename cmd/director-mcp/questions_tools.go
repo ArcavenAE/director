@@ -49,7 +49,9 @@ func withQuestionTools(tools []toolDef, on bool) []toolDef {
 				"text": str("the question"), "options": list("the answers offered"), "recommend": str("the one you recommend"),
 				"valid_until": str("when the recommendation must be checked again"), "reply_by": str("when work stops without an answer"),
 				"raised_by": list("message ids of the asks this question comes from"), "ask": str("intake id"), "card": str("decision card id"),
-				"waits_on": str("what waits on the answer"), "q": str("the Q number to revise"), "op": op,
+				"waits_on": str("what waits on the answer"),
+				"project":  str("the project the question belongs to"), "feature": str("the feature it belongs to"),
+				"if_nothing": str("what happens if nothing is decided"), "q": str("the Q number to revise"), "op": op,
 			}),
 		},
 		toolDef{
@@ -128,7 +130,8 @@ func runQuestionsCmd(args []string, stdout, stderr io.Writer) int {
 		fs.Var((*stringList)(&rec.Options), "option", "an answer offered (repeat)")
 		fs.Var((*stringList)(&rec.RaisedBy), "raised-by", "a message id it comes from (repeat)")
 		for name, p := range map[string]*string{"recommend": &rec.Recommend, "valid-until": &rec.ValidUntil, "reply-by": &rec.ReplyBy,
-			"ask": &rec.Ask, "card": &rec.Card, "waits-on": &rec.WaitsOn, "q": &rec.Q, "op": &rec.Op} {
+			"ask": &rec.Ask, "card": &rec.Card, "waits-on": &rec.WaitsOn,
+			"project": &rec.Project, "feature": &rec.Feature, "if-nothing": &rec.IfNothing, "q": &rec.Q, "op": &rec.Op} {
 			fs.StringVar(p, name, "", name)
 		}
 	case "close":

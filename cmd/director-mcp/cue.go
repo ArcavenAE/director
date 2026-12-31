@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"regexp"
 	"slices"
@@ -55,6 +56,12 @@ type cueConfig struct {
 	// ClassAware turns on the class-aware cue (aae-orc-bykbv): act mail cues
 	// at once, routine mail is held up to Window. Off is today's cue.
 	ClassAware bool
+	// Hold is how long the class-aware cue holds mail before one cue covers it
+	// (DIRECTOR_CUE_HOLD_SECONDS). Window keeps its other jobs.
+	Hold time.Duration
+	// Strict narrows what wakes at once under the class-aware cue (cue_hold.go),
+	// and makes a wait with no max return everything waiting. Off by default.
+	Strict bool
 }
 
 func defaultCueConfig() cueConfig {
@@ -63,6 +70,7 @@ func defaultCueConfig() cueConfig {
 		Poll:            2 * time.Second,
 		Floor:           5 * time.Second,
 		Window:          300 * time.Second,
+		Hold:            300 * time.Second,
 		SelfTestWindow:  120 * time.Second,
 		SelfTestRetries: 3,
 		SelfTestBackoff: 10 * time.Second,
@@ -91,6 +99,15 @@ func loadCueConfig() cueConfig {
 	// it on and any other set value off. Read once, at shim start.
 	class, classSet := os.LookupEnv("DIRECTOR_CUE_CLASS")
 	cfg.ClassAware = class == "1" || (!classSet && os.Getenv("DIRECTOR_GLOBAL_ROLE") == roleDirector)
+	cfg.Hold = holdFromEnv(os.Getenv(envCueHold), cfg.Hold, log.Printf)
+	strict := os.Getenv(envCueStrict)
+	cfg.Strict = strict == "1"
+	if strict != "" && !cfg.Strict {
+		log.Printf("director-mcp: %s=%q is not \"1\", so the strict rule stays off", envCueStrict, strict)
+	}
+	if !cfg.ClassAware && (cfg.Strict || os.Getenv(envCueHold) != "") {
+		log.Printf("director-mcp: %s and %s do nothing without the class-aware cue (DIRECTOR_CUE_CLASS=1)", envCueHold, envCueStrict)
+	}
 	return cfg
 }
 
@@ -186,10 +203,13 @@ type cue struct {
 	provedAt      time.Time            // when an echo last made the cue live; zero until the first proof
 	openWaits     int
 	lastSeen      uint64
-	lastCueAt     time.Time
-	fold          uint64
-	rearm         bool   // the last open wait ended; cue what is still waiting
-	pushOnly      uint64 // waits answered without blocking because the cue is live
+	// cuedSince is when the oldest cue still unanswered first went out. Cued
+	// mail reads stalled at the old bound, however long the hold is.
+	cuedSince time.Time
+	lastCueAt time.Time
+	fold      uint64
+	rearm     bool   // the last open wait ended; cue what is still waiting
+	pushOnly  uint64 // waits answered without blocking because the cue is live
 	// the cue counters (aae-orc-nqler): in memory, never reset, counted from countSince
 	countSince     time.Time
 	nCues, nRecues uint64
@@ -324,6 +344,7 @@ func (c *cue) proof() (sent uint64, provedAt time.Time) {
 // outstanding cue for receipt. It never changes the cue state.
 func (c *cue) answered() {
 	c.mu.Lock()
+	// A summary reads nothing, so cuedSince stays.
 	c.out = nil
 	c.mu.Unlock()
 }
@@ -333,7 +354,9 @@ func (c *cue) answered() {
 func (c *cue) waitBegin() {
 	c.mu.Lock()
 	c.openWaits++
-	c.out = nil
+	// The wait reads the mail. waitEnd's rearm cues what it leaves, which
+	// sets the time again.
+	c.out, c.cuedSince = nil, time.Time{}
 	c.mu.Unlock()
 }
 
@@ -431,7 +454,8 @@ func (c *cue) presenceAt(age time.Duration, known bool, unverified string) (stat
 		state = cueStateUnver
 	}
 	reason = joinReason(reason, unverified)
-	if known && unverified == "" && c.active && c.readErr == "" && c.openWaits == 0 && age >= 2*c.cfg.Window {
+	if known && unverified == "" && c.active && c.readErr == "" && c.openWaits == 0 &&
+		(age >= c.cfg.stalledAfter() || c.cuedTooLong(age)) {
 		state, stalled = cueStateStalled, true
 	}
 	return state, reason, stalled
@@ -590,6 +614,9 @@ func (c *cue) tick(ctx context.Context) {
 	if c.out != nil && n < c.out.pending {
 		c.out = nil // the cued messages left the durable: answered
 	}
+	if n == 0 {
+		c.cuedSince = time.Time{}
+	}
 	if n < c.lastSeen {
 		c.lastSeen = n
 	}
@@ -618,6 +645,11 @@ func (c *cue) tick(ctx context.Context) {
 	}
 	if cr != nil {
 		c.fireHeld(now)
+	}
+	// Under the strict rule a seat that is about to be woken for any reason is
+	// told of all its held mail, so none of it earns a wake of its own.
+	if c.fold > 0 && (c.lastCueAt.IsZero() || now.Sub(c.lastCueAt) >= c.cfg.Floor) {
+		c.takeAllHeld()
 	}
 	if c.rearm && c.openWaits == 0 {
 		c.rearm = false
@@ -670,6 +702,9 @@ func (c *cue) tick(ctx context.Context) {
 		p := c.params(m, c.fold, now)
 		c.out = &pendingCue{first: now, meta: m, count: c.fold, pending: n}
 		c.lastCueAt, c.fold = now, 0
+		if c.cuedSince.IsZero() {
+			c.cuedSince = now
+		}
 		c.countCue(m)
 		c.mu.Unlock()
 		emits = append(emits, p)
@@ -690,6 +725,13 @@ func (c *cue) tick(ctx context.Context) {
 	}
 	if recue != nil && !sendNew {
 		c.mu.Lock()
+		// Under the strict rule a repeated cue covers the mail held since
+		// the first one, so that mail earns no wake of its own.
+		if c.cfg.Strict && c.cs != nil && len(c.cs.held) > 0 {
+			recue.count += uint64(len(c.cs.held))
+			recue.pending = n
+			c.cs.clearHeld()
+		}
 		p := c.params(recue.meta, recue.count, now)
 		if laneN > 0 && laneOldest != nil {
 			if m, ok := p["meta"].(map[string]any); ok {
@@ -994,4 +1036,20 @@ func (c *cue) countCue(m *cueMeta) {
 	c.bySender[sender]++
 	c.byPerformative[perf]++
 	c.byRole[role]++
+}
+
+// cuedSlack allows for the age and the cue time being read on two clocks.
+const cuedSlack = 30 * time.Second
+
+// cuedTooLong reports mail that was cued and left unread past twice the
+// window. The caller holds mu.
+func (c *cue) cuedTooLong(age time.Duration) bool {
+	bound := 2 * c.cfg.Window
+	if c.cuedSince.IsZero() {
+		return false
+	}
+	// Mail the cue covered is at least as old as the cue. When the oldest
+	// waiting message is younger, the covered mail has gone.
+	since := c.now().Sub(c.cuedSince)
+	return since >= bound && age+cuedSlack >= since
 }

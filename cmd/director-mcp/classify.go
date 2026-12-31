@@ -75,8 +75,9 @@ type classifier struct {
 	memo    map[classKey]classEntry
 	decodes int // messages decoded, for the once-per-message check
 	floor   map[string]uint64
-	asks    map[string]*askState // every sent message id -> whether it was an ask, and who answered it
-	askList []string             // insertion order, for eviction
+	asks    map[string]*askState   // every sent message id -> whether it was an ask, and who answered it
+	askList []string               // insertion order, for eviction
+	heldAt  map[classKey]time.Time // when the cue first held a message the seat has not read
 }
 
 func newClassifier() *classifier {
