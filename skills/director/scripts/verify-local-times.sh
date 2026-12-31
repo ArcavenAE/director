@@ -164,6 +164,11 @@ for z in /etc/hosts EST5EDT,garbage; do
   first_is "a host TZ of $z is said" "now 19:44 UTC (the host zone TZ=\"$z\" is not a time zone this host knows)" TZ="$z"
 done
 first_is "an empty host TZ is UTC" "now 19:44 UTC" TZ=
+first_is "a host TZ of only a colon is UTC" "now 19:44 UTC" TZ=:
+for z in "" :; do
+  got="$(env TZ="$z" DIRECTOR_PROFILE= DIRECTOR_STATE="$root/empty" "$here/director-profile" time-zone)"
+  [[ "$got" == '["UTC", null]' ]] && ok "host TZ '$z' is named UTC, not left to the C library's label" || bad "time-zone verb with TZ '$z'" "$got"
+done
 setzone
 first_is "a profile with no key and a host TZ that is no zone" 'now 19:44 UTC (the host zone TZ="Mars/Olympus" is not a time zone this host knows)' TZ=Mars/Olympus
 
