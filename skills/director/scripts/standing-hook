@@ -135,17 +135,34 @@ FMT = "%Y-%m-%dT%H:%M:%SZ"
 PROFILE = []  # director-profile's names, loaded once from beside this script
 
 
+def profile_names():
+    """director-profile, beside this script, is the one reader of the operating profile."""
+    if not PROFILE:
+        path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "director-profile")
+        names = {"__name__": "director_profile", "__file__": path}
+        with open(path, encoding="utf-8") as fh:
+            exec(compile(fh.read(), path, "exec"), names)
+        PROFILE.append(names)
+    return PROFILE[0]
+
+
+def unused_sources():
+    """The sources this session does not use: the profile's `unused` list, and desk when DIRECTOR_DESK=0. A
+    profile that cannot be read silences nothing."""
+    try:
+        out = set(profile_names()["unused_sources"]())
+    except Exception:
+        out = set()
+    if os.environ.get("DIRECTOR_DESK") == "0":
+        out.add("desk")
+    return out
+
+
 def local_time(t, fmt):
     """The aware time t in the user's zone. director-profile, beside this script, is the one reader of
     the setting. If it cannot be loaded the time shows as UTC and says why, never as a guess."""
     try:
-        if not PROFILE:
-            path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "director-profile")
-            names = {"__name__": "director_profile", "__file__": path}
-            with open(path, encoding="utf-8") as fh:
-                exec(compile(fh.read(), path, "exec"), names)
-            PROFILE.append(names)
-        return PROFILE[0]["local_time"](t, fmt)
+        return profile_names()["local_time"](t, fmt)
     except Exception as err:
         utc = t.astimezone(datetime.timezone.utc).strftime(fmt)
         return "%s (time_zone not read: %s)" % (utc, type(err).__name__)
@@ -316,8 +333,10 @@ def whole(path):
     return d
 
 
-def waiting_line():
-    reads, read_age, why_reads = read_input("desk-reads.jsonl", "read_at", last_row)
+def waiting_line(desk=True):
+    reads, read_age, why_reads = None, None, None
+    if desk:
+        reads, read_age, why_reads = read_input("desk-reads.jsonl", "read_at", last_row)
     prs, _, why_prs = read_input("waiting-prs.json", "written_at", whole)
     why = []
     if why_reads:
@@ -328,7 +347,7 @@ def waiting_line():
         return f"waiting: UNKNOWN ({'; '.join(why)})"
     t_now = now()
     clauses = []
-    answers = [r for r in reads["answered_not_relayed"] if isinstance(r, dict) and isinstance(r.get("card"), str)]
+    answers = [r for r in (reads["answered_not_relayed"] if desk else []) if isinstance(r, dict) and isinstance(r.get("card"), str)]
     if answers:
         ages = []
         for r in answers:
@@ -350,7 +369,8 @@ def waiting_line():
     clauses.extend(loop_waiting_clauses(t_now))
     if not clauses:
         return None
-    clauses.append(f"Desk read {age_text(read_age)} ago")
+    if desk:
+        clauses.append(f"Desk read {age_text(read_age)} ago")
     return "waiting: " + "; ".join(clauses)
 
 
@@ -813,33 +833,105 @@ def bound_env(name, default):
     return v if math.isfinite(v) and v > 0 else default
 
 
-def due_lines():
+FOLLOWUP_ROWS = 3
+FOLLOWUP_TEXT = 80
+
+
+def followup_lines():
+    """Overdue follow-ups, oldest due first: a count, at most three rows and the rest as a number. The record is
+    $DIRECTOR_STATE/followups.jsonl, which `dws followup` writes. No file, or nothing overdue, prints nothing;
+    a file or a line that cannot be read is said, once."""
+    try:
+        rows, bad = profile_followups()
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError) as err:
+        return [f"follow-ups: UNKNOWN (followups.jsonl unreadable: {getattr(err, 'strerror', None) or type(err).__name__})"]
+    out = []
+    if bad:
+        out.append(f"follow-ups: UNKNOWN ({bad} unreadable line(s) in followups.jsonl)")
+    if not rows:
+        return out
+    out.append(f"follow-ups overdue: {len(rows)}")
+    for due, r in rows[:FOLLOWUP_ROWS]:
+        text = " ".join(r["what"].split())[:FOLLOWUP_TEXT]
+        out.append(f"  {r['id']} ({' '.join(r['owner'].split())}, due {local_time(due, '%d %b %H:%M')}) {text}")
+    if len(rows) > FOLLOWUP_ROWS:
+        out.append(f"  +{len(rows) - FOLLOWUP_ROWS} more: dws followup list")
+    return out
+
+
+def profile_followups():
+    """(overdue rows as (due, record), count of unreadable lines). A date is due at the end of that day in the
+    profile's zone."""
+    with open(os.path.join(state_dir(), "followups.jsonl"), encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    found, closed, bad = {}, set(), 0
+    for raw in lines:
+        if not raw.strip():
+            continue
+        try:
+            r = json.loads(raw)
+            if r["event"] == "close":
+                closed.add(r["id"])
+            elif r["event"] == "add" and all(isinstance(r[k], str) for k in ("id", "what", "owner", "due")):
+                found[r["id"]] = (due_time(r["due"]), r)
+            else:
+                bad += 1
+        except (ValueError, KeyError, TypeError, OverflowError):
+            bad += 1
+    t_now = now()
+    rows = [v for k, v in found.items() if k not in closed and v[0] < t_now]
+    return sorted(rows, key=lambda v: (v[0], v[1]["id"])), bad
+
+
+def due_time(raw):
+    """A follow-up's due as an aware time: a time with Z or an offset, with or without seconds, or a date, which
+    is due when that day ends in the zone times are shown in."""
+    if re.fullmatch(r"\d{4}-\d\d-\d\d", raw):
+        day = datetime.datetime.strptime(raw, "%Y-%m-%d") + datetime.timedelta(days=1)
+        try:
+            names = profile_names()
+            names["local_time"](now(), "%H")  # reads the zone once and keeps it
+            zone = names["_SHOWN"][0][0]
+        except Exception:
+            zone = None
+        return day.replace(tzinfo=zone) if zone else day.astimezone()
+    t = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        raise ValueError("a time needs Z or an offset")
+    return t
+
+
+def due_lines(unused=()):
     """One `due:` line for each overdue artifact-write step: a Desk read (desk-reads.jsonl last written over 24 h
     ago) and a dash write (dash-writer.json last_run over 30 min ago). The tick's loop-status.json is the
     gate: missing, unreadable, in the future or older than the tick bound gives one `due: UNKNOWN (<reason>)`
-    line, so a dead tick never reads as nothing due. A step with no stamp at all is overdue ("never")."""
-    path = os.path.join(state_dir(), LOOP_STATUS)
-    try:
-        with open(path, encoding="utf-8") as f:
-            ran = parse_stamp(json.load(f)["ran_at"])
-    except FileNotFoundError:
-        return ["due: UNKNOWN (loop-status.json missing)"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return ["due: UNKNOWN (loop-status.json unreadable)"]
+    line, so a dead tick never reads as nothing due. With the loop unused there is no tick to gate on. An unused
+    Desk or dashboard has no line. A step with no stamp at all is overdue ("never")."""
     t_now = now()
-    tick_age = (t_now - ran).total_seconds()
-    if tick_age < 0:
-        return ["due: UNKNOWN (loop-status.json is stamped in the future)"]
-    bound = tick_max_minutes()
-    if tick_age > bound * 60:
-        return [f"due: UNKNOWN (loop-status.json is {age_text(tick_age)} old, over {bound:g}m)"]
+    if "loop" not in unused:
+        path = os.path.join(state_dir(), LOOP_STATUS)
+        try:
+            with open(path, encoding="utf-8") as f:
+                ran = parse_stamp(json.load(f)["ran_at"])
+        except FileNotFoundError:
+            return ["due: UNKNOWN (loop-status.json missing)"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return ["due: UNKNOWN (loop-status.json unreadable)"]
+        tick_age = (t_now - ran).total_seconds()
+        if tick_age < 0:
+            return ["due: UNKNOWN (loop-status.json is stamped in the future)"]
+        bound = tick_max_minutes()
+        if tick_age > bound * 60:
+            return [f"due: UNKNOWN (loop-status.json is {age_text(tick_age)} old, over {bound:g}m)"]
     out = []
     desk_max = bound_env("DIRECTOR_DESK_READ_MAX_HOURS", DESK_READ_HOURS) * 3600
     try:
         desk_age = t_now.timestamp() - os.stat(os.path.join(state_dir(), "desk-reads.jsonl")).st_mtime
     except OSError:
         desk_age = None
-    if desk_age is None or desk_age > desk_max:
+    if "desk" not in unused and (desk_age is None or desk_age > desk_max):
         out.append("due: Desk read overdue (" + ("never read" if desk_age is None else f"last {age_text(desk_age)} ago") + f", over {age_text(desk_max)})")
     dash_max = bound_env("DIRECTOR_DASH_WRITE_MAX_MINUTES", DASH_WRITE_MINUTES) * 60
     dash_age = None
@@ -848,7 +940,7 @@ def due_lines():
             dash_age = (t_now - parse_stamp(json.load(f)["last_run"])).total_seconds()
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    if dash_age is None or dash_age > dash_max:
+    if "dashboard" not in unused and (dash_age is None or dash_age > dash_max):
         out.append("due: dash write overdue (" + ("never written" if dash_age is None else f"last {age_text(dash_age)} ago") + f", over {age_text(dash_max)})")
     return out
 
@@ -922,8 +1014,9 @@ def main():
             show_rules(part)
         else:
             print(RULES_NOTE)
+    unused = unused_sources()
     if "--loop-line" in args:
-        line = loop_line()
+        line = None if "loop" in unused else loop_line()
         if line:
             print(shorten(line) if "--rules" in args else line)
         return
@@ -931,22 +1024,24 @@ def main():
         return
     print(clock_line())
     print(age_line())
-    print(CHECKLIST)
-    print(dash_line())
-    print(scan_line())
-    line = loop_line()
+    print(CHECKLIST.replace(", and answered Desk cards and page picks read,", "") if "desk" in unused else CHECKLIST)
+    if "dashboard" not in unused:
+        print(dash_line())
+    if "idea_scan" not in unused:
+        print(scan_line())
+    line = None if "loop" in unused else loop_line()
     if line:
         print(line)
     line = asks_line()
     if line:
         print(line)
-    line = beat_line()
+    line = None if "loop" in unused else beat_line()
     if line:
         print(line)
-    line = card_line()
+    line = None if "desk" in unused else card_line()
     if line:
         print(line)
-    line = batch_line()
+    line = None if "desk" in unused else batch_line()
     if line:
         print(line)
     line = inbox_line()
@@ -955,9 +1050,11 @@ def main():
     line = shelf_line()
     if line:
         print(line)
-    for line in due_lines():
+    for line in due_lines(unused):
         print(line)
-    line = waiting_line()
+    for line in followup_lines():
+        print(line)
+    line = waiting_line("desk" not in unused)
     if line:
         print(line)
 

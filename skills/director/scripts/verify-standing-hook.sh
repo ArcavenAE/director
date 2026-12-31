@@ -701,7 +701,8 @@ quiet "loop unused: no missing-status line" 'loop-status'
 says "loop unused: a used Desk is still judged" '^due: Desk read overdue \(never read'
 says "loop unused: a used dashboard is still judged" '^due: dash write overdue \(last '
 ustate all 'unused = ["desk", "dashboard", "idea_scan", "loop"]'; out="$(hook)"
-quiet "all unused: none of the dead lines" '^(dash last|stalled ideas|card batches|due:|waiting:|loop:)'
+quiet "all unused: none of the dead lines" '^(dash last|stalled ideas|card batches|due:|loop:)|Desk|desk-reads'
+says "all unused: the waiting PR half, which is none of them, still speaks" '^waiting: UNKNOWN \(waiting-prs.json missing'
 says "all unused: the drain age stays" '^drain age: '
 ustate broken 'unused = ["dashboard"]'; echo 'not json' >"$DIRECTOR_STATE/desk/cards.jsonl"; out="$(hook)"
 says "a used source that is broken still says so" '^card batches parsed and never checked: UNKNOWN'
