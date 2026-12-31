@@ -692,9 +692,17 @@ func (b *Bus) adoptTick(ctx context.Context, logf func(string, ...any)) {
 	if ticks >= adoptTicks {
 		return
 	}
+	// The last beat has no later one, so planning leaves the take half of the
+	// time that is left.
+	pctx := ctx
+	if end, ok := ctx.Deadline(); ok && last {
+		var pcancel context.CancelFunc
+		pctx, pcancel = context.WithTimeout(ctx, time.Until(end)/2)
+		defer pcancel()
+	}
 	role := b.roleSubject(b.self.Workspace, b.self.Team, b.self.Role)
 	if b.adopt.roleAsk > 0 {
-		if p, err := b.planSubject(ctx, v, role, b.adopt.roleAsk); err == nil {
+		if p, err := b.planSubject(pctx, v, role, b.adopt.roleAsk); err == nil {
 			if p.acked {
 				b.adopt.roleUpto = b.adopt.roleAsk
 			}
@@ -707,7 +715,7 @@ func (b *Bus) adoptTick(ctx context.Context, logf func(string, ...any)) {
 		p, kept := b.adopt.plans[subject]
 		if !kept {
 			var err error
-			if p, err = b.planSubject(ctx, v, subject, upto); err != nil {
+			if p, err = b.planSubject(pctx, v, subject, upto); err != nil {
 				if logf != nil {
 					logf("adopt: reading %s's mail failed: %v", from, err)
 				}
@@ -741,6 +749,8 @@ func (b *Bus) adoptTick(ctx context.Context, logf func(string, ...any)) {
 			p.fresh = slices.DeleteFunc(slices.Concat(p.older, p.fresh), func(m unreadMsg) bool { return m.seq < lower })
 			p.older = nil
 		}
+	} else {
+		delete(b.adopt.plans, role) // a live seat of the role may be reading it
 	}
 	for subject, id := range b.candidates(v) {
 		if !b.gone(v, id) {
