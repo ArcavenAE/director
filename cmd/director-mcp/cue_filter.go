@@ -254,6 +254,9 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 			if _, isHeld := held[it.Seq]; isHeld {
 				continue // in the caller's reply: taken off once, by the caller's hold
 			}
+			if g.reach != nil && isReachTest(it.Env) {
+				continue // never a filter drop here: the reach count takes it off
+			}
 			drop, text, doubt, off := g.forFilter.decideOff(pctx, it.Env, roster)
 			if drop && off {
 				// The cue leaves this message out, so no seat may drain it and send the

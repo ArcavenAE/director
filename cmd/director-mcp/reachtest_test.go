@@ -353,3 +353,33 @@ func TestAnsweredReachTestsAreNotReportedAsFilterDrops(t *testing.T) {
 		t.Errorf("for_filter dropped = %v, want 0", got)
 	}
 }
+
+// With the FOR filter on, a marked test for another seat must be taken off the
+// count once, not as a filter drop and again as an answered test.
+func TestAForeignReachTestBehindMailIsTakenOffTheCountOnce(t *testing.T) {
+	t.Setenv("DIRECTOR_FOR_FILTER", "1")
+	r := newReachRig(t)
+	b := r.seat(t, roleDirector)
+	foreign := map[string]any{"type": "text", "data": "FOR alpha-supervisor-g1-0\nping"}
+	// The filter needs a live seat of that name to call the text another's.
+	kv, err := r.gjs.KeyValue(r.ctx, globalPresenceBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := globalConfig{Domain: "global", Cluster: "c1", Role: roleSupervisor}
+	row, _ := json.Marshal(map[string]any{"cluster": "c1", "role": roleSupervisor, "agent_id": "alpha-supervisor-g1-0",
+		"team": "alpha", "instance": "01DDDDDDDDDDDDDDDDDDDDDDDD", "state": "live", "ts": time.Now().UTC().Format(time.RFC3339)})
+	if _, err := kv.Put(r.ctx, other.presenceKey("01DDDDDDDDDDDDDDDDDDDDDDDD"), row); err != nil {
+		t.Fatal(err)
+	}
+	// The control: unmarked, this text is another seat's and is not counted.
+	r.send(t, b, "u1", "REQUEST", reachSender, map[string]any{"content": foreign})
+	if n := tick(t, r, b); n != 0 {
+		t.Fatalf("control: the tick counts %d for another seat's text, want 0", n)
+	}
+	r.send(t, b, "m1", "REQUEST", reachSender, nil)
+	r.send(t, b, "t1", "REQUEST", reachSender, map[string]any{"reach_test": true, "content": foreign})
+	if n := tick(t, r, b); n != 1 {
+		t.Errorf("the tick counts %d with one ordinary message waiting, want 1", n)
+	}
+}
