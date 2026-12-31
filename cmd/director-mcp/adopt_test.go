@@ -365,3 +365,100 @@ func TestAHeadStartDoesNotCountAsReadingWhatItSkipped(t *testing.T) {
 	sort.Strings(got)
 	wantIDs(t, "the next only seat", got, seq("role", 1, 2))
 }
+
+// Role mail that arrives after the takeover belongs to the seat's own role
+// durable alone.
+func TestLaterRoleMailComesOnceAfterATakeover(t *testing.T) {
+	r := newAdoptRig(t)
+	r.predecessorReadOne()
+	b, _ := r.seat(adoptB, "supervisor", "", "head")
+	wantIDs(t, "the takeover", r.collect(b), seq("role", 2, 3))
+	r.send(lineRole("supervisor"), "role", 4, 4)
+	if n, err := b.pendingByTier(r.ctx); err != nil || n != 1 {
+		t.Errorf("waiting is %d (%v) after one later message, want 1", n, err)
+	}
+	wantIDs(t, "the later read", r.collect(b), seq("role", 4, 4))
+}
+
+// takeoverThenEnd has one seat leave role mail unread, a second take it over
+// without reading it, read one newer role message and end.
+func (r *adoptRig) takeoverThenEnd(from, to int) {
+	r.t.Helper()
+	a, stop := r.seat(adoptA, "supervisor", "", "")
+	r.send(lineRole("supervisor"), "role", 100, 100)
+	lineReadAck(r.t, r.ctx, a, 1)
+	r.send(lineRole("supervisor"), "role", from, to)
+	r.exit(a, stop)
+	b, bstop := r.seat(adoptB, "supervisor", "", "head")
+	r.send(lineRole("supervisor"), "new", 1, 1)
+	lineReadAck(r.t, r.ctx, b, 1)
+	for end := time.Now().Add(5 * time.Second); len(b.inheritSources()) == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			r.t.Fatal("setup: the second seat took nothing over")
+		}
+	}
+	r.exit(b, bstop)
+}
+
+func TestLinkedSuccessorGetsRoleMailItsPredecessorTookOverUnread(t *testing.T) {
+	r := newAdoptRig(t)
+	r.takeoverThenEnd(101, 103)
+	c, _ := r.seat(adoptC, "supervisor", adoptB, "")
+	wantIDs(t, "the linked successor", r.collect(c), seq("role", 101, 103))
+}
+
+func TestLinkedSuccessorReadsRoleMailItsPredecessorSetAside(t *testing.T) {
+	r := newAdoptRig(t)
+	r.takeoverThenEnd(101, 160)
+	c, _ := r.seat(adoptC, "supervisor", adoptB, "")
+	got := append(r.collect(c), r.olderIDs(c)...)
+	sort.Strings(got)
+	wantIDs(t, "the linked successor", got, seq("role", 101, 160))
+}
+
+// The global inbox has no limit, and its start says how much is waiting.
+func TestASoleSupervisorGetsAllWaitingGlobalMailAndItsCount(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := startScratchServer(t)
+	nc, _ := provision(t, ctx, url)
+	gjs, _ := jetstream.NewWithDomain(nc, "global")
+	if _, err := gjs.CreateStream(ctx, jetstream.StreamConfig{Name: "GLOBAL_TO_c1", Subjects: []string{"global.c1.>"}}); err != nil {
+		t.Fatal(err)
+	}
+	gcfg := &globalConfig{Domain: "global", Cluster: "c1", Role: roleSupervisor}
+	seat := func(id, start string) *Bus {
+		t.Setenv("DIRECTOR_START", start)
+		t.Setenv("MARVEL_PREDECESSOR", "")
+		b, err := connect(ctx, url, Sender{AgentID: id, Role: "supervisor", Workspace: lineWS, Team: lineTeam}, gcfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(b.close)
+		return b
+	}
+	pubEnv(t, ctx, gjs, "global.c1.supervisor.inbox", "g0", "INFORM", "read by the predecessor")
+	a := seat(adoptA, "")
+	if r, err := a.receiveTiered(ctx, 8*time.Second); err != nil || r.Env == nil {
+		t.Fatalf("setup read: %+v %v", r, err)
+	}
+	a.close()
+	for i := 1; i <= 60; i++ {
+		pubEnv(t, ctx, gjs, "global.c1.supervisor.inbox", "g"+strconv.Itoa(i), "INFORM", "while nobody held the seat")
+	}
+	b := seat(adoptB, "head")
+	if notes := strings.Join(b.startLinesCopy(), "\n"); !strings.Contains(notes, "60 message(s) waiting on the global inbox") {
+		t.Errorf("start lines %q do not show 60 waiting global messages", notes)
+	}
+	got := 0
+	for end := time.Now().Add(5 * time.Second); got < 60 && time.Now().Before(end); {
+		res, err := b.receiveBatch(ctx, time.Second, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got += len(res.Items)
+	}
+	if got != 60 {
+		t.Errorf("the new sole supervisor read %d global messages, want all 60", got)
+	}
+}
