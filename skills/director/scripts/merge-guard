@@ -254,50 +254,71 @@ not_passing="$(jq -r '.statusCheckRollup[]
       select((.conclusion // "") as $c | ["SUCCESS","NEUTRAL","SKIPPED"] | index($c) | not)
       | "\(.name) \(.conclusion // .status)"
     end' <<<"$json")" || unread "failed-check list"
-# A failed check-run is set aside only by a LATER workflow run of the same check
-# (name, workflow, app and event): the failure started before every same-name
-# job of the newest run, and all of those succeeded. A sibling job in its own
-# run never sets it aside. gh pr view does not say who ran a check, so ask, only
-# when something failed. A run with no workflow, app, event, run id or
-# comparable time is never set aside.
+# A failed check-run is set aside only when a later run of the same check passed;
+# the rules are the defs below. Everything else stops as before. gh pr view does
+# not say who ran a check, so ask, only when something did not pass. A read that
+# fails, or does not list the same results, sets nothing aside.
+identity_query='query($o:String!,$n:String!,$s:GitObjectID!){repository(owner:$o,name:$n){object(oid:$s){... on Commit{oid associatedPullRequests(first:20){totalCount nodes{number headRefOid}} statusCheckRollup{contexts(first:100){totalCount nodes{__typename ... on CheckRun{name status conclusion startedAt checkSuite{app{databaseId} workflowRun{databaseId runNumber event workflow{databaseId}}}} ... on StatusContext{context state}}}}}}}}'
+identity_rules='
+  def passes: if .__typename == "StatusContext" then .state == "SUCCESS"
+    else .status == "COMPLETED" and (.conclusion | IN("SUCCESS","NEUTRAL","SKIPPED")) end;
+  # Both reads must list the same results; gh pr view writes "" for null.
+  def results: map(if .__typename == "StatusContext" then [.__typename, .context, .state]
+    else [.__typename, .name, .status, (.conclusion // "")] end) | sort;
+  # Only a finished failure can be set aside, never a run still going.
+  def finished_failure: .__typename == "CheckRun" and .status == "COMPLETED"
+    and (.conclusion | IN("FAILURE","TIMED_OUT","CANCELLED"));
+  def run: .checkSuite.workflowRun;
+  # Same check: app, workflow, event and name. Only pull request events: other
+  # runs can differ by input or ref.
+  def key: if .__typename == "CheckRun" and (.name | type) == "string"
+      and (.checkSuite.app.databaseId | type) == "number"
+      and (run.workflow.databaseId | type) == "number"
+      and (run.event | IN("pull_request","pull_request_target"))
+    then [.checkSuite.app.databaseId, run.workflow.databaseId, run.event, .name] else null end;
+  # A real time, a run id and a run number, or nothing is set aside.
+  def comparable: (.startedAt as $t | try (($t | fromdateiso8601 | todateiso8601) == $t) catch false)
+    and (run.databaseId | type) == "number" and (run.runNumber | type) == "number";
+  # Later: the run with the highest run number, another run than the failed one,
+  # all of whose same-name jobs passed and started after the failure.
+  def replaced_by($g): . as $r
+    | if ($g | length) == 0 or (all($g[]; comparable) | not) then false else
+        ($g | map(run.runNumber) | max) as $top
+        | ([$g[] | select(run.runNumber == $top) | run.databaseId] | unique) as $ids
+        | [$g[] | select([run.databaseId] == $ids)] as $jobs
+        | ($ids | length) == 1 and [$r | run.databaseId] != $ids
+          and ($r | run.runNumber) < $top
+          and $r.startedAt < ($jobs | map(.startedAt) | min)
+          and all($jobs[]; .status == "COMPLETED" and .conclusion == "SUCCESS")
+      end;
+  if length != 1 then error("not one document") else .[0].data.repository.object end
+  | .statusCheckRollup.contexts as $c
+  | if .oid != $sha or $c.totalCount != ($c.nodes | length) or ($c.nodes | results) != ($view | results)
+    then error("not the same checks") else . end
+  # Checks hang on the commit, so another PR with it could supply the pass. A
+  # closed PR may not be listed.
+  | (.associatedPullRequests | .totalCount == 1 and [.nodes[] | [.number, .headRefOid]] == [[$num, $sha]]) as $alone
+  | [$c.nodes[] | select(passes | not) | . as $r | ($r | key) as $k
+     | if $alone and $k != null and ($r | finished_failure) and ($r | comparable)
+          and ($r | replaced_by([$c.nodes[] | select(key == $k)]))
+       then null else "\($r.name // $r.context) \($r.conclusion // $r.status // $r.state)" end]
+  | {aside: map(select(. == null)) | length, stands: map(select(. != null))}'
 superseded=0
 if [[ -n "$not_passing" ]]; then
-  want="$(jq '.statusCheckRollup | length' <<<"$json")" || unread "count of checks"
-  rollup_view="$json"
-  # A read that fails, or does not list the same checks, sets nothing aside.
-  if json="$(gh api graphql -f o="${repo%/*}" -f n="${repo#*/}" -f s="$head_sha" -f query='query($o:String!,$n:String!,$s:GitObjectID!){repository(owner:$o,name:$n){object(oid:$s){... on Commit{oid statusCheckRollup{contexts(first:100){totalCount nodes{__typename ... on CheckRun{name status conclusion startedAt checkSuite{app{databaseId} workflowRun{databaseId event workflow{databaseId}}}} ... on StatusContext{context state}}}}}}}}' 2>"$err")" \
-    && judged="$(jq -r --arg sha "$head_sha" --argjson want "$want" '
-    def passes: if .__typename == "StatusContext" then .state == "SUCCESS"
-      else .status == "COMPLETED" and (.conclusion | IN("SUCCESS","NEUTRAL","SKIPPED")) end;
-    def key: if .__typename == "CheckRun" and (.name | type) == "string"
-        and (.checkSuite.app.databaseId | type) == "number"
-        and (.checkSuite.workflowRun.workflow.databaseId | type) == "number"
-        and (.checkSuite.workflowRun.event | type) == "string" and (.checkSuite.workflowRun.event | length) > 0
-      then [.checkSuite.app.databaseId, .checkSuite.workflowRun.workflow.databaseId, .checkSuite.workflowRun.event, .name] else null end;
-    def run: .checkSuite.workflowRun.databaseId;
-    def timed: (.startedAt | type) == "string" and (.startedAt | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"));
-    .data.repository.object
-    | if .oid != $sha or .statusCheckRollup.contexts.totalCount != $want
-        or (.statusCheckRollup.contexts.nodes | length) != $want then error("not the same checks") else . end
-    | .statusCheckRollup.contexts.nodes as $all
-    | $all[] | select(passes | not) | . as $r | ($r | key) as $k
-    | [$all[] | select($k != null and key == $k)] as $g
-    | if $k != null and all($g[]; timed and (run | type) == "number")
-        and (($g | map(.startedAt) | max) as $m
-             | ([$g[] | select(.startedAt == $m) | run] | unique) as $newest
-             | [$g[] | select([run] == $newest)] as $jobs
-             | ($newest | length) == 1 and [$r | run] != $newest
-               and $r.startedAt < ($jobs | map(.startedAt) | min)
-               and all($jobs[]; .status == "COMPLETED" and .conclusion == "SUCCESS"))
-      then "superseded"
-      else "stands \(.name // .context) \(.conclusion // .status // .state)" end' <<<"$json" 2>/dev/null)" \
-    && [[ -n "$judged" ]]; then
-    superseded="$(grep -c '^superseded$' <<<"$judged" || true)"
-    not_passing="$(sed -n 's/^stands //p' <<<"$judged")"
+  view_checks="$(jq -c '.statusCheckRollup' <<<"$json")" || unread "check list"
+  nbad="$(jq 'map(select(if .__typename == "StatusContext" then .state != "SUCCESS" else (.conclusion // "" | IN("SUCCESS","NEUTRAL","SKIPPED") | not) end)) | length' <<<"$view_checks")" || unread "count of checks not passing"
+  if reply="$(gh api graphql -f o="${repo%/*}" -f n="${repo#*/}" -f s="$head_sha" -f query="$identity_query" 2>"$err")" \
+    && judged="$(jq -sc --arg sha "$head_sha" --argjson num "$num" --argjson view "$view_checks" "$identity_rules" <<<"$reply" 2>/dev/null)" \
+    && jq -e --argjson nbad "$nbad" '.aside + (.stands | length) == $nbad' >/dev/null 2>&1 <<<"$judged"; then
+    superseded="$(jq .aside <<<"$judged")"
+    if [[ "$(jq '.stands | length' <<<"$judged")" -eq 0 ]]; then
+      not_passing=""
+    else
+      not_passing="$(jq -r '.stands[]' <<<"$judged")"
+    fi
   else
     not_passing="$not_passing"$'\n'"(cannot read the check identity, so no older run is set aside)"
   fi
-  json="$rollup_view"
 fi
 [[ -z "$not_passing" ]] || stop "checks not passing: $(tr '\n' ';' <<<"$not_passing" | sed 's/;$//')"
 # A SKIPPED check-run passes but did not run (director ruling 01M8Z5FS69).
