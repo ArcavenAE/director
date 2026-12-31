@@ -475,3 +475,64 @@ func TestAFailedTakeoverSpendsNothing(t *testing.T) {
 		t.Errorf("the budget is %d after a takeover that failed, want %d", b.adopt.budget, inheritCap)
 	}
 }
+
+// A killed seat leaves its presence row until the TTL. Its replacement takes the
+// role mail when the row goes, not only if it was gone at connect.
+func TestRoleMailOfAKilledSeatIsTakenWhenItsRowGoes(t *testing.T) {
+	r := newAdoptRig(t)
+	a, stop := r.seat(adoptA, "supervisor", "", "")
+	r.send(lineRole("supervisor"), "role", 1, 1)
+	lineReadAck(t, r.ctx, a, 1)
+	r.send(lineRole("supervisor"), "role", 2, 3)
+	stop()
+	a.close()
+	b, _ := r.seat(adoptB, "supervisor", "", "head")
+	if err := b.kv.Delete(r.ctx, "presence."+lineTeam+"."+adoptA+"."+a.instance); err != nil {
+		t.Fatal(err)
+	}
+	wantIDs(t, "the replacement", r.collect(b), seq("role", 2, 3))
+}
+
+func TestGlobalMailOfAKilledSeatReachesItsReplacement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := startScratchServer(t)
+	nc, _ := provision(t, ctx, url)
+	gjs, _ := jetstream.NewWithDomain(nc, "global")
+	if _, err := gjs.CreateStream(ctx, jetstream.StreamConfig{Name: "GLOBAL_TO_c1", Subjects: []string{"global.c1.>"}}); err != nil {
+		t.Fatal(err)
+	}
+	gcfg := &globalConfig{Domain: "global", Cluster: "c1", Role: roleSupervisor}
+	seat := func(id, start string) *Bus {
+		t.Setenv("DIRECTOR_START", start)
+		t.Setenv("MARVEL_PREDECESSOR", "")
+		b, err := connect(ctx, url, Sender{AgentID: id, Role: "supervisor", Workspace: lineWS, Team: lineTeam}, gcfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(b.close)
+		return b
+	}
+	pubEnv(t, ctx, gjs, "global.c1.supervisor.inbox", "g0", "INFORM", "read by the predecessor")
+	a := seat(adoptA, "")
+	if r, err := a.receiveTiered(ctx, 8*time.Second); err != nil || r.Env == nil {
+		t.Fatalf("setup read: %+v %v", r, err)
+	}
+	// Killed: both presence rows stay.
+	g := a.global
+	if _, err := a.kv.Put(ctx, "presence."+lineTeam+"."+adoptA+"."+a.instance, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.kv.Put(ctx, g.cfg.presenceKey(a.instance), []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	a.close()
+	pubEnv(t, ctx, gjs, "global.c1.supervisor.inbox", "g1", "INFORM", "while nobody held the seat")
+	res, err := seat(adoptB, "head").receiveBatch(ctx, 3*time.Second, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(res.Items); !slices.Equal(got, []string{"global:g1"}) {
+		t.Errorf("the replacement read %v, want [global:g1]", got)
+	}
+}
