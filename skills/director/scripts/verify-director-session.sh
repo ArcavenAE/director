@@ -590,7 +590,7 @@ run "$work/plain" -- --own-config director
 run "$work/plain" "${seat_env[@]}" -- --marvel-role
 [[ "$rc" -eq 0 && "$argv" == *"$(lecmd "$sdir/login-expiry")"* ]] || miss "login expiry: --marvel-role did not point the bus program at the login-expiry beside the launcher: rc=$rc argv=$argv"
 run "$work/plain" DIRECTOR_LOGIN_EXPIRY_CMD=/opt/my/check -- --own-config director
-[[ "$rc" -eq 0 && "$argv" == *"$(lecmd /opt/my/check)"* ]] || miss "login expiry: a value already in the environment must win: rc=$rc argv=$argv"
+[[ "$rc" -eq 0 && "$argv" == *"$(lecmd /opt/my/check)"* ]] || miss "login expiry: a DIRECTOR_LOGIN_EXPIRY_CMD already in the environment must win: rc=$rc argv=$argv"
 # a copy of the launcher with no login-expiry beside it must start, with the variable left out
 mkdir -p "$work/alone"
 cp "$SESSION" "$work/alone/director-session"
