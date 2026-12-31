@@ -13,7 +13,8 @@ variable can point it at another target.
   {"repo": "owner/name", "issue": 7, "gh": "/full/path/to/gh", "withhold": "/path/to/names"}
 
 The withholding list is one name per line, matched as whole words, case as written. It stays on this
-host: it is never printed, stored or published. With no readable list nothing is published.
+host: it is never printed, stored or published. With no readable list, or an empty one, nothing is
+published.
 
 It writes only when the repository answers PRIVATE on that run, and when something other than the
 time changed, else at most once an hour to renew the "Checked at" line. After three failures in a
@@ -79,7 +80,10 @@ def withholding(path):
             names = [line.strip() for line in f]
     except (OSError, ValueError):
         raise Failed("the withholding list cannot be read; nothing published")
-    return [re.compile(r"(?<!\w)" + re.escape(n) + r"(?!\w)") for n in names if n]
+    patterns = [re.compile(r"(?<!\w)" + re.escape(n) + r"(?!\w)") for n in names if n]
+    if not patterns:  # a list emptied by accident must not publish everything
+        raise Failed("the withholding list is empty; nothing published")
+    return patterns
 
 
 def held(text, patterns):
@@ -190,9 +194,12 @@ def main(argv):
         return 1
     try:
         publish(a.file)
-    except Failed as err:
-        record(before["count"] + 1, now(), str(err))
-        print(f"status-publish: {err}", file=sys.stderr)
+    except Exception as err:
+        # Every failed run counts. An error nobody wrote a message for is named by its type alone,
+        # since its text can hold a path or part of the page.
+        why = str(err) if isinstance(err, Failed) else f"unexpected error ({type(err).__name__})"
+        record(before["count"] + 1, now(), why)
+        print(f"status-publish: {why}", file=sys.stderr)
         return 1
     if before["count"]:
         record(0)
