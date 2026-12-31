@@ -232,6 +232,20 @@ echo "dirty" > "$S/recipes/extra.txt"
 rc=0; "$STAMP" "$S/recipes" "$tmp/stamped2" >/dev/null 2>&1 || rc=$?
 [[ "$rc" != 0 && ! -e "$tmp/stamped2/company.toml" ]] && ok "stamp: refuses a library with uncommitted changes and writes nothing" || bad "stamp: refuses a library with uncommitted changes and writes nothing (rc $rc)"
 
+# 10. the library start: the recipe puts the cast template ahead of the role
+# text, and declares the scope the template expands. marvel refuses a parameter a
+# role did not set, so scope is required.
+shipped_is() { "$PY" - "$LIB/recipes/bus-seat.toml" "$1" <<'CHECK'
+import sys, tomllib
+r = tomllib.load(open(sys.argv[1], "rb"))
+if sys.argv[2] == "prompt":
+    sys.exit(0 if r.get("prompt") == ["template:cast", "definition"] else 1)
+sys.exit(0 if r.get("params", {}).get("scope") == {"type": "string", "required": True} else 1)
+CHECK
+}
+shipped_is prompt && ok "the shipped recipe's prompt is the cast template, then the definition" || bad "the shipped recipe's prompt is the cast template, then the definition"
+shipped_is scope && ok "the shipped recipe declares scope, a required string" || bad "the shipped recipe declares scope, a required string"
+
 echo
 echo "$pass passed, $fail failed"
 (( fail == 0 ))
