@@ -60,7 +60,7 @@ func (c *cue) holdOver(cs *classState, now time.Time) bool {
 
 // wakesNow says whether a message is cued at once. With the strict rule off
 // that is every act message. With it on: wake now, a FAILURE, a QUERY or
-// REQUEST whose reply_by falls within the hold, and anything that cannot be
+// message whose reply_by falls within the hold, and anything that cannot be
 // read, which fails open.
 func (c *cue) wakesNow(class msgClass, it summaryItem, now time.Time) bool {
 	if !c.cfg.Strict {
@@ -73,6 +73,7 @@ func (c *cue) wakesNow(class msgClass, it summaryItem, now time.Time) bool {
 	if e.Wake == wakeNow || e.Performative == "FAILURE" {
 		return true
 	}
+	// Any message due within the hold, whatever its performative.
 	if e.ReplyBy == "" {
 		return false
 	}
@@ -80,7 +81,7 @@ func (c *cue) wakesNow(class msgClass, it summaryItem, now time.Time) bool {
 	if err != nil {
 		return true
 	}
-	return (e.Performative == "QUERY" || e.Performative == "REQUEST") && !t.After(now.Add(c.cfg.Hold))
+	return !t.After(now.Add(c.cfg.Hold))
 }
 
 // takeAllHeld puts every held message under the cue about to go out, under the

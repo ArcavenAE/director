@@ -416,13 +416,18 @@ type waitArgs struct {
 func parseWaitArgs(raw json.RawMessage) waitArgs {
 	var a waitArgs
 	_ = json.Unmarshal(raw, &a)
+	// Presence, not value: an explicit 0 or -1 is a max, and means one.
+	var named struct {
+		Max *int `json:"max"`
+	}
+	_ = json.Unmarshal(raw, &named)
 	if a.TimeoutSeconds <= 0 {
 		a.TimeoutSeconds = 30
 	}
 	if a.TimeoutSeconds > 120 {
 		a.TimeoutSeconds = 120
 	}
-	a.MaxUnset = a.Max <= 0
+	a.MaxUnset = named.Max == nil
 	if a.Max <= 0 {
 		a.Max = 1
 	}

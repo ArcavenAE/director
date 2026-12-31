@@ -57,7 +57,9 @@ func TestStrictRuleWakesOnlyForItsFourCases(t *testing.T) {
 		{name: "request due after the hold", perf: "REQUEST", replyBy: at(2 * time.Hour)},
 		{name: "request with no reply_by", perf: "REQUEST"},
 		{name: "query with no reply_by", perf: "QUERY"},
-		{name: "inform due inside the hold", perf: "INFORM", replyBy: at(time.Minute)},
+		{name: "inform due inside the hold", perf: "INFORM", replyBy: at(time.Minute), want: true},
+		{name: "cfp past its reply_by", perf: "CFP", replyBy: at(-time.Minute), want: true},
+		{name: "inform due after the hold", perf: "INFORM", replyBy: at(2 * time.Hour)},
 		{name: "a gate line without wake now", perf: "INFORM", body: "MERGE RECOMMENDED director#1"},
 		{name: "cancel", perf: "CANCEL"},
 		{name: "unreadable reply_by fails open", perf: "INFORM", replyBy: "soon", want: true},
@@ -232,5 +234,46 @@ func TestBrokerStrictWaitWithNoMaxReturnsEverything(t *testing.T) {
 	}
 	if left := m["remaining"].(map[string]any)["local"]; left != float64(8-got) {
 		t.Errorf("remaining %v, want %d", left, 8-got)
+	}
+}
+
+// Mail that was cued at once is judged by the old bound, not by the hold.
+func TestACuedMessageReadsStalledAtTheOldBoundUnderALongHold(t *testing.T) {
+	r := strictRig(t)
+	r.arrive("INFORM", "held")
+	r.step(11 * time.Minute)
+	if _, _, stalled := r.c.presenceAt(11*time.Minute, true, ""); stalled {
+		t.Fatal("held mail 11 minutes old reads stalled under a one hour hold")
+	}
+	r.arrive("FAILURE", "f")
+	r.step(10 * time.Second)
+	r.step(11 * time.Minute)
+	if state, _, stalled := r.c.presenceAt(11*time.Minute, true, ""); !stalled {
+		t.Errorf("a FAILURE cued 11 minutes ago and unread reads %s, want stalled", state)
+	}
+}
+
+// A repeated cue covers the mail held since the first one.
+func TestARepeatedCueCoversMailHeldSince(t *testing.T) {
+	r := strictRig(t)
+	r.arrive("FAILURE", "f")
+	r.step(10 * time.Second)
+	r.arrive("INFORM", "later")
+	r.step(10 * time.Second)
+	r.step(5 * time.Minute)
+	cues := r.mailCues()
+	if len(cues) != 2 || cues[1]["meta"].(map[string]any)["count"] != "2" {
+		t.Errorf("cues %v, want a second one covering 2", cues)
+	}
+	if n := len(r.c.cs.held); n != 0 {
+		t.Errorf("%d still held after the repeated cue", n)
+	}
+}
+
+func TestAnExplicitMaxIsNotNoMax(t *testing.T) {
+	for raw, unset := range map[string]bool{`{}`: true, `{"max":0}`: false, `{"max":-1}`: false, `{"max":3}`: false} {
+		if got := parseWaitArgs([]byte(raw)).MaxUnset; got != unset {
+			t.Errorf("%s: no max %v, want %v", raw, got, unset)
+		}
 	}
 }
