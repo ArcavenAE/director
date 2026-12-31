@@ -1,0 +1,292 @@
+package main
+
+// Mail to a seat or its role is not lost when the seat is replaced with no
+// predecessor link, or when a seat ends before it reads what it inherited.
+// Scratch nats-server; seat ids have marvel's <team>-<role>-g<gen>-<n> form.
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+)
+
+type adoptRig struct {
+	t   *testing.T
+	ctx context.Context
+	url string
+	js  jetstream.JetStream
+}
+
+func newAdoptRig(t *testing.T) *adoptRig {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	t.Cleanup(cancel)
+	url := startScratchServer(t)
+	_, js := provision(t, ctx, url)
+	return &adoptRig{t: t, ctx: ctx, url: url, js: js}
+}
+
+// seat connects one session and runs its heartbeat. start is DIRECTOR_START,
+// which marvel sets to head on a seat it names no predecessor for.
+func (r *adoptRig) seat(id, role, pred, start string) (*Bus, func()) {
+	r.t.Helper()
+	r.t.Setenv("DIRECTOR_START", start)
+	b := lineConnect(r.t, r.ctx, r.url, id, role, pred)
+	// lineConnect discards the start notes; the start lines stay.
+	stop := runHeartbeat(r.t, r.ctx, b, 40*time.Millisecond)
+	return b, stop
+}
+
+func (r *adoptRig) exit(b *Bus, stop func()) {
+	r.t.Helper()
+	stop()
+	lineExit(r.t, r.ctx, b)
+}
+
+func (r *adoptRig) send(subject, prefix string, from, to int) {
+	r.t.Helper()
+	publishN(r.t, r.ctx, r.js, subject, prefix, from, to)
+}
+
+// collect reads for long enough that a takeover (three empty presence reads at
+// 40 ms) has happened and drained.
+func (r *adoptRig) collect(b *Bus) []string {
+	r.t.Helper()
+	var out []string
+	end := time.Now().Add(2 * time.Second)
+	for time.Now().Before(end) {
+		res, err := b.receiveBatch(r.ctx, 200*time.Millisecond, 50)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		for _, it := range res.Items {
+			out = append(out, it.Env.MessageID)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func seq(prefix string, from, to int) []string {
+	var out []string
+	for i := from; i <= to; i++ {
+		out = append(out, prefix+strconv.Itoa(i))
+	}
+	sort.Strings(out)
+	return out
+}
+
+func wantIDs(t *testing.T, who string, got, want []string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Errorf("%s read %v, want %v", who, got, want)
+	}
+}
+
+const (
+	adoptA = "ops-supervisor-g1-0"
+	adoptB = "ops-supervisor-g2-0"
+	adoptC = "ops-supervisor-g3-0"
+)
+
+// predecessorReadOne leaves a role seat that read one role message and then
+// ended with two more unread.
+func (r *adoptRig) predecessorReadOne() {
+	r.t.Helper()
+	a, stop := r.seat(adoptA, "supervisor", "", "")
+	r.send(lineRole("supervisor"), "role", 1, 1)
+	lineReadAck(r.t, r.ctx, a, 1)
+	r.send(lineRole("supervisor"), "role", 2, 3)
+	r.exit(a, stop)
+}
+
+func TestSoleSeatGetsRoleMailAfterLastAck(t *testing.T) {
+	r := newAdoptRig(t)
+	r.predecessorReadOne()
+	b, _ := r.seat(adoptB, "supervisor", "", "head")
+	wantIDs(t, "the new sole seat", r.collect(b), seq("role", 2, 3))
+}
+
+// A replica added beside a live seat stays at the newest mail, and is told how
+// much it skipped.
+func TestNewTeamAndScaleUpStayAtHead(t *testing.T) {
+	r := newAdoptRig(t)
+	r.seat("ops-builder-g1-0", "builder", "", "")
+	r.send(lineRole("builder"), "role", 1, 2)
+	b, _ := r.seat("ops-builder-g1-1", "builder", "", "head")
+	wantIDs(t, "the added replica", r.collect(b), nil)
+	if lines := strings.Join(b.startLinesCopy(), "\n"); !strings.Contains(lines, "2 earlier message(s)") {
+		t.Errorf("start lines %q do not say 2 earlier messages were skipped", lines)
+	}
+}
+
+func TestSoleSeatTakesDepartedOwnMail(t *testing.T) {
+	r := newAdoptRig(t)
+	a, stop := r.seat(adoptA, "supervisor", "", "")
+	r.send(lineInbox(adoptA), "own", 1, 2)
+	r.exit(a, stop)
+	b, _ := r.seat(adoptB, "supervisor", "", "head")
+	wantIDs(t, "the new sole seat", r.collect(b), seq("own", 1, 2))
+}
+
+// The linked successor still gets everything when an unlinked seat took the
+// mail first: each reads its own copy.
+func TestScanDoesNotReduceLinkedSuccessor(t *testing.T) {
+	r := newAdoptRig(t)
+	a, stop := r.seat(adoptA, "supervisor", "", "")
+	r.send(lineInbox(adoptA), "own", 1, 2)
+	r.exit(a, stop)
+	u, ustop := r.seat(adoptB, "supervisor", "", "head")
+	wantIDs(t, "the unlinked seat", r.collect(u), seq("own", 1, 2))
+	ustop()
+	l, _ := r.seat(adoptC, "supervisor", adoptA, "")
+	got := r.collect(l)
+	for _, id := range seq("own", 1, 2) {
+		if !slices.Contains(got, id) {
+			t.Errorf("the linked successor read %v, want %s among them", got, id)
+		}
+	}
+}
+
+func TestThirdSeatGetsUnreadInheritedMail(t *testing.T) {
+	r := newAdoptRig(t)
+	a, astop := r.seat(adoptA, "supervisor", "", "")
+	r.send(lineInbox(adoptA), "own", 1, 2)
+	r.exit(a, astop)
+	b, bstop := r.seat(adoptB, "supervisor", adoptA, "")
+	if !waitFor(5*time.Second, func() bool { return len(inheritDurables(t, r.ctx, r.js, adoptB)) > 0 }) {
+		t.Fatal("setup: the second seat never inherited")
+	}
+	r.exit(b, bstop)
+	c, _ := r.seat(adoptC, "supervisor", adoptB, "")
+	wantIDs(t, "the third seat", r.collect(c), seq("own", 1, 2))
+}
+
+func TestMailASuccessorReadIsNotInheritedAgain(t *testing.T) {
+	r := newAdoptRig(t)
+	a, astop := r.seat(adoptA, "supervisor", "", "")
+	r.send(lineInbox(adoptA), "own", 1, 3)
+	r.exit(a, astop)
+	b, bstop := r.seat(adoptB, "supervisor", adoptA, "")
+	if !waitFor(5*time.Second, func() bool { return len(inheritDurables(t, r.ctx, r.js, adoptB)) > 0 }) {
+		t.Fatal("setup: the second seat never inherited")
+	}
+	lineReadAck(t, r.ctx, b, 2)
+	r.exit(b, bstop)
+	c, _ := r.seat(adoptC, "supervisor", adoptB, "")
+	wantIDs(t, "the third seat", r.collect(c), seq("own", 3, 3))
+}
+
+func TestHeadStartShowsCountToSeatAndSupervisor(t *testing.T) {
+	r := newAdoptRig(t)
+	r.seat("ops-builder-g1-0", "builder", "", "")
+	r.send(lineRole("builder"), "role", 1, 3)
+	b, _ := r.seat("ops-builder-g1-1", "builder", "", "head")
+	if lines := strings.Join(b.startLinesCopy(), "\n"); !strings.Contains(lines, "3 earlier message(s)") {
+		t.Errorf("start lines %q do not show the skipped count", lines)
+	}
+	st, err := r.js.Stream(r.ctx, "AGENT_INBOX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var told string
+	if !waitFor(3*time.Second, func() bool {
+		m, err := st.GetLastMsgForSubject(r.ctx, lineRole("supervisor"))
+		if err != nil {
+			return false
+		}
+		told = string(m.Data)
+		return true
+	}) {
+		t.Fatal("the supervisor's role inbox got nothing about the skipped mail")
+	}
+	if !strings.Contains(told, "3 earlier message(s)") {
+		t.Errorf("the supervisor was told %s, want the count 3", told)
+	}
+}
+
+// olderIDs reads the mail a capped start left behind, through the wait tool.
+func (r *adoptRig) olderIDs(b *Bus) []string {
+	r.t.Helper()
+	out, err := toolWait(r.ctx, b, json.RawMessage(`{"timeout_seconds":1,"max":50,"older":true}`))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var res struct {
+		Messages []struct {
+			Message Envelope `json:"message"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		r.t.Fatal(err)
+	}
+	var ids []string
+	for _, m := range res.Messages {
+		ids = append(ids, m.Message.MessageID)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// capped leaves 60 unread on a departed seat's inbox.
+func (r *adoptRig) capped() {
+	r.t.Helper()
+	a, stop := r.seat(adoptA, "supervisor", "", "")
+	r.send(lineInbox(adoptA), "own", 101, 160)
+	r.exit(a, stop)
+}
+
+func TestCapKeeps50AndLeavesOlderUnread(t *testing.T) {
+	r := newAdoptRig(t)
+	r.capped()
+	b, _ := r.seat(adoptB, "supervisor", "", "head")
+	wantIDs(t, "the capped seat", r.collect(b), seq("own", 111, 160))
+	if notes := strings.Join(b.startLinesCopy(), "\n"); !strings.Contains(notes, "10 older") {
+		t.Errorf("start lines %q do not show 10 older messages", notes)
+	}
+	wantIDs(t, "the older read", r.olderIDs(b), seq("own", 101, 110))
+}
+
+func TestSeatAfterCappedStartSeesOnlyTheOlderCount(t *testing.T) {
+	r := newAdoptRig(t)
+	r.capped()
+	b, bstop := r.seat(adoptB, "supervisor", "", "head")
+	wantIDs(t, "the capped seat", r.collect(b), seq("own", 111, 160))
+	r.exit(b, bstop)
+	c, _ := r.seat(adoptC, "supervisor", "", "head")
+	wantIDs(t, "the next seat", r.collect(c), nil)
+	if notes := strings.Join(c.startLinesCopy(), "\n"); !strings.Contains(notes, "10 older") {
+		t.Errorf("start lines %q do not show 10 older messages", notes)
+	}
+	wantIDs(t, "the next seat's older read", r.olderIDs(c), seq("own", 101, 110))
+}
+
+func TestInheritedMailCarriesAge(t *testing.T) {
+	r := newAdoptRig(t)
+	a, astop := r.seat(adoptA, "supervisor", "", "")
+	r.send(lineInbox(adoptA), "own", 1, 1)
+	r.exit(a, astop)
+	b, _ := r.seat(adoptB, "supervisor", adoptA, "")
+	if !waitFor(5*time.Second, func() bool { return len(inheritDurables(t, r.ctx, r.js, adoptB)) > 0 }) {
+		t.Fatal("setup: the successor never inherited")
+	}
+	res, err := b.receiveBatch(r.ctx, 2*time.Second, 5)
+	if err != nil || len(res.Items) != 1 {
+		t.Fatalf("setup: read %d items, %v", len(res.Items), err)
+	}
+	raw, _ := json.Marshal(res.Items[0])
+	if !strings.Contains(string(raw), `"age_seconds":`) {
+		t.Errorf("inherited item %s carries no age_seconds", raw)
+	}
+}
