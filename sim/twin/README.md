@@ -159,11 +159,9 @@ moves it. A closed monitor port, a timeout or an unreadable reply reads as not
 connected and gives no warning, so a host without the tier casts as before.
 
 A supervisor that does hold a global address gets one startup duty after the
-ruling 84 echo: a reach test to `global://<DIRECTOR_PEER_CLUSTER>/supervisor`,
-or to `global://director` when no peer is set, with the result reported to
-`global://director`. It never gates routing. A `DIRECTOR_PEER_CLUSTER` outside
-`[A-Za-z0-9_-]` is refused like the other levers (R-76); that is the one
-refusal this adds, and it applies only to a supervisor cast that holds levers.
+ruling 84 echo: call `wait_for_message` once, and report a bus error from it to
+`global://director` as a reach failure. It sends no reach test; its first real
+message is the test. It never gates routing.
 
 ## Cast preconditions (wardrobe `recommended-shape.md` 4.12), state at S0
 

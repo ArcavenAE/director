@@ -2186,40 +2186,40 @@ else
   bad "builder cast on a leafed host" "$(cat "$root/out/stderr")"
 fi
 
-# --- a supervisor holding a global address tests its reach once at startup ---
+# --- a supervisor holding a global address sends no reach test at startup ---
+note_missing() { # what the startup note lacks, or carries and should not
+  local miss=""
+  grep -q "call wait_for_message once" "$root/out/claude.args"            || miss+=" wait-once"
+  grep -q "bus error from it to global://director as a reach failure" "$root/out/claude.args" || miss+=" bus-error-report"
+  grep -q "Send no reach test" "$root/out/claude.args"                    || miss+=" no-test"
+  grep -q "send one reach test" "$root/out/claude.args"                   && miss+=" still-sends-a-test"
+  printf '%s' "$miss"
+}
+
 leafz ""
 if cast supervisor "${GLOBAL_ON[@]}"; then
-  miss=""
-  grep -q "send one reach test to global://director" "$root/out/claude.args"   || miss+=" reach-test"
-  grep -q "report .* to global://director" "$root/out/claude.args"            || miss+=" report-target"
-  [[ -f "$root/out/curl.args" ]]                                               && miss+=" probed-with-levers"
-  [[ -z "$miss" ]] && ok "supervisor with levers: a startup reach test to global://director, reported to the director" \
-                   || bad "supervisor reach test" "missing:$miss"
+  miss="$(note_missing)"
+  [[ -f "$root/out/curl.args" ]] && miss+=" probed-with-levers"
+  [[ -z "$miss" ]] && ok "supervisor with levers: one wait at startup, a bus error is a reach failure, no reach test" \
+                   || bad "supervisor startup note" "wrong:$miss"
 else
   bad "supervisor cast with levers" "$(cat "$root/out/stderr")"
 fi
 
 if cast supervisor "${GLOBAL_ON[@]}" DIRECTOR_PEER_CLUSTER=peerc; then
-  grep -q "send one reach test to global://peerc/supervisor" "$root/out/claude.args" \
-    && ok "supervisor with a peer cluster: the reach test goes to the peer's supervisor" \
-    || bad "peer reach test" "$(grep -o 'reach test[^.]*' "$root/out/claude.args")"
+  miss="$(note_missing)"
+  grep -q "global://peerc/supervisor" "$root/out/claude.args" && miss+=" names-the-peer"
+  [[ -z "$miss" ]] && ok "supervisor with a peer cluster: the same note, and no send to the peer" \
+                   || bad "peer cluster startup note" "wrong:$miss"
 else
   bad "supervisor cast with a peer cluster" "$(cat "$root/out/stderr")"
 fi
 
-if cast supervisor "${GLOBAL_ON[@]}" 'DIRECTOR_PEER_CLUSTER=peer.c'; then
-  bad "a peer cluster outside the identity class was accepted"
-else
-  grep -q "DIRECTOR_PEER_CLUSTER" "$root/out/stderr" \
-    && ok "supervisor: a peer cluster outside [A-Za-z0-9_-] is refused before it becomes an address" \
-    || bad "peer cluster class refusal" "$(cat "$root/out/stderr")"
-fi
-
 for role in builder director; do
   if cast "$role" "${GLOBAL_ON[@]}"; then
-    grep -q "reach test" "$root/out/claude.args" \
-      && bad "$role: carries a reach test it should not" \
-      || ok "$role: no supervisor reach test"
+    grep -q -E "reach (test|failure)" "$root/out/claude.args" \
+      && bad "$role: carries the supervisor startup note" \
+      || ok "$role: no supervisor startup note"
   else
     bad "$role cast with levers" "$(cat "$root/out/stderr")"
   fi
