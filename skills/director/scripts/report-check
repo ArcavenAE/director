@@ -11,7 +11,9 @@ Two warnings, per item:
 An item is a paragraph or a top-level list item. A paragraph that opens with I, It, This, That, These,
 Those, They, We or You continues the item above it. A heading (a # line, or a line that is all bold)
 belongs to what follows, and a name in it covers every item under it. A lead line that ends with ":"
-before a list covers the list when it names something, and is not itself asked for a name. One line of
+before a list covers the list when it names something, and is not itself asked for a name. An item
+with no name of its own takes the subject of the item above it, until a heading or a line that opens
+with a bold label starts a new one. One line of
 eight words or fewer with no id and no known name, outside any heading
 or list, is an acknowledgement, not an item. Code blocks are skipped. This is
 not a language parser: it will miss some items and flag some that read well.
@@ -19,7 +21,7 @@ not a language parser: it will miss some items and flag some that read well.
 Known names, matched as whole words in any case: project, name and also of each [[feature]] in
 $DIRECTOR_STATE/features.toml, and each line of $DIRECTOR_STATE/repo-names.txt. With neither, only
 ids are checked, and that is said. An id has its plain name when its sentence holds a feature name or
-alias (a project or repository name alone is not enough), or it stands in brackets after three or more
+alias outside code marks (a project or repository name alone is not enough), or it stands in brackets after three or more
 words, or brackets with two or more words follow it, or a heading above names a feature.
 
 It warns and never blocks: a report that was read exits 0 whatever it holds, and an unreadable one
@@ -115,6 +117,7 @@ def items(text):
         if kind == "heading":
             pending.append((number, body))
             continue
+        new = bool(pending) or body.startswith("**")  # a heading or a bold label opens a subject
         if pending:
             head, lead = "\n".join(b for _, b in pending), ""
             number = pending[0][0]
@@ -126,16 +129,16 @@ def items(text):
                 continue
             is_lead = body.rstrip(" *").endswith(":") and i + 1 < len(all_blocks) and all_blocks[i + 1][0] == "bullet"
             lead = body if is_lead else ""
-            found.append({"line": number, "text": body, "head": head, "lead": "", "is_lead": is_lead, "kind": kind})
+            found.append({"line": number, "text": body, "head": head, "lead": "", "is_lead": is_lead, "kind": kind, "new": new})
         else:
-            found.append({"line": number, "text": body, "head": head, "lead": lead, "is_lead": False, "kind": kind})
+            found.append({"line": number, "text": body, "head": head, "lead": lead, "is_lead": False, "kind": kind, "new": new})
     for number, body in pending:  # a heading with nothing under it stands alone
-        found.append({"line": number, "text": body, "head": "", "lead": "", "is_lead": False, "kind": "heading"})
+        found.append({"line": number, "text": body, "head": "", "lead": "", "is_lead": False, "kind": "heading", "new": True})
     return found
 
 
 def named_id(sentence, match, feature):
-    if feature and feature.search(sentence):
+    if feature and feature.search(re.sub(r"`[^`]*`", " ", sentence)):  # a command is not a name
         return True
     before, after = sentence[:match.start()], sentence[match.end():]
     opened = before.rfind("(")
@@ -153,14 +156,20 @@ def check(text, every, features):
         return it["kind"] == "para" and not (it["head"] or ID.search(t) or "\n" in t or len(t.split()) > ACK_WORDS or (any_name and any_name.search(t)))
 
     found, warnings = [it for it in items(text) if not is_ack(it)], []
+    carried = False  # is there a named subject above, for an item with no name of its own?
     for n, it in enumerate(found, 1):
         excerpt = " ".join(it["text"].split())[:60]
 
         def warn(kind, ident=None):
             warnings.append({"item": n, "line": it["line"], "kind": kind, "id": ident, "excerpt": excerpt})
 
-        if any_name and not it["is_lead"] and not any(any_name.search(it[k]) for k in ("text", "head", "lead")):
-            warn("name")
+        if it["new"]:
+            carried = False
+        if any_name:
+            if any(any_name.search(it[k]) for k in ("text", "head", "lead")):
+                carried = True
+            elif not carried and not it["is_lead"]:
+                warn("name")
         if feature and (feature.search(it["head"]) or feature.search(it["lead"])):
             continue
         seen = set()
