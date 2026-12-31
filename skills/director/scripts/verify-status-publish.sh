@@ -31,8 +31,8 @@ echo "env GH_REPO=${GH_REPO:-unset} GH_HOST=${GH_HOST:-unset}" >>"$FAKE/env"
 verb="$1 $2"
 if [[ -f "$FAKE/fail" && "$verb" == "$(cat "$FAKE/fail")" ]]; then echo "boom: token ghp_notreal" >&2; exit 1; fi
 case "$verb" in
-  "repo view") cat "$FAKE/visibility" ;;
-  "issue view") cat "$FAKE/body" ;;
+  "repo view") echo "$(cat "$FAKE/visibility") $(cat "$FAKE/repourl" 2>/dev/null || echo https://github.com/example/private-notes)" ;;
+  "issue view") cat "$FAKE/issueurl" 2>/dev/null || echo https://github.com/example/private-notes/issues/7; cat "$FAKE/body" ;;
   "issue edit") while [[ $# -gt 0 ]]; do if [[ "$1" == --body-file ]]; then cp "$2" "$FAKE/body"; fi; shift; done ;;
   *) exit 9 ;;
 esac
@@ -54,8 +54,8 @@ fresh first
 page "one" "12:00" 2026-11-12T12:00:00Z
 run 2026-11-12T12:00:00Z --file "$root/page.md"
 if [[ $rc -eq 0 && $(edits) -eq 1 ]] && cmp -s "$root/page.md" "$FAKE/body"; then ok "a private repository gets the page"; else bad "a private repository gets the page" "rc=$rc $(cat "$FAKE/err")"; fi
-if grep -q '^issue edit 7 --repo example/private-notes --body-file ' "$FAKE/calls"; then ok "it edits the one named issue"; else bad "it edits the one named issue" "$(cat "$FAKE/calls")"; fi
-if head -1 "$FAKE/calls" | grep -q '^repo view example/private-notes '; then ok "visibility is asked first"; else bad "visibility is asked first" "$(head -1 "$FAKE/calls")"; fi
+if grep -q '^issue edit 7 --repo github.com/example/private-notes --body-file ' "$FAKE/calls"; then ok "it edits the one named issue"; else bad "it edits the one named issue" "$(cat "$FAKE/calls")"; fi
+if [[ $(grep -c . "$FAKE/calls") -eq 3 ]] && sed -n 2p "$FAKE/calls" | grep -q '^repo view github.com/example/private-notes '; then ok "visibility is asked last before the write"; else bad "visibility is asked last before the write" "$(cat "$FAKE/calls")"; fi
 
 page "one" "12:30" 2026-11-12T12:30:00Z
 run 2026-11-12T12:30:00Z --file "$root/page.md"
@@ -99,11 +99,19 @@ if [[ -s "$FAKE/err" ]] && ! grep -rqF ghp_notreal "$FAKE/err" "$FAKE/out" "$DIR
 fresh held
 printf '%s\n' 'Zebulon' 'blue heron' >"$DIRECTOR_STATE/names"
 printf '%s\n' 'Checked at 12:00.' '<!-- made: 2026-11-12T12:00:00Z -->' '' '### app / sync' 'Team: web' 'Next: ask Zebulon' '' \
-  '### app / search' 'Next: the blue heron run' '' '### app / print' 'Next: Zebulons and zebulon stay' >"$root/held.md"
+  '### app / search' 'Next: the blue heron run' '' '### app / print' 'Next: nothing listed here' >"$root/held.md"
 run 2026-11-12T12:00:00Z --file "$root/held.md"
 if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 2 ]] && ! grep -qE 'Zebulon$|blue heron|app / sync|app / search' "$FAKE/body"; then
   ok "a row holding a listed name is replaced whole"; else bad "a row holding a listed name is replaced whole" "rc=$rc $(cat "$FAKE/body")"; fi
-if grep -qF 'Zebulons and zebulon stay' "$FAKE/body"; then ok "only whole words, case as written"; else bad "only whole words, case as written"; fi
+if grep -qF 'nothing listed here' "$FAKE/body"; then ok "a row with no listed name stays"; else bad "a row with no listed name stays"; fi
+
+fresh forms
+printf '\357\273\277Zebulon\n# a note to the reader\nblue  heron\nJose\314\201\n' >"$DIRECTOR_STATE/names"
+printf '%s\n' 'Checked at 12:00.' '<!-- made: 2026-11-12T12:00:00Z -->' '' 'r1 ZEBULON' '' "r2 Zeb$(printf '\302\255')ulon" '' 'r3 **Zeb**ulon' '' \
+  'r4 the blue' 'heron run' '' 'r5 Jos\&#233;' '' 'r6 Zebulons' '' 'r7 a note to the reader' >"$root/forms.md"
+run 2026-11-12T12:00:00Z --file "$root/forms.md"
+if [[ $rc -eq 0 && $(grep -cx 'one row withheld' "$FAKE/body") -eq 6 ]] && grep -qF 'r7 a note' "$FAKE/body"; then ok "a listed name is matched however it is typed"
+else bad "a listed name is matched however it is typed" "rc=$rc $(cat "$FAKE/body" "$FAKE/err")"; fi
 if grep -qF '2 rows withheld.' "$FAKE/body"; then ok "it says how many rows were withheld"; else bad "it says how many rows were withheld"; fi
 if [[ -s "$FAKE/body" ]] && ! cat "$FAKE/out" "$FAKE/err" | grep -qiE 'zebulon|heron'; then ok "no listed name is printed"; else bad "no listed name is printed"; fi
 
@@ -126,7 +134,11 @@ EOF
 chmod +x "$root/gh-login"
 printf '{"repo":"example/private-notes","issue":7,"gh":"%s","withhold":"%s"}\n' "$root/gh-login" "$DIRECTOR_STATE/names" >"$DIRECTOR_STATE/status-publish.json"
 run 2026-11-12T12:00:00Z --file "$root/page.md"
-if [[ $rc -ne 0 ]] && grep -qF "could not read GitHub: error: login" "$FAKE/err" && ! grep -rqE 'somebody-99|some\.body' "$FAKE/err" "$DIRECTOR_STATE"; then ok "a login failure reads plainly, without the account"; else bad "a login failure reads plainly, without the account" "$(cat "$FAKE/err")"; fi
+if [[ $rc -ne 0 ]] && grep -qF "could not read GitHub (exit 1)" "$FAKE/err" && ! grep -rqE 'somebody-99|some\.body|locked' "$FAKE/err" "$DIRECTOR_STATE"; then ok "nothing gh says is kept, only its exit"; else bad "nothing gh says is kept, only its exit" "$(cat "$FAKE/err")"; fi
+
+fresh oldwhy; printf '{"count":3,"since":"/x/since","why":"/x/why","tried":"2026-11-12T12:00:00Z"}\n' >"$DIRECTOR_STATE/status-publish-failures.json"
+run 2026-11-12T12:30:00Z --file "$root/page.md"
+if [[ $rc -eq 1 ]] && grep -qF "previous failure details withheld" "$FAKE/err" && ! grep -qF /x/ "$FAKE/err"; then ok "a stored text it did not write is not repeated"; else bad "a stored text it did not write is not repeated" "$(cat "$FAKE/err")"; fi
 
 fresh empty; : >"$DIRECTOR_STATE/names"; page one 12:00 2026-11-12T12:00:00Z
 run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an empty withholding list publishes nothing" "withholding list is empty"
@@ -144,13 +156,44 @@ printf '%s\n' 'import time' 'time.sleep(5)' >"$root/slowbin/dws"
 rc=0; DWS_NOW=2026-11-12T12:00:00Z python3 "$root/slowbin/status-publish" >"$FAKE/out" 2>"$FAKE/err" || rc=$?
 counted "a page that takes too long is a counted failure" "TimeoutExpired"
 
-fresh odd; page one 12:00 2026-11-12T12:00:00Z; printf '%s\n' '<!-- made: 2026-99-99T00:00:00Z -->' '' '# Status' 'one' >"$FAKE/body"
+fresh odd; page one 12:00 2026-11-12T12:00:00Z; printf '\377\n' >"$FAKE/body"
 run 2026-11-12T12:00:00Z --file "$root/page.md"
-counted "any other error is a counted failure" "ValueError"
+counted "any other error is a counted failure" "UnicodeDecodeError"
+
+for made in 2026-99-99T00:00:00Z 2027-01-01T00:00:00Z; do
+  fresh "made-${made%%-*}"; page one 12:00 2026-11-12T12:00:00Z; sed "s/made: .*-->/made: $made -->/" "$root/page.md" >"$FAKE/body"
+  run 2026-11-12T12:00:00Z --file "$root/page.md"
+  if [[ $rc -eq 0 && $(edits) -eq 1 ]]; then ok "a made time of $made is due"; else bad "a made time of $made is due" "rc=$rc $(cat "$FAKE/err")"; fi
+done
+
+fresh cut; : >"$root/cut.md"
+run 2026-11-12T12:00:00Z --file "$root/cut.md"; refused "an empty page is refused" "header lines"
+printf '# Status\n' >"$root/cut.md"
+run 2026-11-12T12:00:00Z --file "$root/cut.md"; refused "a page without its header lines is refused" "header lines"
+
+page one 12:00 2026-11-12T12:00:00Z
+fresh pull; echo https://github.com/example/private-notes/pull/7 >"$FAKE/issueurl"
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "a pull request number is refused" "not an issue"
+
+fresh other; echo https://example.invalid/example/private-notes >"$FAKE/repourl"
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an answer from another repository is refused" "another repository"
+
+fresh unsaved; mkdir "$DIRECTOR_STATE/status-publish-failures.json"
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "a count that cannot be saved stops before any call" "could not be saved"
+[[ ! -s "$FAKE/calls" ]] || bad "a count that cannot be saved makes no call" "$(cat "$FAKE/calls")"
+
+fresh busy
+rc=0; DWS_NOW=2026-11-12T12:00:00Z python3 - "$PUB" "$root/page.md" <<'EOF' >"$FAKE/out" 2>"$FAKE/err" || rc=$?
+import fcntl, os, subprocess, sys
+with open(os.path.join(os.environ["DIRECTOR_STATE"], "status-publish.lock"), "a") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    sys.exit(subprocess.run([sys.argv[1], "--file", sys.argv[2]], timeout=60).returncode)
+EOF
+refused "a second run at the same time does nothing" "another run"
 
 fresh elsewhere; page one 12:00 2026-11-12T12:00:00Z
 GH_REPO=other/place GH_HOST=example.invalid run 2026-11-12T12:00:00Z --file "$root/page.md"
-if [[ $rc -eq 0 && $(edits) -eq 1 ]] && ! grep -qE 'other/place|example.invalid' "$FAKE/env" "$FAKE/calls"; then ok "the environment cannot point it elsewhere"; else bad "the environment cannot point it elsewhere" "rc=$rc"; fi
+if [[ $rc -eq 0 && $(edits) -eq 1 ]] && ! grep -qE 'other/place|example.invalid' "$FAKE/env" "$FAKE/calls" && grep -q 'GH_HOST=github.com' "$FAKE/env"; then ok "the environment cannot point it elsewhere"; else bad "the environment cannot point it elsewhere" "rc=$rc"; fi
 run 2026-11-12T12:00:00Z --repo other/place --file "$root/page.md"
 if [[ $rc -eq 2 ]] && ! grep -q other/place "$FAKE/calls"; then ok "no flag can point it elsewhere"; else bad "no flag can point it elsewhere" "rc=$rc"; fi
 
