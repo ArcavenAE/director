@@ -126,6 +126,11 @@ func main() {
 		cancel()
 		os.Exit(code)
 	}
+	// questions reads and writes the question record in the seat's state
+	// directory; it needs no bus.
+	if cli.mode == "questions" {
+		os.Exit(runQuestionsCmd(cli.questionsArgs, os.Stdout, os.Stderr))
+	}
 	// asks is a read of the ask ledger's store; ask-reader keeps it. Neither
 	// needs an identity of its own.
 	if cli.mode == "asks" {
