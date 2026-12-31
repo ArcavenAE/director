@@ -696,7 +696,7 @@ func TestAScanThatStopsShortSaysSo(t *testing.T) {
 	var lines string
 	if !waitFor(60*time.Second, func() bool {
 		lines = strings.Join(b.startLinesCopy(), "\n")
-		return strings.Contains(lines, "were looked at")
+		return strings.Contains(lines, "were looked at") && strings.Contains(lines, "older: true does not reach")
 	}) {
 		t.Errorf("start lines %q do not say the scan stopped at %d", lines, adoptScanLimit)
 	}
@@ -796,5 +796,187 @@ func TestAGapInTheOwedRoleMailDoesNotLeaveTheSourceOpen(t *testing.T) {
 	}
 	if left := info.NumPending + uint64(info.NumAckPending); left != 0 {
 		t.Errorf("%d message(s) still waiting on the role source after all it owed was read", left)
+	}
+}
+
+// errBatchCons delivers its messages and then reports the fetch as failed.
+type errBatchCons struct{ jetstream.Consumer }
+
+type errBatch struct{ jetstream.MessageBatch }
+
+func (errBatch) Error() error { return errors.New("the fetch failed") }
+
+func (c errBatchCons) FetchNoWait(n int) (jetstream.MessageBatch, error) {
+	b, err := c.Consumer.FetchNoWait(n)
+	return errBatch{b}, err
+}
+
+// tookOwn makes a bare seat that owes own inbox mail of a departed seat.
+func (r *adoptRig) tookOwn(b *Bus, older bool, ids ...string) {
+	r.t.Helper()
+	var msgs []unreadMsg
+	for _, id := range ids {
+		body, _ := json.Marshal(testEnv(id, "sender-"+id, "INFORM", id))
+		ack, err := r.js.Publish(r.ctx, lineInbox(adoptA), body)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		msgs = append(msgs, unreadMsg{seq: ack.Sequence})
+	}
+	plan := subjectPlan{fresh: msgs}
+	if older {
+		plan = subjectPlan{older: msgs}
+	}
+	b.take(r.ctx, []dueInbox{{subject: lineInbox(adoptA), from: adoptA, plan: plan}}, nil)
+}
+
+func TestAFetchWithMessagesAndAnErrorReturnsThem(t *testing.T) {
+	r := newAdoptRig(t)
+	b := r.bare(adoptB)
+	r.tookOwn(b, true, "own1", "own2")
+	c := b.adopt.older[0].cons.(*boundedCons)
+	c.Consumer = errBatchCons{c.Consumer}
+	wantIDs(t, "the older read", r.olderIDs(b), []string{"own1", "own2"})
+}
+
+func TestHandledModeOwesTakenMailUntilItIsMarked(t *testing.T) {
+	r := newAdoptRig(t)
+	t.Setenv("DIRECTOR_STATE", t.TempDir())
+	t.Setenv("DIRECTOR_HANDLED", "1")
+	b, err := connect(r.ctx, r.url, Sender{AgentID: adoptB, Role: "supervisor", Workspace: lineWS, Team: lineTeam}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.close)
+	b.adopt.budget, b.adopt.done = inheritCap, map[string]bool{}
+	left := func(c jetstream.Consumer) uint64 {
+		info, err := c.Info(r.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.NumPending + uint64(info.NumAckPending)
+	}
+	r.tookOwn(b, false, "own1")
+	var res batchResult
+	b.drainInherited(r.ctx, 10, &res)
+	if len(res.Items) != 1 {
+		t.Fatalf("setup: read %d", len(res.Items))
+	}
+	if n := left(b.inheritSources()[0].cons); n != 1 {
+		t.Errorf("%d owed after delivery with no mark, want 1", n)
+	}
+	r.tookOwn(b, true, "own2")
+	wantIDs(t, "the older read", r.olderIDs(b), []string{"own2"})
+	if n := left(b.adopt.older[0].cons); n != 1 {
+		t.Errorf("%d older owed after delivery with no mark, want 1", n)
+	}
+}
+
+// slowStream fails or delays the walk of one subject.
+type slowStream struct {
+	jetstream.Stream
+	get func(context.Context) error
+}
+
+func (s slowStream) GetMsg(ctx context.Context, seq uint64, opts ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error) {
+	if err := s.get(ctx); err != nil {
+		return nil, err
+	}
+	return s.Stream.GetMsg(ctx, seq, opts...)
+}
+
+type slowJS struct {
+	jetstream.JetStream
+	get func(context.Context) error
+}
+
+func (j slowJS) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	st, err := j.JetStream.Stream(ctx, name)
+	return slowStream{st, j.get}, err
+}
+
+// departed leaves a seat that ended with n unread on its own inbox.
+func (r *adoptRig) departed(n int) {
+	r.t.Helper()
+	a, stop := r.seat(adoptA, "supervisor", "", "")
+	r.send(lineInbox(adoptA), "own", 1, n)
+	r.exit(a, stop)
+}
+
+func TestASlowScanFinishesOverSeveralBeats(t *testing.T) {
+	r := newAdoptRig(t)
+	r.departed(20)
+	b := r.bare(adoptB)
+	b.js = slowJS{b.js, func(ctx context.Context) error {
+		select {
+		case <-time.After(30 * time.Millisecond):
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}
+	// Each beat has time for about half of the walk.
+	for i := 0; i < adoptTicks-1 && len(b.inheritSources()) == 0; i++ {
+		ctx, cancel := context.WithTimeout(r.ctx, 350*time.Millisecond)
+		b.adoptTick(ctx, nil)
+		cancel()
+	}
+	if len(b.inheritSources()) == 0 {
+		t.Errorf("no beat kept what it had walked, so the mail is never taken")
+	}
+}
+
+func TestATakeoverThatEndsUndoneSaysSo(t *testing.T) {
+	r := newAdoptRig(t)
+	r.departed(1)
+	b := r.bare(adoptB)
+	b.js = slowJS{b.js, func(context.Context) error { return errors.New("no answer") }}
+	for i := 0; i < adoptTicks; i++ {
+		b.adoptTick(r.ctx, nil)
+	}
+	if lines := strings.Join(b.startLinesCopy(), "\n"); !strings.Contains(lines, "the takeover ended without") {
+		t.Errorf("start lines %q do not say what was not taken over", lines)
+	}
+}
+
+func TestAWaitDuringAHalfMadeTakeoverSeesNoneOfIt(t *testing.T) {
+	r := newAdoptRig(t)
+	b := r.bare(adoptB)
+	made, seen := 0, 0
+	b.js = hookJS{JetStream: b.js, create: func() error {
+		if made++; made == 2 {
+			seen = len(b.inheritSources())
+		}
+		return nil
+	}}
+	b.take(r.ctx, []dueInbox{{subject: lineInbox(adoptA), from: adoptA,
+		plan: subjectPlan{fresh: []unreadMsg{{seq: 2}}, older: []unreadMsg{{seq: 1}}}}}, nil)
+	if seen != 0 {
+		t.Errorf("a wait during the takeover reads %d source(s) that may yet be undone", seen)
+	}
+}
+
+func TestAHalfMadeTakeoverIsDeletedAfterTheStepsTimeIsOver(t *testing.T) {
+	r := newAdoptRig(t)
+	b := r.bare(adoptB)
+	ctx, cancel := context.WithCancel(r.ctx)
+	made := 0
+	b.js = hookJS{JetStream: b.js, create: func() error {
+		if made++; made == 2 {
+			cancel()
+			return context.DeadlineExceeded
+		}
+		return nil
+	}}
+	b.take(ctx, []dueInbox{{subject: lineInbox(adoptA), from: adoptA,
+		plan: subjectPlan{fresh: []unreadMsg{{seq: 2}}, older: []unreadMsg{{seq: 1}}}}}, nil)
+	st, err := r.js.Stream(r.ctx, "AGENT_INBOX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range st.ConsumerNames(r.ctx).Name() {
+		if inheritedName.MatchString(name) {
+			t.Errorf("the durable %s was left behind", name)
+		}
 	}
 }
