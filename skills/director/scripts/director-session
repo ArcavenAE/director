@@ -77,6 +77,32 @@
 #   DIRECTOR_GLOBAL_DOMAIN=global DIRECTOR_CLUSTER=<label> DIRECTOR_GLOBAL_ROLE=director \
 #     director-session --own-config director --receiver  # global tier, own-config only
 #
+# Compaction size (the director's session only: the default mode, or
+# --own-config director). DIRECTOR_AUTO_COMPACT_WINDOW=<tokens> sets
+# CLAUDE_CODE_AUTO_COMPACT_WINDOW for that session: how full its context gets
+# before Claude Code compacts it. A whole number from 100000 to 1000000, or the
+# launch is refused. Unset, nothing is set, and a size an earlier director launch
+# put in this shell is dropped. When both are in the environment this
+# setting wins and the launcher says so. Claude Code puts the variable above its
+# --autocompact flag, /autocompact and the autoCompactWindow settings key
+# (https://code.claude.com/docs/en/model-config#set-the-auto-compact-window).
+# A seat started from the director's shell through this launcher does not keep it.
+#
+# Settings from your operating profile (the director's session only). Four optional
+# top-level keys in the file director-profile reads ($DIRECTOR_PROFILE, else
+# $DIRECTOR_STATE/operating-profile.toml):
+#   compact_window    DIRECTOR_AUTO_COMPACT_WINDOW, above
+#   cue_hold_seconds  DIRECTOR_CUE_HOLD_SECONDS
+#   cue_strict        DIRECTOR_CUE_STRICT
+#   questions         DIRECTOR_QUESTIONS
+# Limits are in docs/shim-reference.md, and a value outside them stops the launch with
+# one line (director-profile check finds it too). A DIRECTOR_* variable already set in
+# the shell, even to nothing, wins over its key, and the launcher says so, except a
+# value equal to the one the last director launch set, which counts as that launch's
+# and is dropped (only a shell inside that Claude process can hold it). With no key
+# set nothing changes. In the default mode the shim gets them from this shell, so an
+# env value in your own server entry in the Claude config still replaces them.
+#
 # Global tier (own-config mode only): when DIRECTOR_GLOBAL_DOMAIN is set, with
 # DIRECTOR_CLUSTER and DIRECTOR_GLOBAL_ROLE, the levers are passed into the
 # shim's env. They are inert unless set.
@@ -263,9 +289,81 @@ announce_channel() {
   echo "director-session: channel flag ON, server:$1. Claude Code will show one prompt at startup to confirm development channels; this launcher does not answer it, you do." >&2
 }
 
+# profile_settings: put the profile's launch settings in this shell, for the director's
+# launch alone. compact_window is not exported: the compaction block below reads it.
+# DIRECTOR_LEVERS_SET records what was exported, so a later launch can drop it.
+compact_from="DIRECTOR_AUTO_COMPACT_WINDOW"
+profile_settings() {
+  local file="${DIRECTOR_PROFILE:-${DIRECTOR_STATE:-${HOME:-}/.director/state}/operating-profile.toml}"
+  [[ -n "${DIRECTOR_PROFILE:-}" || -e "$file" || -L "$file" ]] || return 0
+  local tool out rc=0 line key var set_now=""
+  tool="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/director-profile"
+  out="$(python3 -I "$tool" launch-env 2>&1)" || rc=$?
+  if [[ $rc -eq 4 ]]; then
+    echo "director-session: refusing the operating profile: ${out#*director-profile: }" >&2
+    exit 1
+  fi
+  if [[ $rc -ne 0 ]]; then
+    echo "director-session: the operating profile could not be read, so no setting is taken from it: ${out##*$'\n'}" >&2
+    return 0
+  fi
+  while IFS= read -r line; do
+    key="${line%%=*}"
+    case "$key" in
+      compact_window) var=DIRECTOR_AUTO_COMPACT_WINDOW;;
+      cue_hold_seconds) var=DIRECTOR_CUE_HOLD_SECONDS;;
+      cue_strict) var=DIRECTOR_CUE_STRICT;;
+      questions) var=DIRECTOR_QUESTIONS;;
+      *) continue;;
+    esac
+    if [[ -n "${!var+x}" ]]; then
+      echo "director-session: $var is set in this shell, so it wins over $key in the profile" >&2
+      continue
+    fi
+    printf -v "$var" '%s' "${line#*=}"
+    if [[ $key == compact_window ]]; then
+      compact_from="compact_window in the profile"
+    else
+      export "${var?}"
+      set_now+="$var=${line#*=} "
+      echo "director-session: $var=${line#*=} for this session ($key in the profile)" >&2
+    fi
+  done < <(printf '%s\n' "$out")
+  if [[ -n "$set_now" ]]; then export DIRECTOR_LEVERS_SET="${set_now% }"; fi
+}
+
+# Drop what an earlier director launch exported from the profile, only while unchanged.
+for pair in ${DIRECTOR_LEVERS_SET:-}; do
+  var="${pair%%=*}"
+  case "$var" in
+    DIRECTOR_CUE_HOLD_SECONDS|DIRECTOR_CUE_STRICT|DIRECTOR_QUESTIONS)
+      [[ "${!var-}" != "${pair#*=}" ]] || unset "$var";;
+  esac
+done
+unset DIRECTOR_LEVERS_SET
+
+# DIRECTOR_AUTO_COMPACT_SET holds the size an earlier director launch set, so that
+# only that value is dropped: a size the user set since then is theirs.
+if [[ -n "${DIRECTOR_AUTO_COMPACT_SET:-}" && "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" == "$DIRECTOR_AUTO_COMPACT_SET" ]]; then
+  unset CLAUDE_CODE_AUTO_COMPACT_WINDOW
+fi
+unset DIRECTOR_AUTO_COMPACT_SET
 if [[ $marvel_role -eq 0 && ( -z "$own_id" || "$own_id" == director ) ]]; then
   export DIRECTOR_HOOK_SESSION=1
   director_launch=1
+  profile_settings
+  if [[ -n "${DIRECTOR_AUTO_COMPACT_WINDOW:-}" ]]; then
+    # Six or seven digits with no leading zero is 100000 or more, and short enough to compare.
+    if [[ ! "$DIRECTOR_AUTO_COMPACT_WINDOW" =~ ^[1-9][0-9]{5,6}$ ]] || (( DIRECTOR_AUTO_COMPACT_WINDOW > 1000000 )); then
+      echo "director-session: refusing DIRECTOR_AUTO_COMPACT_WINDOW '${DIRECTOR_AUTO_COMPACT_WINDOW//$'\n'/ }'; give a whole number of tokens from 100000 to 1000000" >&2
+      exit 1
+    fi
+    if [[ -n "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" && "$CLAUDE_CODE_AUTO_COMPACT_WINDOW" != "$DIRECTOR_AUTO_COMPACT_WINDOW" ]]; then
+      echo "director-session: $compact_from replaces the CLAUDE_CODE_AUTO_COMPACT_WINDOW already in the environment" >&2
+    fi
+    export CLAUDE_CODE_AUTO_COMPACT_WINDOW="$DIRECTOR_AUTO_COMPACT_WINDOW" DIRECTOR_AUTO_COMPACT_SET="$DIRECTOR_AUTO_COMPACT_WINDOW"
+    echo "director-session: compaction size for this session: $DIRECTOR_AUTO_COMPACT_WINDOW tokens ($compact_from)" >&2
+  fi
 else
   # DIRECTOR_PRESENCE_WATCH=1 also opens standing-hook's guard, and the director's own shell sets it. The director's
   # launch keeps it as it came (this script neither sets nor clears it there); every other launch drops an inherited one.

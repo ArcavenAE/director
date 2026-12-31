@@ -31,16 +31,23 @@ command -v python3 >/dev/null 2>&1 || { echo "python3 not on PATH (the terminal 
 
 work="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/director-session-verify.XXXXXX")" && pwd -P)"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/bin"
+mkdir -p "$work/bin" "$work/state"
+# The launcher reads the operating profile, so no case may reach a real one or a shell's own levers.
+export DIRECTOR_STATE="$work/state"
+unset DIRECTOR_PROFILE DIRECTOR_LEVERS_SET DIRECTOR_AUTO_COMPACT_WINDOW DIRECTOR_AUTO_COMPACT_SET DIRECTOR_CUE_HOLD_SECONDS DIRECTOR_CUE_STRICT DIRECTOR_QUESTIONS
 marker="$work/claude-ran"
 argvf="$work/claude-argv"
 envf="$work/claude-natsurl"
 hookf="$work/claude-hookmark"
 pwf="$work/claude-presencewatch"
+cwf="$work/claude-compactwindow"
+cmf="$work/claude-compactmark"
+levf="$work/claude-levers"
+levmf="$work/claude-levermark"
 # A stub harness records its argv, one word per line, and where it ran. It is
 # written with printf, not a here-document, which bash 3.2 puts in a file under /tmp.
 mkstub() {
-  printf '%s\n' '#!/usr/bin/env bash' "pwd -P >\"$marker\"" "printf '%s\\n' \"\$@\" >\"$argvf\"" "printf '%s' \"\$NATS_URL\" >\"$envf\"" "printf '%s' \"\${DIRECTOR_HOOK_SESSION-unset}\" >\"$hookf\"" "printf '%s' \"\${DIRECTOR_PRESENCE_WATCH-unset}\" >\"$pwf\"" >"$work/bin/$1"
+  printf '%s\n' '#!/usr/bin/env bash' "pwd -P >\"$marker\"" "printf '%s\\n' \"\$@\" >\"$argvf\"" "printf '%s' \"\$NATS_URL\" >\"$envf\"" "printf '%s' \"\${DIRECTOR_HOOK_SESSION-unset}\" >\"$hookf\"" "printf '%s' \"\${DIRECTOR_PRESENCE_WATCH-unset}\" >\"$pwf\"" "printf '%s' \"\${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}\" >\"$cwf\"" "printf '%s' \"\${DIRECTOR_AUTO_COMPACT_SET-}\" >\"$cmf\"" "printf '%s|%s|%s' \"\${DIRECTOR_CUE_HOLD_SECONDS-unset}\" \"\${DIRECTOR_CUE_STRICT-unset}\" \"\${DIRECTOR_QUESTIONS-unset}\" >\"$levf\"" "printf '%s' \"\${DIRECTOR_LEVERS_SET-}\" >\"$levmf\"" >"$work/bin/$1"
 }
 mkstub claude
 chmod +x "$work/bin/claude"
@@ -58,7 +65,7 @@ run() {
   local envs=()
   while [[ $# -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done
   shift
-  rm -f "$marker" "$argvf" "$envf" "$hookf" "$pwf"
+  rm -f "$marker" "$argvf" "$envf" "$hookf" "$pwf" "$cwf" "$cmf" "$levf" "$levmf"
   set +e
   out="$(cd "$dir" && env ${envs[@]+"${envs[@]}"} PATH="$work/bin:$PATH" DIRECTOR_SHIM_BIN="$work/shim" "$SESSION" "$@" 2>&1 </dev/null)"
   rc=$?
@@ -69,6 +76,8 @@ run() {
   if [[ -f "$envf" ]]; then seen_url="$(<"$envf")"; fi
   hookmark=""; if [[ -f "$hookf" ]]; then hookmark="$(<"$hookf")"; fi
   pwmark=""; if [[ -f "$pwf" ]]; then pwmark="$(<"$pwf")"; fi
+  window=""; if [[ -f "$cwf" ]]; then window="$(<"$cwf")"; fi
+  compactmark=""; if [[ -f "$cmf" ]]; then compactmark="$(<"$cmf")"; fi
 }
 
 # runtty: the same, with a pty as stdin and stdout, so the terminal check sees
@@ -102,7 +111,7 @@ runtty() {
   local envs=()
   while [[ $# -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done
   shift
-  rm -f "$marker" "$argvf"
+  rm -f "$marker" "$argvf" "$cwf" "$levf"
   set +e
   out="$(cd "$dir" && env ${envs[@]+"${envs[@]}"} PATH="$work/bin:$PATH" DIRECTOR_SHIM_BIN="$work/shim" \
     python3 -c "$PTY_PY" "$SESSION" "$@" 2>&1)"
@@ -111,6 +120,14 @@ runtty() {
   ran=""; argv=""
   if [[ -f "$marker" ]]; then ran="$(<"$marker")"; fi
   if [[ -f "$argvf" ]]; then argv="$(<"$argvf")"; fi
+}
+
+# seen: what the last launch gave the harness, as window then hold|strict|questions.
+seen() {
+  local w=none l=none
+  if [[ -f "$cwf" ]]; then w="$(<"$cwf")"; fi
+  if [[ -f "$levf" ]]; then l="$(<"$levf")"; fi
+  printf '%s %s' "$w" "$l"
 }
 
 count() { printf '%s\n' "$argv" | grep -c -x -- "$1" || true; }
@@ -580,6 +597,80 @@ run "$work/plain" -- --own-config planner; [[ "$rc" -eq 0 && "$(count --settings
 run "$work/plain" "${seat_env[@]}" -- --marvel-role; [[ "$rc" -eq 0 && "$(count --settings)" == 0 ]] || miss "rules hook: a marvel role must not get it: rc=$rc argv=$argv"
 run "$work/plain" "${cfgenv[@]}" -- --settings '{}'
 [[ "$rc" -eq 0 && "$(count --settings)" == 1 && "$argv" != *"$want"* && "$out" == *"you passed --settings"* ]] || miss "rules hook: a caller's --settings is kept and the loss is said: rc=$rc argv=$argv out=$out"
+
+# The director's compaction size (DIRECTOR_AUTO_COMPACT_WINDOW).
+base=(-u CLAUDE_CODE_AUTO_COMPACT_WINDOW -u DIRECTOR_AUTO_COMPACT_WINDOW -u DIRECTOR_AUTO_COMPACT_SET)
+run "$work/plain" "${base[@]}" -- ;                                             [[ "$window" == unset ]] || miss "compact window: set with the setting unset (got '$window')"
+run "$work/plain" "${base[@]}" CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 -- ;      [[ "$window" == 300000 ]] || miss "compact window: an inherited variable changed with the setting unset (got '$window')"
+run "$work/plain" "${base[@]}" DIRECTOR_AUTO_COMPACT_WINDOW=200000 -- ;         [[ "$window" == 200000 ]] || miss "compact window: default mode did not set it (got '$window')"
+run "$work/plain" "${base[@]}" DIRECTOR_AUTO_COMPACT_WINDOW=100000 -- --own-config director; [[ "$window" == 100000 ]] || miss "compact window: --own-config director did not set it (got '$window')"
+run "$work/plain" "${base[@]}" DIRECTOR_AUTO_COMPACT_WINDOW=200000 CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 -- ; [[ "$window" == 200000 && "$out" == *"replaces the CLAUDE_CODE_AUTO_COMPACT_WINDOW"* ]] || miss "compact window: the setting did not win and say so (got '$window': $out)"
+run "$work/plain" "${base[@]}" DIRECTOR_AUTO_COMPACT_WINDOW=200000 -- --own-config planner; [[ "$window" == unset ]] || miss "compact window: a planner seat got it (got '$window')"
+run "$work/plain" "${base[@]}" "${seat_env[@]}" DIRECTOR_AUTO_COMPACT_WINDOW=200000 -- --marvel-role; [[ "$window" == unset ]] || miss "compact window: a marvel role got it (got '$window')"
+run "$work/plain" "${base[@]}" DIRECTOR_AUTO_COMPACT_WINDOW=200000 -- ;        mark="$compactmark"; [[ -n "$mark" ]] || miss "compact window: the director's launch left no marker"
+run "$work/plain" "${base[@]}" "DIRECTOR_AUTO_COMPACT_SET=$mark" CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000 -- --own-config planner; [[ "$window" == unset ]] || miss "compact window: a seat started from the director's shell kept it (got '$window')"
+run "$work/plain" "${base[@]}" CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 -- --own-config planner; [[ "$window" == 300000 ]] || miss "compact window: a seat lost a variable the director did not set (got '$window')"
+# Upper bound, and the size is said at each launch that sets it.
+run "$work/plain" "${base[@]}" DIRECTOR_AUTO_COMPACT_WINDOW=1000000 -- ;        [[ "$window" == 1000000 && "$(printf '%s\n' "$out" | grep -c 'compaction size.*1000000')" -eq 1 ]] || miss "compact window: the limit was not set and said in one line (got '$window': $out)"
+# A director restarted from its own shell with the setting removed.
+run "$work/plain" "${base[@]}" "DIRECTOR_AUTO_COMPACT_SET=$mark" CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000 -- ; [[ "$window" == unset ]] || miss "compact window: a restarted director kept the removed size (got '$window')"
+# A user's own size, for a launch from the director's shell.
+run "$work/plain" "${base[@]}" "DIRECTOR_AUTO_COMPACT_SET=$mark" CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 -- --own-config planner; [[ "$window" == 300000 ]] || miss "compact window: a planner lost the user's own size (got '$window')"
+run "$work/plain" "${base[@]}" "${seat_env[@]}" "DIRECTOR_AUTO_COMPACT_SET=$mark" CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 -- --marvel-role; [[ "$window" == 300000 ]] || miss "compact window: a marvel role lost the user's own size (got '$window')"
+for bad in 99999 200k 0 -200000 2e5 0200000 ' 200000' 'x' 1000001 2000000 99999999999999999999; do
+  run "$work/plain" "${base[@]}" "DIRECTOR_AUTO_COMPACT_WINDOW=$bad" -- ;
+  [[ $rc -ne 0 && -z "$ran" && "$(printf '%s\n' "$out" | grep -c .)" -eq 1 && "$out" == *DIRECTOR_AUTO_COMPACT_WINDOW* ]] || miss "compact window: '$bad' was not refused with one line before the launch (rc=$rc: $out)"
+done
+
+# The director's settings from the operating profile.
+prof="$work/state/operating-profile.toml"
+wprof() { printf '%s\n' 'schema_version = 1' "$@" >"$prof"; }
+all=('compact_window = 200000' 'cue_hold_seconds = 600' 'cue_strict = true' 'questions = true')
+set_all='200000 600|1|1'
+none='unset unset|unset|unset'
+clean=(-u CLAUDE_CODE_AUTO_COMPACT_WINDOW)
+mkcfg '{"mcpServers":{"director-mcp":{}}}'
+
+wprof
+run "$work/plain" "${clean[@]}" -- ; [[ "$(seen)" == "$none" && "$out" != *profile* ]] || miss "profile, no key set: something changed (got '$(seen)': $out)"
+wprof "${all[@]}"
+run "$work/plain" "${clean[@]}" -- ;                        [[ "$(seen)" == "$set_all" ]] || miss "profile: default mode did not hand the four on (got '$(seen)': $out)"
+mark="$(cat "$levmf" 2>/dev/null || true)"; cmark="$compactmark"; [[ -n "$mark" ]] || miss "profile: the director's launch left no marker for its settings"
+run "$work/plain" "${clean[@]}" -- --own-config director;   [[ "$(seen)" == "$set_all" ]] || miss "profile: --own-config director did not hand the four on (got '$(seen)')"
+runtty "$work/plain" "${clean[@]}" "${cfgenv[@]}" -- --receiver
+[[ $rc -eq 0 && "$(count server:director-mcp)" == 1 && "$(seen)" == "$set_all" ]] || miss "profile: --receiver on the user's own config did not hand the four on (got '$(seen)': $out)"
+run "$work/plain" "${clean[@]}" -- --own-config planner;    [[ "$(seen)" == "$none" ]] || miss "profile: a planner seat got the director's settings (got '$(seen)')"
+run "$work/plain" "${clean[@]}" "${seat_env[@]}" -- --marvel-role; [[ "$(seen)" == "$none" ]] || miss "profile: a marvel role got the director's settings (got '$(seen)')"
+mv "$prof" "$work/state/other.toml"
+run "$work/plain" "${clean[@]}" "DIRECTOR_PROFILE=$work/state/other.toml" -- ; [[ "$(seen)" == "$set_all" ]] || miss "profile: DIRECTOR_PROFILE was not read (got '$(seen)')"
+run "$work/plain" "${clean[@]}" -- ;                        [[ "$(seen)" == "$none" ]] || miss "profile: no file, yet something was set (got '$(seen)')"
+wprof "${all[@]}"
+
+# The shell wins, and one line says so for each.
+shell=(DIRECTOR_AUTO_COMPACT_WINDOW=150000 DIRECTOR_CUE_HOLD_SECONDS=900 DIRECTOR_CUE_STRICT=0 DIRECTOR_QUESTIONS=0)
+run "$work/plain" "${clean[@]}" "${shell[@]}" -- ; [[ "$(seen)" == '150000 900|0|0' ]] || miss "profile: the shell did not win (got '$(seen)': $out)"
+for pair in DIRECTOR_AUTO_COMPACT_WINDOW:compact_window DIRECTOR_CUE_HOLD_SECONDS:cue_hold_seconds DIRECTOR_CUE_STRICT:cue_strict DIRECTOR_QUESTIONS:questions; do
+  [[ "$(printf '%s\n' "$out" | grep -c "${pair%%:*}.*wins over ${pair#*:}")" -eq 1 ]] || miss "profile: no one line saying ${pair%%:*} wins over ${pair#*:}: $out"
+done
+
+# A seat started from the director's shell, a director restarted with the keys gone, and a value the user changed.
+from=("DIRECTOR_LEVERS_SET=$mark" DIRECTOR_CUE_HOLD_SECONDS=600 DIRECTOR_CUE_STRICT=1 DIRECTOR_QUESTIONS=1 "DIRECTOR_AUTO_COMPACT_SET=$cmark" CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000)
+run "$work/plain" "${from[@]}" -- --own-config planner; [[ "$(seen)" == "$none" ]] || miss "profile: a seat started from the director's shell kept the settings (got '$(seen)')"
+run "$work/plain" "${from[@]}" "${seat_env[@]}" -- --marvel-role; [[ "$(seen)" == "$none" ]] || miss "profile: a marvel role started from the director's shell kept the settings (got '$(seen)')"
+run "$work/plain" "${from[@]}" DIRECTOR_CUE_HOLD_SECONDS=45 -- --own-config planner; [[ "$(seen)" == 'unset 45|unset|unset' ]] || miss "profile: a value the user changed was lost (got '$(seen)')"
+wprof
+run "$work/plain" "${from[@]}" -- ; [[ "$(seen)" == "$none" ]] || miss "profile: a restarted director kept removed settings (got '$(seen)')"
+
+# A bad value stops the director's launch with one line; other launches do not read the profile.
+for bad in 'compact_window = 99999' 'compact_window = 1000001' 'compact_window = "200000"' 'cue_hold_seconds = 29' 'cue_hold_seconds = 86401' 'cue_hold_seconds = true' 'cue_strict = 1' 'questions = "yes"'; do
+  wprof "$bad"
+  run "$work/plain" "${clean[@]}" -- ;
+  [[ $rc -ne 0 && -z "$ran" && "$(printf '%s\n' "$out" | grep -c .)" -eq 1 && "$out" == *"${bad%% *}"* ]] || miss "profile: '$bad' was not refused with one line before the launch (rc=$rc: $out)"
+done
+run "$work/plain" "${clean[@]}" -- --own-config planner; [[ $rc -eq 0 && -n "$ran" ]] || miss "profile: a bad value stopped a planner seat (rc=$rc: $out)"
+# A profile that cannot be read sets nothing, says so in one line, and does not stop the launch.
+printf 'not = = toml\n' >"$prof"
+run "$work/plain" "${clean[@]}" -- ; [[ $rc -eq 0 && "$(seen)" == "$none" && "$(printf '%s\n' "$out" | grep -c 'profile could not be read')" -eq 1 ]] || miss "profile: an unreadable profile (rc=$rc got '$(seen)': $out)"
 
 if [[ $fail -ne 0 ]]; then echo "FAIL"; exit 1; fi
 echo "ok: director-session looks the channel server up from the user's config, keys only, and keeps every ID-A launch check"

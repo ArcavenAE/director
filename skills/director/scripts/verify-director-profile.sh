@@ -340,5 +340,23 @@ printf 'schema_version = 1\n' >"$state/gone-is-back.toml"; ln -s "$state/gone-is
 # R16: the usage line names --part.
 run -- nonsense; [[ $rc -eq 2 && "$out" == *"--part N"* ]] || miss "R16 usage: $out"
 
+# R17: the four launch settings are accepted, printed by check, and handed out by launch-env.
+rm -f "$state/operating-profile.toml"
+run -- launch-env; [[ $rc -eq 0 && -z "$out" ]] || miss "R17 no profile, no settings: rc=$rc $out"
+wprof "$state/operating-profile.toml" 'schema_version = 1' 'compact_window = 200000' 'cue_hold_seconds = 600' 'cue_strict = true' 'questions = false'
+run -- check; [[ $rc -eq 0 && "$out" == *"compact_window: 200000"* && "$out" == *"cue_hold_seconds: 600"* && "$out" == *"cue_strict: true"* && "$out" == *"questions: false"* ]] || miss "R17 check prints the settings: rc=$rc $out"
+run -- launch-env; [[ $rc -eq 0 && "$out" == $'compact_window=200000\ncue_hold_seconds=600\ncue_strict=1\nquestions=0' ]] || miss "R17 launch-env: rc=$rc $out"
+# R18: a bad value is refused by check, and by launch-env with exit 4 and one line.
+for bad in 'compact_window = 99999' 'compact_window = 1000001' 'compact_window = "200000"' 'compact_window = 200000.0' 'cue_hold_seconds = 29' 'cue_hold_seconds = 86401' 'cue_hold_seconds = true' 'cue_strict = 1' 'questions = "yes"'; do
+  wprof "$state/operating-profile.toml" 'schema_version = 1' "$bad"
+  run -- check; [[ $rc -eq 1 && "$out" == *"${bad%% *}"* && "$out" != *"unknown key"* ]] || miss "R18 check refuses '$bad': rc=$rc $out"
+  run -- launch-env; [[ $rc -eq 4 && "$out" == *"${bad%% *}"* && "$out" != *$'\n'* ]] || miss "R18 launch-env refuses '$bad': rc=$rc $out"
+done
+# R19: launch-env judges only its own keys, and a file it cannot read is another exit.
+wprof "$state/operating-profile.toml" 'schema_version = 1' 'mystery = 1' 'questions = true'
+run -- launch-env; [[ $rc -eq 0 && "$out" == 'questions=1' ]] || miss "R19 other refusals are check's: rc=$rc $out"
+wprof "$state/operating-profile.toml" 'not = = toml'
+run -- launch-env; [[ $rc -eq 3 && "$out" != *$'\n'* ]] || miss "R19 an unreadable profile: rc=$rc $out"
+
 if [[ $fail -ne 0 ]]; then echo "FAIL"; exit 1; fi
 echo "ok: director-profile reads the first-build profile, refuses what is not in it, and names every key it refuses"
