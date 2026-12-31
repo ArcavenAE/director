@@ -812,3 +812,19 @@ func TestQuestionsNewDirSyncBounded(t *testing.T) {
 		t.Errorf("retry: %v", err)
 	}
 }
+
+func TestQuestionsNewDirSyncRetried(t *testing.T) {
+	root := t.TempDir()
+	s := newQStore(filepath.Join(root, "seat"), qWriter{Agent: "a"})
+	s.syncFile = func(f *os.File) error {
+		if f.Name() == root {
+			return errors.New("disk")
+		}
+		return f.Sync()
+	}
+	for _, attempt := range []string{"first", "repeat"} {
+		if _, err := s.record(recordInput{Op: "o", Text: "t"}); err == nil || !strings.Contains(err.Error(), "not confirmed") {
+			t.Errorf("%s: recorded though the parent was never synced: %v", attempt, err)
+		}
+	}
+}
