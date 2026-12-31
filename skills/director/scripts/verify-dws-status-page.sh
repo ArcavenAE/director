@@ -34,7 +34,7 @@ cat "$DIRECTOR_STATE/fake-questions.json"
 EOF
 chmod +x "$root/director-mcp"
 export DIRECTOR_MCP="$root/director-mcp"
-questions() { printf '{"waiting_on_operator":%s,"imported_not_checked":%s,"unreadable_lines":0}\n' "$1" "$2" >"$DIRECTOR_STATE/fake-questions.json"; }
+questions() { printf '{"waiting_on_operator":%s,"imported_not_checked":%s,"unreadable_lines":0}\n' "$1" "$2" >"$DIRECTOR_STATE/fake-questions.json"; : >>"$DIRECTOR_STATE/questions.jsonl"; }
 render() { local out=$1; at "$NOW" "$DWS" status-page >"$out" 2>"$out.err" || true; }
 fresh() { export DIRECTOR_STATE="$root/$1"; mkdir -p "$DIRECTOR_STATE/desk" "$DIRECTOR_STATE/card-ingest"
   printf '%s\n' 'schema_version = 1' 'time_zone = "Europe/Paris"' >"$DIRECTOR_STATE/operating-profile.toml"; }
@@ -130,7 +130,7 @@ has "team and host are shown" "Team: mobile on laptop-1" "$P"
 has "next step comes from the linked row" "Next: test on a slow network" "$P"
 has "last movement comes from the linked row" "Last moved: 2026-11-11 10:00 CET" "$P"
 has "the finish line is shown" "Done when: a photo taken offline appears in the album without a tap" "$P"
-has "an unobserved pr link says so" "pr:example/app#12: not observed" "$P"
+has "an unobserved pr link says so" "pr:example/app#$(printf '\342\200\213')12: not observed" "$P"
 before "newest movement comes first" "Done when: a search by date finds the album" "Done when: a photo taken offline appears" "$P"
 before "finished features are folded" "<summary>Finished (1)</summary>" "### photo app / old importer" "$P"
 has "a missing required field is not settled yet" "Not settled yet: team, finish" "$P"
@@ -169,6 +169,65 @@ P="$root/stale.md"; render "$P"
 has "an old snapshot gets one line" "Decision Desk not read since 2026-11-09 12:00 CET." "$P"
 hasnt "no old card is listed as open" "Should the upload retry by itself?" "$P"
 has "the count says it is a floor" "Features in progress: 0. Decisions waiting: at least 0." "$P"
+
+# --- source text stays text -----------------------------------------------------------------------
+Z="$(printf '\342\200\213')"
+fresh markup
+snapshot 2026-11-12T11:00:00Z '[]'
+: >"$DIRECTOR_STATE/features.toml"
+questions '[{"q":"Q-7","state":"open","text":"see [here](https://example.test/a) ![p](x.png) www.example.test #12 example/app#3 GH-4 *bold* _it_ `run`","at":"[t](https://example.test/t)"}]' '[]'
+P="$root/markup.md"; render "$P"
+has "a link and an image are not live" '\[here\](https:'"$Z"'//example.test/a) !\[p\](x.png)' "$P"
+has "a bare address is not live" "www$Z.example.test" "$P"
+has "an issue number is not live" "#${Z}12 example/app#${Z}3 GH$Z-4" "$P"
+has "emphasis and code marks are not live" '\*bold\* \_it\_ \`run\`' "$P"
+has "a time that is not a stamp is escaped like any text" 'Waiting since: \[t\](https:'"$Z"'//example.test/t)' "$P"
+
+# --- a source that fails is named, never read as empty ---------------------------------------------
+fresh empty
+snapshot 2026-11-12T11:00:00Z '[]'
+printf '[[featrue]]\nname = "x"\n' >"$DIRECTOR_STATE/features.toml"
+printf '{"waiting_on_operator":null,"imported_not_checked":null}\n' >"$DIRECTOR_STATE/fake-questions.json"
+P="$root/empty.md"; render "$P"
+has "a missing ledger is named" "not read: the workstream ledger" "$P"
+has "a missing question file is named" "not read: questions.jsonl" "$P"
+has "a key the feature list does not define is named" "not read: features.toml has an unknown key" "$P"
+has "with those unread, counts are floors or unknown" "Features in progress: at least 0. Decisions waiting: at least 0." "$P"
+hasnt "and no section says none" "None." "$P"
+
+fresh partial
+snapshot 2026-11-12T11:00:00Z '[]'
+: >"$DIRECTOR_STATE/features.toml"
+: >"$DIRECTOR_STATE/questions.jsonl"
+printf '{"waiting_on_operator":[],"imported_not_checked":[],"unreadable_lines":1,"unknown_rows":2,"imported_other_rows":3}\n' >"$DIRECTOR_STATE/fake-questions.json"
+P="$root/partial.md"; render "$P"
+has "with unread question lines the count is a floor" "Decisions waiting: at least 0." "$P"
+has "unknown and other rows are named" "not read: 2 unknown rows and 3 imported rows in the question record" "$P"
+
+fresh cards
+card c-a "First?"
+card c-b "Second?"
+printf 'not json' >"$DIRECTOR_STATE/card-ingest/c-b.json"
+echo 'torn' >>"$DIRECTOR_STATE/desk/cards.jsonl"
+snapshot 2026-11-12T11:00:00Z '["c-a","c-b"]'
+questions '[]' '[]'
+P="$root/cards.md"; render "$P"
+has "an unreadable card batch is named" "not read: card-ingest/c-b.json" "$P"
+has "a torn card line is counted" "not read: 1 unreadable lines in desk/cards.jsonl" "$P"
+
+# --- a typed done does not hide a linked row that is still building --------------------------------
+fresh typed
+snapshot 2026-11-12T11:00:00Z '[]'
+questions '[]' '[]'
+at 2026-11-11T09:00:00Z "$DWS" open badge --title 'badge' --owner web --stage building --next "colour" --link 'pr:example/app#40' >/dev/null
+printf '[[feature]]\nproject = "p"\nname = "badge"\nteam = "web"\nfinish = "f"\nstate = "done"\nlinks = ["pr:example/app#40"]\n' >"$DIRECTOR_STATE/features.toml"
+P="$root/typed.md"; render "$P"
+has "it stays among the features in progress" "Features in progress: 1." "$P"
+
+mkdir "$DIRECTOR_STATE/adir"
+at "$NOW" "$DWS" status-page --out "$DIRECTOR_STATE/adir" >/dev/null 2>&1 || true
+if [[ -z "$(find "$DIRECTOR_STATE" -maxdepth 1 -name '.status-page.*')" ]]; then ok "a failed --out leaves no temporary file"
+else bad "a failed --out leaves no temporary file"; fi
 
 echo "dws status-page: $pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]
