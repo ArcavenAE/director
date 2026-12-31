@@ -758,5 +758,27 @@ expect_stop "two JSON documents in the identity reply: STOP" "check identity"
 runs "$F" "$(run SUCCESS 2026-99-99T99:99:99Z 1 7 51 pull_request 99999999999999)"
 expect_stop "a start time that is not a real time: STOP" "label FAILURE"
 
+# A jq that dies on the one filter named in jq.die.
+cat > "$root/bin/jq" <<'STUB'
+#!/usr/bin/env bash
+if [[ -f "$GH_FIXTURE/jq.die" ]]; then
+  die="$(cat "$GH_FIXTURE/jq.die")"
+  for a; do [[ "$a" != "$die" ]] || exit 5; done
+fi
+exec /usr/bin/jq "$@"
+STUB
+chmod +x "$root/bin/jq"
+runs "$(run FAILURE $T1 1 7 100)" "$(run SUCCESS $T1 1 7 100)" "$(run SUCCESS $T2 1 7 101)"
+expect_stop "an earlier run holds two jobs of one name: STOP" "label FAILURE"
+reshape() { /usr/bin/jq -c "$1 |= (to_entries | map({key: \"k\\(.key)\", value}) | from_entries)" "$fx/graphql.json" > "$fx/obj"; cat "$fx/obj" > "$fx/graphql.json"; }
+runs "$F" "$S"; reshape .data.repository.object.statusCheckRollup.contexts.nodes
+expect_stop "the check nodes are an object: STOP" "check identity"
+runs "$F" "$S"; reshape .data.repository.object.associatedPullRequests.nodes
+expect_stop "the PR nodes are an object: STOP" "check identity"
+for die in '.aside' '.stands | length' '.stands[]'; do
+  runs "$F" "$(run FAILURE $T2)"; printf '%s' "$die" > "$fx/jq.die"
+  expect_stop "jq dies reading $die: STOP" "cannot read the checks"
+done
+
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

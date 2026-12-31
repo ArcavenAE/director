@@ -280,9 +280,11 @@ identity_rules='
   def comparable: (.startedAt as $t | try (($t | fromdateiso8601 | todateiso8601) == $t) catch false)
     and (run.databaseId | type) == "number" and (run.runNumber | type) == "number";
   # Later: the run with the highest run number, another run than the failed one,
-  # all of whose same-name jobs passed and started after the failure.
+  # whose job passed and started after the failure. A run with two jobs of one
+  # name leaves no way to tell which ran again, so then nothing is set aside.
   def replaced_by($g): . as $r
-    | if ($g | length) == 0 or (all($g[]; comparable) | not) then false else
+    | if ($g | length) == 0 or (all($g[]; comparable) | not)
+        or ($g | group_by(run.databaseId) | any(length > 1)) then false else
         ($g | map(run.runNumber) | max) as $top
         | ([$g[] | select(run.runNumber == $top) | run.databaseId] | unique) as $ids
         | [$g[] | select([run.databaseId] == $ids)] as $jobs
@@ -293,7 +295,8 @@ identity_rules='
       end;
   if length != 1 then error("not one document") else .[0].data.repository.object end
   | .statusCheckRollup.contexts as $c
-  | if .oid != $sha or $c.totalCount != ($c.nodes | length) or ($c.nodes | results) != ($view | results)
+  | if ($c.nodes | type) != "array" or (.associatedPullRequests.nodes | type) != "array"
+      or .oid != $sha or $c.totalCount != ($c.nodes | length) or ($c.nodes | results) != ($view | results)
     then error("not the same checks") else . end
   # Checks hang on the commit, so another PR with it could supply the pass. A
   # closed PR may not be listed.
@@ -310,11 +313,12 @@ if [[ -n "$not_passing" ]]; then
   if reply="$(gh api graphql -f o="${repo%/*}" -f n="${repo#*/}" -f s="$head_sha" -f query="$identity_query" 2>"$err")" \
     && judged="$(jq -sc --arg sha "$head_sha" --argjson num "$num" --argjson view "$view_checks" "$identity_rules" <<<"$reply" 2>/dev/null)" \
     && jq -e --argjson nbad "$nbad" '.aside + (.stands | length) == $nbad' >/dev/null 2>&1 <<<"$judged"; then
-    superseded="$(jq .aside <<<"$judged")"
-    if [[ "$(jq '.stands | length' <<<"$judged")" -eq 0 ]]; then
+    superseded="$(jq '.aside' <<<"$judged")" || unread "set-aside count"
+    nstands="$(jq '.stands | length' <<<"$judged")" || unread "count of checks that stand"
+    if [[ "$nstands" == 0 ]]; then
       not_passing=""
     else
-      not_passing="$(jq -r '.stands[]' <<<"$judged")"
+      not_passing="$(jq -r '.stands[]' <<<"$judged")" || unread "list of checks that stand"
     fi
   else
     not_passing="$not_passing"$'\n'"(cannot read the check identity, so no older run is set aside)"
