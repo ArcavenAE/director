@@ -44,7 +44,7 @@ func (h *hubScratch) leafServer(t *testing.T, seedPath string) string {
 	}
 	cmd := exec.Command(bin, "-c", conf)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "LEAF_NKEY=" + strings.TrimSpace(string(seed))}
-	if err := cmd.Start(); err != nil {
+	if err := startNatsProcess(t, cmd); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })

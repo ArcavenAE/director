@@ -259,7 +259,7 @@ func (h *hubScratch) startServer(bin, conf string, extraEnv []string) {
 	t.Helper()
 	cmd := exec.Command(bin, "-c", conf, "-P", h.pidfile, "-l", h.logfile)
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, extraEnv...)
-	if err := cmd.Start(); err != nil {
+	if err := startNatsProcess(t, cmd); err != nil {
 		t.Fatal(err)
 	}
 	h.cmd = cmd

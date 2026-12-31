@@ -83,7 +83,7 @@ func startLeafRig(t *testing.T) *leafRig {
 
 func (r *leafRig) run(conf string) *exec.Cmd {
 	c := exec.Command(r.bin, "-c", conf)
-	if err := c.Start(); err != nil {
+	if err := startNatsProcess(r.t, c); err != nil {
 		r.t.Fatal(err)
 	}
 	return c

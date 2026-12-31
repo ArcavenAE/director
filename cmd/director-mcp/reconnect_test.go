@@ -67,7 +67,7 @@ func (s *scratchNats) start(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.cmd = exec.Command(s.bin, "-c", conf)
-	if err := s.cmd.Start(); err != nil {
+	if err := startNatsProcess(t, s.cmd); err != nil {
 		t.Fatal(err)
 	}
 	var opts []nats.Option
