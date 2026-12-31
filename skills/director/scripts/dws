@@ -3624,15 +3624,17 @@ def status_questions():
         unknown, other = int(d.get("unknown_rows") or 0), int(d.get("imported_other_rows") or 0)
         if torn:
             missed.append(f"not read: {torn} unreadable lines in the question record")
-        if not d["imported_not_checked"]:  # rows in neither shape matter only while an import is open
-            other = 0
-        named = [f"{n} {what} row{'' if n == 1 else 's'}" for n, what in ((unknown, "unknown"), (other, "imported")) if n]
-        if named:
-            missed.append(f"not read: {' and '.join(named)} in the question record")
+        if unknown:
+            missed.append(f"not read: {unknown} unknown row{'' if unknown == 1 else 's'} in the question record")
+        # Imported rows in neither shape get a line of their own, less those already looked at.
+        seen = os.environ.get("DIRECTOR_IMPORTED_SEEN", "")
+        other = max(0, other - (int(seen) if re.fullmatch(r"[0-9]+", seen) else 0))
+        note = [f"{other} imported row{'' if other == 1 else 's'} in the question record "
+                f"{'has' if other == 1 else 'have'} not been checked."] if other else []
         # `list` answers a missing record with no rows.
         if not rows and not os.path.isfile(os.path.join(STATE, "questions.jsonl")):
             missed.append("not read: questions.jsonl")
-        return rows, missed
+        return rows, missed, note
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return None
 
@@ -3654,14 +3656,18 @@ def question_times():
                 continue
             own = instant(e.get("at")) if e.get("q") else None
             if e.get("source"):
-                held = json.loads(e["source"])
+                try:
+                    held = json.loads(e["source"])
+                except (ValueError, TypeError, RecursionError):
+                    held = None
+                held = held if isinstance(held, dict) else {}  # the row's own time still stands
             else:
                 held = {"at": e.get("sent_at")} if e.get("q") else e  # or a register line kept as is
             asked = instant(held.get("opened_at") or held.get("at"))
             first = asked and (not own or asked < own)
             times.setdefault(e.get("q") or e.get("q_id") or e.get("id"),
                              ("Waiting since", asked) if first else ("Recorded", own))
-        except (ValueError, TypeError, AttributeError):
+        except (ValueError, TypeError, AttributeError, RecursionError):
             continue
     return times
 
@@ -3738,26 +3744,27 @@ def instant(stamp):
     return None
 
 
-def typed_instant(state, t_now):
-    """The time the "(as of ...)" date of a typed state stands for, or None. A full UTC time is used
-    as it is. A date alone is the end of that day in the page's time zone, never later than now."""
+def local_day(t):
+    """The calendar day of t in the page's time zone."""
+    return datetime.date(*map(int, local_time(t, "%Y %m %d").split()[:3]))
+
+
+def typed_update(state, t_now):
+    """(day, 0 for a time or 1 for a date alone, time) of the "(as of ...)" in a typed state, or None.
+    A date alone orders after the times of its day. One in the future is no date."""
     found = AS_OF.search(state)
     text = found.group(1).strip() if found else ""
+    at_now = instant(t_now)
     if "T" in text:
-        return instant(text)
+        t = instant(text)
+        return (local_day(t), 0, t) if t and t <= at_now else None
     if not re.fullmatch(r"\d{4}-\d\d-\d\d", text):
         return None
     try:
-        day, at_now = datetime.date.fromisoformat(text), instant(t_now)
-        if day >= datetime.date(*map(int, local_time(at_now, "%Y %m %d").split()[:3])):
-            return at_now
-        end = datetime.datetime.combine(day, datetime.time(23, 59, 59), datetime.timezone.utc)
-        at = end
-        for _ in range(2):  # the offset near that day's end, then at the instant it gives
-            at = end - datetime.datetime.strptime(local_time(at, "%z").split()[0], "%z").utcoffset()
-        return at
-    except (ValueError, OverflowError):
+        day = datetime.date.fromisoformat(text)
+    except ValueError:
         return None
+    return (day, 1, at_now) if day <= local_day(at_now) else None
 
 
 def status_entry(feature, rows, t_now):
@@ -3784,14 +3791,13 @@ def status_entry(feature, rows, t_now):
         done = AS_OF.sub("", typed).lower() in FEATURE_DONE
     team = md(feature.get("team") or NOT_RECORDED) + (f" on {md(feature['host'])}" if feature.get("host") else "")
     if carriers:
-        updated = max(filter(None, (instant(r["last_moved"]) for r in carriers)), default=None)
+        t = max(filter(None, (instant(r["last_moved"]) for r in carriers)), default=None)
+        updated = (local_day(t), 0, t) if t else None
         last = f"Last moved: {said_time(moved) if moved else NOT_RECORDED}"
     else:
-        updated, last = typed_instant(typed, t_now), f"Last moved: {NOT_RECORDED}"
+        updated, last = typed_update(typed, t_now), f"Last moved: {NOT_RECORDED}"
         if updated:
-            text = AS_OF.search(typed).group(1).strip()
-            day = local_time(updated, "%Y-%m-%d").split()[0] if "T" in text else text
-            last = f"Updated: {day}"
+            last = f"Updated: {updated[0].isoformat()}"
     lines = [f"### {status_title(feature)}", f"State: {md(state)}", f"Team: {team}",
              f"Next: {md((lead or {}).get('next') or feature.get('next') or NOT_RECORDED)}",
              last,
@@ -3868,9 +3874,10 @@ def status_page_text():
             blocks.append(["not read: desk-snapshot.json"])
     if not blocks:
         blocks.append(["None."])
+    blocks += [[line] for line in asked[2]] if asked else []
 
     entries = [status_entry(f, rows, t_now) for f in features or []]
-    never = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+    never = (datetime.date.min,)
     live = sorted((e for e in entries if not e[0]), key=lambda e: e[1] or never, reverse=True)
     done = sorted((e for e in entries if e[0]), key=lambda e: e[1] or never, reverse=True)
     in_progress = "not read" if features is None else f"at least {len(live)}" if stray else str(len(live))
@@ -3893,14 +3900,14 @@ def status_page_text():
         out.append([features_why])
     elif not live and not stray:
         out.append(["None."])
-    day_ago = instant(t_now) - datetime.timedelta(days=1)
-    recent = [e for e in live if e[1] and e[1] >= day_ago]
-    older = [e for e in live if not e[1] or e[1] < day_ago]
+    yesterday = local_day(instant(t_now)) - datetime.timedelta(days=1)
+    recent = [e for e in live if e[1] and e[1][0] >= yesterday]
+    older = [e for e in live if not e[1] or e[1][0] < yesterday]
     if live:
-        out.append([f"**Updated in the last day ({len(recent)})**" if recent else "No recorded update in the last day."])
+        out.append([f"**Updated today or yesterday ({len(recent)})**" if recent else "No recorded update today or yesterday."])
     out += [e[2] for e in recent]
     if older:
-        out.append(["<details>", f"<summary>No recorded update in the last day ({len(older)})</summary>"])
+        out.append(["<details>", f"<summary>No recorded update today or yesterday ({len(older)})</summary>"])
         out += [e[2] for e in older]
         out.append(["</details>"])
     unsettled = sum(any(not f.get(k) for k in FEATURE_REQUIRED) for f in features or [])
