@@ -275,7 +275,12 @@ func TestSeatAfterCappedStartSeesOnlyTheOlderCount(t *testing.T) {
 func TestInheritedMailCarriesAge(t *testing.T) {
 	r := newAdoptRig(t)
 	a, astop := r.seat(adoptA, "supervisor", "", "")
-	r.send(lineInbox(adoptA), "own", 1, 1)
+	e := testEnv("own1", "sender-own1", "INFORM", "sent an hour ago")
+	e.SentAt = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	body, _ := json.Marshal(e)
+	if _, err := r.js.Publish(r.ctx, lineInbox(adoptA), body); err != nil {
+		t.Fatal(err)
+	}
 	r.exit(a, astop)
 	b, _ := r.seat(adoptB, "supervisor", adoptA, "")
 	if !waitFor(5*time.Second, func() bool { return len(inheritDurables(t, r.ctx, r.js, adoptB)) > 0 }) {
