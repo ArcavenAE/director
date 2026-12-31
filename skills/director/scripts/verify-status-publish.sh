@@ -37,10 +37,9 @@ case "$verb" in
 esac
 EOF
 chmod +x "$root/gh"
-export PATH="$root:$PATH"
 
 fresh() { export DIRECTOR_STATE="$root/$1" FAKE="$root/$1.fake"; mkdir -p "$DIRECTOR_STATE" "$FAKE"
-  printf '{"repo":"example/private-notes","issue":7,"withhold":"%s"}\n' "$DIRECTOR_STATE/names" >"$DIRECTOR_STATE/status-publish.json"
+  printf '{"repo":"example/private-notes","issue":7,"gh":"%s","withhold":"%s"}\n' "$root/gh" "$DIRECTOR_STATE/names" >"$DIRECTOR_STATE/status-publish.json"
   : >"$DIRECTOR_STATE/names"
   echo PRIVATE >"$FAKE/visibility"; : >"$FAKE/body"; : >"$FAKE/calls"; }
 page() { printf '%s\n' "Checked at $2." "<!-- made: $3 -->" '' '# Status' "$1" >"$root/page.md"; }
@@ -77,7 +76,7 @@ fresh internal; echo INTERNAL >"$FAKE/visibility"
 run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an internal repository is refused" "not PRIVATE"
 
 fresh blind; echo "repo view" >"$FAKE/fail"
-run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an unanswered visibility check is refused" "cannot check"
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an unanswered visibility check is refused" "could not read GitHub"
 
 fresh big; { page one 12:00 2026-11-12T12:00:00Z; head -c 70000 /dev/zero | tr '\0' x; } >"$root/big.md"
 run 2026-11-12T12:00:00Z --file "$root/big.md"; refused "a body over GitHub's limit is refused" "65536"
@@ -89,11 +88,11 @@ fresh wrong; printf '{"repo":"--web","issue":"7; x"}\n' >"$DIRECTOR_STATE/status
 run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "settings that are not owner/name and a number are refused" "status-publish.json"
 
 fresh noread; echo "issue view" >"$FAKE/fail"
-run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an issue that cannot be read is refused" "cannot read"
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "an issue that cannot be read is refused" "could not read GitHub"
 
 fresh noedit; echo "issue edit" >"$FAKE/fail"
 run 2026-11-12T12:00:00Z --file "$root/page.md"
-if [[ $rc -ne 0 && $(wc -l <"$FAKE/err") -eq 1 ]] && grep -qF "cannot write the issue" "$FAKE/err"; then ok "a failed write exits nonzero with one line"; else bad "a failed write exits nonzero with one line" "rc=$rc $(cat "$FAKE/err")"; fi
+if [[ $rc -ne 0 && $(wc -l <"$FAKE/err") -eq 1 ]] && grep -qF "could not write GitHub" "$FAKE/err"; then ok "a failed write exits nonzero with one line"; else bad "a failed write exits nonzero with one line" "rc=$rc $(cat "$FAKE/err")"; fi
 if [[ -s "$FAKE/err" ]] && ! grep -rqF ghp_notreal "$FAKE/err" "$FAKE/out" "$DIRECTOR_STATE"; then ok "what gh prints is neither shown nor stored"; else bad "what gh prints is neither shown nor stored"; fi
 
 fresh held
@@ -110,8 +109,23 @@ if [[ -s "$FAKE/body" ]] && ! cat "$FAKE/out" "$FAKE/err" | grep -qiE 'zebulon|h
 fresh nolist; rm "$DIRECTOR_STATE/names"; page one 12:00 2026-11-12T12:00:00Z
 run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "a missing withholding list publishes nothing" "withholding list"
 
-fresh listunset; printf '{"repo":"example/private-notes","issue":7}\n' >"$DIRECTOR_STATE/status-publish.json"
+fresh listunset; printf '{"repo":"example/private-notes","issue":7,"gh":"%s"}\n' "$root/gh" >"$DIRECTOR_STATE/status-publish.json"
 run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "settings with no withholding list publish nothing" "withhold"
+
+fresh bare; printf '{"repo":"example/private-notes","issue":7,"gh":"gh","withhold":"%s"}\n' "$DIRECTOR_STATE/names" >"$DIRECTOR_STATE/status-publish.json"
+page one 12:00 2026-11-12T12:00:00Z
+run 2026-11-12T12:00:00Z --file "$root/page.md"; refused "gh must be named by its full path" "full path"
+
+fresh who; page one 12:00 2026-11-12T12:00:00Z
+printf '%s\n' 'Zebulon' >"$DIRECTOR_STATE/names"
+cat >"$root/gh-login" <<'EOF'
+#!/usr/bin/env bash
+echo "error: login for account somebody-99 (some.body@example.com) is locked" >&2; exit 1
+EOF
+chmod +x "$root/gh-login"
+printf '{"repo":"example/private-notes","issue":7,"gh":"%s","withhold":"%s"}\n' "$root/gh-login" "$DIRECTOR_STATE/names" >"$DIRECTOR_STATE/status-publish.json"
+run 2026-11-12T12:00:00Z --file "$root/page.md"
+if [[ $rc -ne 0 ]] && grep -qF "could not read GitHub: error: login" "$FAKE/err" && ! grep -rqE 'somebody-99|some\.body' "$FAKE/err" "$DIRECTOR_STATE"; then ok "a login failure reads plainly, without the account"; else bad "a login failure reads plainly, without the account" "$(cat "$FAKE/err")"; fi
 
 fresh elsewhere; page one 12:00 2026-11-12T12:00:00Z
 GH_REPO=other/place GH_HOST=example.invalid run 2026-11-12T12:00:00Z --file "$root/page.md"
@@ -129,7 +143,7 @@ for t in 13:30 14:00 14:30; do run "2026-11-12T$t:00Z" --file "$root/page.md"; d
 : >"$FAKE/calls"; rm "$FAKE/fail"
 run 2026-11-12T15:00:00Z --file "$root/page.md"
 if [[ $first -eq 0 && $rc -ne 0 && ! -s "$FAKE/calls" && $(wc -l <"$FAKE/err") -eq 1 ]]; then ok "after three failures in a row it makes no call"; else bad "after three failures in a row it makes no call" "first=$first rc=$rc calls=$(cat "$FAKE/calls")"; fi
-if grep -qF "stopped since 2026-11-12T14:30:00Z" "$FAKE/err" && grep -qF "cannot read the issue" "$FAKE/err"; then ok "it says since when and why"; else bad "it says since when and why" "$(cat "$FAKE/err")"; fi
+if grep -qF "stopped since 2026-11-12T14:30:00Z" "$FAKE/err" && grep -qF "could not read GitHub" "$FAKE/err"; then ok "it says since when and why"; else bad "it says since when and why" "$(cat "$FAKE/err")"; fi
 run 2026-11-12T15:05:00Z --clear; cleared=$rc
 run 2026-11-12T15:10:00Z --file "$root/page.md"
 if [[ $cleared -eq 0 && $rc -eq 0 ]] && grep -q '^issue' "$FAKE/calls"; then ok "a person clears the stop"; else bad "a person clears the stop" "cleared=$cleared rc=$rc"; fi

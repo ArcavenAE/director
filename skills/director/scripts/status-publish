@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""status-publish - put the status page into one existing private GitHub issue.
+
+It runs `dws status-page` beside it (or takes --file), replaces every row that holds a name on the
+withholding list, and writes the issue body with gh. It creates no issue and no repository.
+
+  status-publish [--file PAGE]
+  status-publish --clear        forget a stop, after a person has fixed the cause
+
+Settings come from $DIRECTOR_STATE/status-publish.json and nowhere else: no flag or environment
+variable can point it at another target.
+
+  {"repo": "owner/name", "issue": 7, "gh": "/full/path/to/gh", "withhold": "/path/to/names"}
+
+The withholding list is one name per line, matched as whole words, case as written. It stays on this
+host: it is never printed, stored or published. With no readable list nothing is published.
+
+It writes only when the repository answers PRIVATE on that run, and when something other than the
+time changed, else at most once an hour to renew the "Checked at" line. After three failures in a
+row it makes no more calls, says since when and why, and exits nonzero until --clear or a success
+resets the count. It never reads, prints or stores a token.
+"""
+import argparse, datetime, html, json, os, re, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+STATE = os.environ.get("DIRECTOR_STATE") or os.path.expanduser("~/.director/state")
+SETTINGS = os.path.join(STATE, "status-publish.json")
+FAILURES = os.path.join(STATE, "status-publish-failures.json")
+BODY_LIMIT = 65536  # GitHub's limit on an issue body, in characters
+RENEW_SECONDS = 3600
+STOP_AFTER = 3
+REPO = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*$")
+MADE = re.compile(r"^<!-- made: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) -->$", re.M)
+ACCOUNT = (
+    (re.compile(r"gh[a-z]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+"), "[removed]"),
+    (re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+"), "[removed]"),
+    (re.compile(r"\b(account|user|as)(\s+)(?!GitHub\b)[\w.-]+", re.I), r"\1\2[removed]"),
+    (re.compile(r"@[\w-]+"), "[removed]"),
+    (re.compile(r"(/Users|/home)/[^/\s:]+"), "~"),
+)
+
+
+class Failed(Exception):
+    pass
+
+
+def now():
+    """UTC now; DWS_NOW overrides it only with DWS_TEST_CLOCK=1, as in dws."""
+    fixed = os.environ.get("DWS_NOW") if os.environ.get("DWS_TEST_CLOCK") == "1" else None
+    return fixed or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def stamp(text):
+    return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+
+
+def settings():
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            s = json.load(f)
+        repo, issue, gh, names = s["repo"], s["issue"], s["gh"], s["withhold"]
+    except KeyError as err:
+        raise Failed(f"status-publish.json has no {err.args[0]}")
+    except (OSError, ValueError, TypeError):
+        raise Failed("status-publish.json cannot be read")
+    if not (isinstance(repo, str) and REPO.match(repo) and type(issue) is int and issue > 0):
+        raise Failed("status-publish.json: repo must be owner/name and issue a number")
+    if not (isinstance(gh, str) and os.path.isabs(gh)):
+        raise Failed("status-publish.json: gh must be a full path")
+    if not isinstance(names, str):
+        raise Failed("status-publish.json: withhold must be the path of the list")
+    return repo, str(issue), gh, names
+
+
+def withholding(path):
+    """One pattern for each listed name."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            names = [line.strip() for line in f]
+    except (OSError, ValueError):
+        raise Failed("the withholding list cannot be read; nothing published")
+    return [re.compile(r"(?<!\w)" + re.escape(n) + r"(?!\w)") for n in names if n]
+
+
+def held(text, patterns):
+    plain = html.unescape(text).replace("\u200b", "")
+    return any(p.search(plain) for p in patterns)
+
+
+def withheld(page, patterns):
+    """The page with every row that holds a listed name replaced. A row is one blank-line block."""
+    blocks = page.rstrip("\n").split("\n\n")
+    hits = [held(b, patterns) for b in blocks]
+    out = ["one row withheld" if hit else b for b, hit in zip(blocks, hits)]
+    n = sum(hits)
+    if n:
+        out.append(f"{n} row{'' if n == 1 else 's'} withheld.")
+    return "\n\n".join(out) + "\n"
+
+
+def run_gh(gh, args, doing, patterns):
+    """gh's stdout. A failure is told in gh's first line, with account detail removed."""
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_REPO", "GH_HOST")}
+    try:
+        out = subprocess.run([gh, *args], capture_output=True, text=True, timeout=60, env=env)
+    except (OSError, subprocess.SubprocessError) as err:
+        raise Failed(f"could not {doing} GitHub: gh did not run ({type(err).__name__})")
+    if out.returncode == 0:
+        return out.stdout
+    said = next((x.strip() for x in out.stderr.splitlines() if x.strip()), f"gh exit {out.returncode}")
+    for pattern, put in ACCOUNT:
+        said = pattern.sub(put, said)
+    if held(said, patterns):
+        said = f"gh exit {out.returncode}"
+    raise Failed(f"could not {doing} GitHub: {said[:200]}")
+
+
+def generate(tmp):
+    path = os.path.join(tmp, "page.md")
+    out = subprocess.run([sys.executable, os.path.join(HERE, "dws"), "status-page", "--out", path],
+                         capture_output=True, text=True, timeout=300)
+    if out.returncode != 0:
+        raise Failed(f"dws status-page failed (exit {out.returncode})")
+    return path
+
+
+def timeless(body):
+    """The body without the two lines that change on every run."""
+    return [x for x in body.replace("\r\n", "\n").strip().split("\n")
+            if not (x.startswith("Checked at ") or MADE.match(x))]
+
+
+def publish(source):
+    repo, issue, gh, names = settings()
+    patterns = withholding(names)
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            with open(source or generate(tmp), encoding="utf-8") as f:
+                page = f.read()
+        except (OSError, ValueError):
+            raise Failed("the page cannot be read")
+        body = withheld(page, patterns)
+        if len(body) > BODY_LIMIT:
+            raise Failed(f"the page is {len(body)} characters; GitHub takes {BODY_LIMIT}")
+        visibility = run_gh(gh, ["repo", "view", repo, "--json", "visibility", "-q", ".visibility"], "read", patterns)
+        if visibility.strip() != "PRIVATE":
+            raise Failed("the repository is not PRIVATE; nothing published")
+        current = run_gh(gh, ["issue", "view", issue, "--repo", repo, "--json", "body", "-q", ".body"], "read", patterns)
+        made = MADE.search(current.replace("\r\n", "\n"))
+        if made and timeless(current) == timeless(body) and (stamp(now()) - stamp(made.group(1))).total_seconds() < RENEW_SECONDS:
+            return
+        path = os.path.join(tmp, "body.md")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(body)
+        run_gh(gh, ["issue", "edit", issue, "--repo", repo, "--body-file", path], "write", patterns)
+
+
+def failures():
+    """The count file. One that exists and cannot be read reads as stopped, never as clean."""
+    try:
+        with open(FAILURES, encoding="utf-8") as f:
+            d = json.load(f)
+        return {"count": int(d["count"]), "since": str(d["since"]), "why": str(d["why"])}
+    except FileNotFoundError:
+        return {"count": 0, "since": "", "why": ""}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"count": STOP_AFTER, "since": "unknown", "why": "the failure count cannot be read"}
+
+
+def record(count, since="", why=""):
+    os.makedirs(STATE, exist_ok=True)
+    with open(FAILURES + ".tmp", "w", encoding="utf-8") as f:
+        json.dump({"count": count, "since": since, "why": why}, f)
+    os.replace(FAILURES + ".tmp", FAILURES)
+
+
+def main(argv):
+    p = argparse.ArgumentParser(prog="status-publish", allow_abbrev=False, description="put the status page into one private issue")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--file", help="publish this page instead of what dws status-page prints")
+    g.add_argument("--clear", action="store_true", help="forget the failures and the stop")
+    a = p.parse_args(argv)
+    if a.clear:
+        record(0)
+        return 0
+    before = failures()
+    if before["count"] >= STOP_AFTER:
+        print(f"status-publish: stopped since {before['since']} after {STOP_AFTER} failures in a row: {before['why']}; "
+              "clear with status-publish --clear", file=sys.stderr)
+        return 1
+    try:
+        publish(a.file)
+    except Failed as err:
+        record(before["count"] + 1, now(), str(err))
+        print(f"status-publish: {err}", file=sys.stderr)
+        return 1
+    if before["count"]:
+        record(0)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
