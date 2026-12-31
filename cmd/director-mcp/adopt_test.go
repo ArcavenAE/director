@@ -463,3 +463,15 @@ func TestASoleSupervisorGetsAllWaitingGlobalMailAndItsCount(t *testing.T) {
 		t.Errorf("start lines %q do not show 60 waiting global messages", notes)
 	}
 }
+
+// A durable that cannot be made takes nothing out of the 50.
+func TestAFailedTakeoverSpendsNothing(t *testing.T) {
+	r := newAdoptRig(t)
+	b := lineConnect(t, r.ctx, r.url, adoptB, "supervisor", "")
+	b.adopt.done = map[string]bool{}
+	b.adopt.budget = inheritCap
+	b.take(r.ctx, []dueInbox{{subject: "no such subject", from: adoptA, plan: subjectPlan{fresh: []unreadMsg{{seq: 1}}}}}, nil)
+	if b.adopt.budget != inheritCap {
+		t.Errorf("the budget is %d after a takeover that failed, want %d", b.adopt.budget, inheritCap)
+	}
+}
