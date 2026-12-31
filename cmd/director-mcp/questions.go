@@ -4,10 +4,21 @@ package main
 // the seat's state directory, folded on read.
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
 	"time"
+
+	"github.com/oklog/ulid/v2"
 )
 
 const (
@@ -102,9 +113,259 @@ type qFold struct {
 	Unknown          []json.RawMessage
 }
 
-func (f *qFold) row(id string) *qRow { return nil }
+func (f *qFold) row(id string) *qRow {
+	for _, r := range f.Rows {
+		if r.Q == id || r.Key == id {
+			return r
+		}
+	}
+	return nil
+}
 
-func foldQuestions(b []byte) *qFold { return &qFold{} }
+// parseQuestionLines reads the file. A field this reader does not know is kept
+// beside the event, a field of an unexpected type is left empty, and a line that
+// is not a JSON object is counted. None of them fails the read.
+func parseQuestionLines(b []byte) (evs []qLine, unreadable int) {
+	for _, line := range bytes.Split(b, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var all map[string]json.RawMessage
+		if json.Unmarshal(line, &all) != nil {
+			unreadable++
+			continue
+		}
+		e := qLine{raw: append(json.RawMessage(nil), line...)}
+		var wrongType *json.UnmarshalTypeError
+		if err := json.Unmarshal(line, &e.qEvent); err != nil && !errors.As(err, &wrongType) {
+			unreadable++
+			continue
+		}
+		for name := range all {
+			if !qKnownFields[name] {
+				if e.extra == nil {
+					e.extra = map[string]json.RawMessage{}
+				}
+				e.extra[name] = all[name]
+			}
+		}
+		evs = append(evs, e)
+	}
+	return evs, unreadable
+}
+
+type qLine struct {
+	qEvent
+	raw   json.RawMessage
+	extra map[string]json.RawMessage
+}
+
+var qKnownFields = func() map[string]bool {
+	out := map[string]bool{}
+	t := reflect.TypeOf(qEvent{})
+	for i := range t.NumField() {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		out[name] = true
+	}
+	return out
+}()
+
+// id is the row an event belongs to.
+func (e qEvent) id() string {
+	if e.Q != "" {
+		return e.Q
+	}
+	return e.Key
+}
+
+// identity makes a repeated event count once.
+func (e qLine) identity() string {
+	switch e.Event {
+	case "open":
+		return "open " + e.Key
+	case "reply", "ack":
+		return e.Event + " " + e.Key + " " + e.ReplyID
+	case "cancel":
+		return "cancel " + e.CancelID
+	}
+	if e.Op != "" {
+		return "op " + e.Op
+	}
+	return string(e.raw)
+}
+
+func qTime(s string) time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, s)
+	return t
+}
+
+// after reports whether an ack, reply or cancel happened after the last reopen.
+// A reply's time is the one inside its message id; one that cannot be read does
+// not count against a reopened row.
+func (e qLine) after(reopened time.Time) bool {
+	if reopened.IsZero() {
+		return true
+	}
+	if e.Event == "cancel" {
+		return qTime(e.ReadAt).After(reopened)
+	}
+	id, err := ulid.ParseStrict(e.ReplyID)
+	return err == nil && ulid.Time(id.Time()).After(reopened)
+}
+
+// foldQuestions gives each row its state. The state depends on the set of events
+// and never on their order in the file.
+func foldQuestions(b []byte) *qFold {
+	f := &qFold{}
+	evs, unreadable := parseQuestionLines(b)
+	f.Unreadable = unreadable
+	seen := map[string]bool{}
+	byID := map[string][]qLine{}
+	var order []string
+	runs := map[string][]uint64{}
+	for _, e := range evs {
+		if seen[e.identity()] {
+			// A message id seen again with other text: the first stands, and the row says so.
+			if first := byID[e.Key]; e.Event == "open" && len(first) > 0 && slices.ContainsFunc(first, func(o qLine) bool {
+				return o.Event == "open" && (o.Line != e.Line || o.Question != e.Question)
+			}) {
+				byID[e.Key] = append(first, qLine{qEvent: qEvent{Event: "conflict", Key: e.Key}})
+			}
+			continue
+		}
+		seen[e.identity()] = true
+		if e.Run != "" && e.N > 0 {
+			runs[e.Run] = append(runs[e.Run], e.N)
+		}
+		id := e.id()
+		if id == "" || e.Event == "baseline" {
+			if !qKnownEvents[e.Event] {
+				f.Unknown = append(f.Unknown, e.raw)
+			}
+			continue
+		}
+		if _, ok := byID[id]; !ok {
+			order = append(order, id)
+		}
+		byID[id] = append(byID[id], e)
+	}
+	for _, id := range order {
+		if r := foldRow(byID[id]); r != nil {
+			f.Rows = append(f.Rows, r)
+			continue
+		}
+		for _, e := range byID[id] {
+			if e.Event == "reply" || e.Event == "ack" {
+				f.UnmatchedReplies++
+			}
+			if !qKnownEvents[e.Event] {
+				f.Unknown = append(f.Unknown, e.raw)
+			}
+		}
+	}
+	for run, ns := range runs {
+		slices.Sort(ns)
+		var gaps []string
+		next := uint64(1)
+		for _, n := range ns {
+			if n > next {
+				gap := strconv.FormatUint(next, 10)
+				if n-1 > next {
+					gap += "-" + strconv.FormatUint(n-1, 10)
+				}
+				gaps = append(gaps, gap)
+			}
+			next = n + 1
+		}
+		if len(gaps) > 0 {
+			f.Missing = append(f.Missing, run+": "+strings.Join(gaps, ","))
+		}
+	}
+	slices.Sort(f.Missing)
+	return f
+}
+
+var qKnownEvents = map[string]bool{"open": true, "cancel": true, "ack": true, "reply": true,
+	"record": true, "revise": true, "close": true, "reopen": true, "baseline": true, "run": true}
+
+// foldRow is one row from its events, or nil when nothing opened it.
+func foldRow(evs []qLine) *qRow {
+	// Tool events are applied in the order they were written under the lock:
+	// by decision number, then time, then op.
+	sorted := slices.Clone(evs)
+	slices.SortStableFunc(sorted, func(a, b qLine) int {
+		return cmp.Or(cmp.Compare(a.Decision, b.Decision), qTime(a.At).Compare(qTime(b.At)), strings.Compare(a.Op, b.Op))
+	})
+	var r *qRow
+	var current *qLine
+	var reopened time.Time
+	for i, e := range sorted {
+		switch e.Event {
+		case "open", "record":
+			if r == nil {
+				r = &qRow{Q: e.Q, Key: e.Key, Kind: e.Kind, Sender: e.Sender, Parts: e.Parts, Options: e.Options, RaisedBy: e.RaisedBy,
+					Text: cmp.Or(e.Text, e.Question, e.Line), OpenedAt: cmp.Or(e.ReadAt, e.At)}
+			}
+		case "close", "reopen":
+			current = &sorted[i]
+			if t := qTime(e.At); e.Event == "reopen" && t.After(reopened) {
+				reopened = t
+			}
+		}
+	}
+	if r == nil {
+		return nil
+	}
+	var cancelled, answered, askedBack, acked bool
+	for _, e := range sorted {
+		switch e.Event {
+		case "revise":
+			r.Text = cmp.Or(e.Text, r.Text)
+			if e.Options != nil {
+				r.Options = e.Options
+			}
+			if e.RaisedBy != nil {
+				r.RaisedBy = e.RaisedBy
+			}
+		case "cancel":
+			asker := r.Sender != nil && e.Sender != nil && r.Sender.AgentID == e.Sender.AgentID && r.Sender.Workspace == e.Sender.Workspace
+			cancelled = cancelled || (asker && e.after(reopened))
+		case "reply":
+			if e.after(reopened) {
+				askedBack = askedBack || e.Performative == "QUERY"
+				answered = answered || e.Performative != "QUERY"
+			}
+		case "ack":
+			acked = acked || e.after(reopened)
+		case "conflict":
+			r.Conflict = true
+		}
+		if !qKnownEvents[e.Event] && e.Event != "conflict" {
+			r.Unknown = append(r.Unknown, e.raw)
+		}
+		for name, v := range e.extra {
+			if r.Extra == nil {
+				r.Extra = map[string]json.RawMessage{}
+			}
+			r.Extra[name] = v
+		}
+	}
+	switch {
+	case current != nil && current.Event == "close":
+		r.State, r.As = "closed", current.As
+	case cancelled:
+		r.State = "withdrawn"
+	case answered:
+		r.State = "answered"
+	case askedBack:
+		r.State = "asked_back"
+	case acked:
+		r.State = "acknowledged"
+	default:
+		r.State = "open"
+	}
+	return r
+}
 
 type qStore struct {
 	dir       string
@@ -117,8 +378,6 @@ type qStore struct {
 	// to stop there.
 	beforeAppend func() error
 }
-
-var errQStub = errors.New("not built")
 
 func newQStore(dir string, by qWriter) *qStore {
 	return &qStore{dir: dir, by: by, lockWait: time.Second, writeWait: 2 * time.Second,
@@ -162,10 +421,410 @@ type qResult struct {
 	Highest   string `json:"highest,omitempty"`
 }
 
-func (s *qStore) record(in recordInput) (qResult, error)      { return qResult{}, errQStub }
-func (s *qStore) closeRow(in closeInput) (qResult, error)     { return qResult{}, errQStub }
-func (s *qStore) importRegister(path string) (qResult, error) { return qResult{}, errQStub }
-func (s *qStore) repair(to *int) (qResult, error)             { return qResult{}, errQStub }
+// notConfirmed is the answer when a write may or may not be on disk, or could
+// not be started. The caller repeats the call with the same op.
+func notConfirmed(op string, why error) error {
+	return fmt.Errorf("not confirmed, repeat the call with op %s: %w", op, why)
+}
+
+func (s *qStore) path(name string) string { return filepath.Join(s.dir, name) }
+
+func (s *qStore) lock() (func(), error) {
+	if err := makeStateDir(s.dir); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(s.path(questionsLock), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(s.lockWait)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
+		}
+		busy := errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN)
+		if !busy || time.Now().After(deadline) {
+			_ = f.Close()
+			return nil, fmt.Errorf("the lock %s is not free: %w", s.path(questionsLock), err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// commit runs fn under the lock on its own goroutine and waits writeWait for it.
+// The goroutine keeps the lock until it ends, so a stuck disk holds up this call
+// for that long and no longer, and no later call writes past it.
+func (s *qStore) commit(op string, fn func() (qResult, error)) (qResult, error) {
+	unlock, err := s.lock()
+	if err != nil {
+		return qResult{}, notConfirmed(op, err)
+	}
+	type done struct {
+		res qResult
+		err error
+	}
+	ch := make(chan done, 1)
+	go func() {
+		defer unlock()
+		res, err := fn()
+		ch <- done{res, err}
+	}()
+	select {
+	case d := <-ch:
+		var io *qIOError
+		if errors.As(d.err, &io) {
+			return d.res, notConfirmed(op, d.err)
+		}
+		return d.res, d.err
+	case <-time.After(s.writeWait):
+		return qResult{}, notConfirmed(op, fmt.Errorf("the write did not finish in %s", s.writeWait))
+	}
+}
+
+// qIOError marks a failure after which the row may or may not be on disk.
+type qIOError struct{ err error }
+
+func (e *qIOError) Error() string { return e.err.Error() }
+func (e *qIOError) Unwrap() error { return e.err }
+
+func (s *qStore) read() ([]byte, []qLine, error) {
+	b, err := os.ReadFile(s.path(questionsFile))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, &qIOError{err}
+	}
+	evs, _ := parseQuestionLines(b)
+	return b, evs, nil
+}
+
+func (s *qStore) sync(name string, flag int, data []byte) error {
+	f, err := os.OpenFile(s.path(name), flag, 0o600)
+	if err != nil {
+		return &qIOError{err}
+	}
+	_, werr := f.Write(data)
+	if werr == nil {
+		werr = s.syncFile(f)
+	}
+	if err := errors.Join(werr, f.Close()); err != nil {
+		return &qIOError{err}
+	}
+	return nil
+}
+
+// syncExisting syncs the file before a row already in it is called recorded.
+func (s *qStore) syncExisting() error { return s.sync(questionsFile, os.O_RDWR, nil) }
+
+// append writes events after old, each on its own line, and syncs.
+func (s *qStore) append(old []byte, evs ...qEvent) error {
+	var out bytes.Buffer
+	if len(old) > 0 && old[len(old)-1] != '\n' {
+		out.WriteByte('\n') // a torn last line is left as it is
+	}
+	for _, e := range evs {
+		e.Schema, e.By = questionsSchema, &s.by
+		if e.At == "" {
+			e.At = s.now().UTC().Format(time.RFC3339Nano)
+		}
+		line, err := json.Marshal(e)
+		if err != nil {
+			return err
+		}
+		out.Write(append(line, '\n'))
+	}
+	if s.beforeAppend != nil {
+		if err := s.beforeAppend(); err != nil {
+			return &qIOError{err}
+		}
+	}
+	return s.sync(questionsFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, out.Bytes())
+}
+
+// writeCounter replaces the counter file whole.
+func (s *qStore) writeCounter(n int) error {
+	tmp := questionsCounter + ".tmp"
+	if err := s.sync(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, []byte(strconv.Itoa(n)+"\n")); err != nil {
+		return err
+	}
+	if err := os.Rename(s.path(tmp), s.path(questionsCounter)); err != nil {
+		return &qIOError{err}
+	}
+	return nil
+}
+
+func qNumber(q string) (int, bool) {
+	rest, ok := strings.CutPrefix(q, "Q-")
+	n, err := strconv.Atoi(rest)
+	return n, ok && err == nil && n > 0
+}
+
+// highestQ is the highest number in the record and baseline rows.
+func highestQ(evs []qLine) int {
+	hi := 0
+	for _, e := range evs {
+		if n, ok := qNumber(e.Q); ok && (e.Event == "record" || e.Event == "baseline") {
+			hi = max(hi, n)
+		}
+	}
+	return hi
+}
+
+// counter reads the counter file: its number, and "missing" or what it holds
+// when that is no number.
+func (s *qStore) counter() (int, string) {
+	b, err := os.ReadFile(s.path(questionsCounter))
+	v := strings.TrimSpace(string(b))
+	if err != nil || v == "" {
+		return -1, "missing"
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return -1, fmt.Sprintf("malformed (%q)", v)
+	}
+	return n, v
+}
+
+// next is the number to mint, from the counter and the record together.
+func (s *qStore) next(evs []qLine) (int, error) {
+	hi := highestQ(evs)
+	c, shown := s.counter()
+	switch {
+	case shown == "missing" && hi == 0:
+		c = 0
+		fallthrough
+	case c == 0 && hi == 0:
+		root, err := stateDir()
+		if err != nil {
+			root = s.dir
+		}
+		for _, dir := range []string{s.dir, root} {
+			if _, err := os.Stat(filepath.Join(dir, handRegisterFile)); err == nil {
+				return 0, fmt.Errorf("a hand register is at %s: run `director-mcp questions import <path>` before the first question is numbered", filepath.Join(dir, handRegisterFile))
+			}
+		}
+		return 1, nil
+	case c >= 0 && c == hi:
+		return hi + 1, nil
+	case c >= 0 && c == hi+1:
+		return c + 1, nil
+	}
+	return 0, fmt.Errorf("the counter is %s and the highest recorded number is %d, so no number is safe to give: run `director-mcp questions repair`", shown, hi)
+}
+
+func (s *qStore) record(in recordInput) (qResult, error) {
+	if strings.TrimSpace(in.Text) == "" {
+		return qResult{}, errors.New("text is required")
+	}
+	op := cmp.Or(in.Op, ulid.Make().String())
+	return s.commit(op, func() (qResult, error) {
+		old, evs, err := s.read()
+		if err != nil {
+			return qResult{}, err
+		}
+		for _, e := range evs {
+			if e.Op != op {
+				continue
+			}
+			if (e.Event != "record" && e.Event != "revise") || e.Text != in.Text || (in.Q != "" && in.Q != e.Q) {
+				return qResult{}, fmt.Errorf("op %s is already used by another write", op)
+			}
+			return qResult{Op: op, Q: e.Q}, s.syncExisting()
+		}
+		ev := qEvent{Event: "record", Op: op, Text: in.Text, Options: in.Options, Recommend: in.Recommend, ValidUntil: in.ValidUntil,
+			ReplyBy: in.ReplyBy, RaisedBy: in.RaisedBy, Ask: in.Ask, Card: in.Card, WaitsOn: in.WaitsOn}
+		if in.Q != "" {
+			if foldQuestions(old).row(in.Q) == nil {
+				return qResult{}, fmt.Errorf("%s is not recorded here", in.Q)
+			}
+			ev.Event, ev.Q = "revise", in.Q
+		} else {
+			n, err := s.next(evs)
+			if err != nil {
+				return qResult{}, err
+			}
+			if err := s.writeCounter(n); err != nil {
+				return qResult{}, err
+			}
+			ev.Q = "Q-" + strconv.Itoa(n)
+		}
+		return qResult{Op: op, Q: ev.Q}, s.append(old, ev)
+	})
+}
+
+var qCloseAs = []string{"answered", "director", "withdrawn", "superseded", "not-a-question"}
+
+func (s *qStore) closeRow(in closeInput) (qResult, error) {
+	switch {
+	case (in.Q == "") == (in.Key == ""):
+		return qResult{}, errors.New("give exactly one of q and key")
+	case strings.TrimSpace(in.Reason) == "":
+		return qResult{}, errors.New("reason is required")
+	case !in.Reopen && !slices.Contains(qCloseAs, in.As):
+		return qResult{}, fmt.Errorf("as must be one of %s", strings.Join(qCloseAs, ", "))
+	case !in.Reopen && in.As == "director" && strings.TrimSpace(in.Basis) == "":
+		return qResult{}, errors.New("as director needs a basis")
+	}
+	op := cmp.Or(in.Op, ulid.Make().String())
+	ev := qEvent{Event: "close", Op: op, Q: in.Q, Key: in.Key, As: in.As, Reason: in.Reason, Ref: in.Ref, Basis: in.Basis}
+	if in.Reopen {
+		ev.Event, ev.As, ev.Basis = "reopen", "", ""
+	}
+	return s.commit(op, func() (qResult, error) {
+		old, evs, err := s.read()
+		if err != nil {
+			return qResult{}, err
+		}
+		res := qResult{Op: op, Q: in.Q, Key: in.Key}
+		for _, e := range evs {
+			if e.Op != op {
+				continue
+			}
+			if e.Event != ev.Event || e.id() != ev.id() || e.As != ev.As || e.Reason != ev.Reason {
+				return qResult{}, fmt.Errorf("op %s is already used by another write", op)
+			}
+			res.Decision = e.Decision
+			return res, s.syncExisting()
+		}
+		known := foldQuestions(old).row(ev.id()) != nil
+		if !known && in.Q != "" {
+			return qResult{}, fmt.Errorf("%s is not recorded here", in.Q)
+		}
+		res.Unmatched = !known
+		for _, e := range evs {
+			if (e.Event == "close" || e.Event == "reopen") && e.id() == ev.id() {
+				ev.Decision = max(ev.Decision, e.Decision)
+			}
+		}
+		ev.Decision++
+		res.Decision = ev.Decision
+		return res, s.append(old, ev)
+	})
+}
+
+// handRows reads the hand register: one JSON object a line, with q_id (a "Q-n"
+// string or a number) and text. A line that cannot be read stops the read, since
+// it could hold the highest id.
+func handRows(path string) ([]qEvent, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var out []qEvent
+	texts := map[string]string{}
+	for i, line := range strings.Split(string(b), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var row struct {
+			ID   json.RawMessage `json:"q_id"`
+			Text string          `json:"text"`
+		}
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			return nil, fmt.Errorf("%s line %d cannot be read: %w", path, i+1, err)
+		}
+		q := strings.Trim(string(row.ID), `"`)
+		if _, err := strconv.Atoi(q); err == nil {
+			q = "Q-" + q
+		}
+		if _, ok := qNumber(q); !ok || row.Text == "" {
+			return nil, fmt.Errorf("%s line %d needs q_id (Q-n) and text", path, i+1)
+		}
+		if old, ok := texts[q]; ok {
+			if old != row.Text {
+				return nil, fmt.Errorf("%s line %d: %s has two texts", path, i+1, q)
+			}
+			continue
+		}
+		texts[q] = row.Text
+		out = append(out, qEvent{Event: "record", Op: ulid.Make().String(), Q: q, Text: row.Text, Source: line})
+	}
+	return out, nil
+}
+
+// importRegister takes the hand register's ids into the record. It keeps them,
+// skips rows already there and refuses an id held with other text. Running it
+// again after a failure adds only what is missing.
+func (s *qStore) importRegister(path string) (qResult, error) {
+	op := ulid.Make().String()
+	return s.commit(op, func() (qResult, error) {
+		rows, err := handRows(path)
+		if err != nil {
+			return qResult{}, err
+		}
+		old, evs, err := s.read()
+		if err != nil {
+			return qResult{}, err
+		}
+		have := map[string][]string{}
+		for _, e := range evs {
+			if e.Event == "record" || e.Event == "revise" {
+				have[e.Q] = append(have[e.Q], e.Text)
+			}
+		}
+		var add []qEvent
+		var res qResult
+		top := 0
+		for _, row := range rows {
+			n, _ := qNumber(row.Q)
+			top = max(top, n)
+			texts, there := have[row.Q]
+			switch {
+			case !there:
+				add = append(add, row)
+			case slices.Contains(texts, row.Text):
+				res.Skipped++
+			default:
+				return qResult{}, fmt.Errorf("%s is already recorded with other text; nothing imported", row.Q)
+			}
+		}
+		if c, _ := s.counter(); c < top {
+			if err := s.writeCounter(top); err != nil {
+				return qResult{}, err
+			}
+		}
+		res.Added = len(add)
+		if len(add) == 0 {
+			return res, s.syncExistingIfAny(old)
+		}
+		return res, s.append(old, add...)
+	})
+}
+
+func (s *qStore) syncExistingIfAny(old []byte) error {
+	if len(old) == 0 {
+		return nil
+	}
+	return s.syncExisting()
+}
+
+// repair with no number reports the counter and the highest recorded number.
+// With one it sets both to it, accepting the gap.
+func (s *qStore) repair(to *int) (qResult, error) {
+	if to == nil {
+		_, evs, err := s.read()
+		if err != nil {
+			return qResult{}, err
+		}
+		_, shown := s.counter()
+		return qResult{Counter: shown, Highest: strconv.Itoa(highestQ(evs))}, nil
+	}
+	op := ulid.Make().String()
+	return s.commit(op, func() (qResult, error) {
+		old, evs, err := s.read()
+		if err != nil {
+			return qResult{}, err
+		}
+		c, _ := s.counter()
+		if low := max(c, highestQ(evs)); *to < low || *to < 1 {
+			return qResult{}, fmt.Errorf("--to %d is below %d, a number already given", *to, max(low, 1))
+		}
+		if err := s.writeCounter(*to); err != nil {
+			return qResult{}, err
+		}
+		n := strconv.Itoa(*to)
+		return qResult{Op: op, Counter: n, Highest: n}, s.append(old, qEvent{Event: "baseline", Op: op, Q: "Q-" + n, Reason: "repair"})
+	})
+}
 
 type qList struct {
 	WaitingOperator  []*qRow  `json:"waiting_on_operator"`
@@ -178,4 +837,37 @@ type qList struct {
 	Unreadable       int      `json:"unreadable_lines"`
 }
 
-func listQuestions(f *qFold) qList { return qList{} }
+func listQuestions(f *qFold) qList {
+	out := qList{UnmatchedReplies: f.UnmatchedReplies, MissingRows: f.Missing, Unreadable: f.Unreadable}
+	open := func(r *qRow) bool {
+		return r.State == "open" || r.State == "asked_back" || r.State == "acknowledged"
+	}
+	var here []*qRow
+	for _, r := range f.Rows {
+		switch {
+		case r.Q != "" && open(r):
+			out.WaitingOperator = append(out.WaitingOperator, r)
+		case r.Q != "":
+			if slices.ContainsFunc(r.RaisedBy, func(id string) bool { a := f.row(id); return a != nil && open(a) }) {
+				out.AskerNotTold = append(out.AskerNotTold, r)
+			}
+		case !open(r):
+		case r.Kind == "gate":
+			out.OpenGates++
+		case r.Kind == "notice":
+			out.OpenNotices++
+		default:
+			here = append(here, r)
+		}
+	}
+	slices.SortStableFunc(here, func(a, b *qRow) int { return qTime(a.OpenedAt).Compare(qTime(b.OpenedAt)) })
+	seen := map[string]bool{}
+	for _, r := range here {
+		if r.Sender != nil && r.Text != "" {
+			key := r.Sender.Workspace + "/" + r.Sender.AgentID + "\x00" + r.Text
+			r.Repeat, seen[key] = seen[key], true
+		}
+	}
+	out.WaitingHere = here
+	return out
+}

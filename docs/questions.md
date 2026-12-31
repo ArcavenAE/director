@@ -1,0 +1,114 @@
+# The question record
+
+A file that keeps each question put to the operator, and each answer, so that
+an open question stays in view until something closes it. It is off unless the
+shim starts with `DIRECTOR_QUESTIONS=1`. Unset, the tools are not offered and
+nothing is written.
+
+## Where it is
+
+`questions.jsonl` in the seat's state directory: the directory the seat keeps
+its own records in, or `DIRECTOR_STATE` when set. Beside it are
+`questions.lock` and `questions.next`, the number counter.
+
+## Writing and reading
+
+Tools: `record_question` (returns the Q number; with `q`, revises that
+question) and `close_question` (closes with an answer and a reason, or reopens).
+
+The subcommand does the same without a bus:
+
+```
+director-mcp questions record --text <text> [--option <o>]... [--raised-by <message id>]...
+director-mcp questions close --q Q-3 --as answered --reason <answer>
+director-mcp questions list [--json]
+director-mcp questions import <path>
+director-mcp questions repair [--to <n>]
+```
+
+Run it with the seat's identity variables: they decide which directory it uses
+and who each row says wrote it.
+
+A tool or subcommand returns success only after the row is synced to disk. On
+"not confirmed" the row may or may not be there: repeat the call with the same
+`op`, never a new one.
+
+## Rows
+
+One JSON object per line, append only. Nothing rewrites a line. A reader folds
+the whole file.
+
+Every line carries:
+
+| field | required | meaning |
+|---|---|---|
+| `schema` | yes | format number, now 1 |
+| `event` | yes | what happened, below |
+| `at` | written lines | RFC 3339 time, UTC |
+| `by` | written lines | who wrote it: `agent_id`, `instance`, `cluster` (empty when no cluster is set) |
+
+Events. `record`, `revise`, `close`, `reopen` and `baseline` are written by the
+tools and the subcommand. `open`, `cancel`, `ack`, `reply` and `run` are for
+rows taken from mail; a reader handles them, and nothing writes them yet.
+
+| event | required | optional |
+|---|---|---|
+| `record` | `op`, `q`, `text` | `options`, `recommend`, `valid_until`, `reply_by`, `raised_by`, `ask`, `card`, `waits_on`, `source` |
+| `revise` | `op`, `q`, `text` | the optional fields of `record` |
+| `close` | `op`, `q` or `key`, `decision`, `as`, `reason` | `ref`, `basis` (required with `as: director`) |
+| `reopen` | `op`, `q` or `key`, `decision`, `reason` | `ref` |
+| `baseline` | `op`, `q`, `reason` | |
+| `open` | `key` | `tier`, `sequence`, `sender`, `performative`, `shown_class`, `shown_reason`, `kind`, `sent_at`, `read_at`, `reply_by`, `line`, `question`, `parts`, `run`, `n` |
+| `cancel` | `key`, `cancel_id` | `sender`, `read_at`, `run`, `n` |
+| `ack` | `key`, `reply_id` | `run`, `n` |
+| `reply` | `key`, `reply_id` | `performative`, `run`, `n` |
+| `run` | `run` | |
+
+`sender` is `agent_id`, `role`, `workspace`. `as` is `answered`, `director`
+(answered for the operator by the seat that directs), `withdrawn`,
+`superseded` or `not-a-question`.
+
+A reader that meets a field or an event it does not know keeps it and goes on.
+It never fails on one. A line that is not a JSON object is counted and skipped.
+A higher `schema` is read the same way.
+
+## Ids
+
+`op` is a random id and the key of a tool event: the same `op` counts once.
+`q` (`Q-<n>`) is a label for people, minted by the one file it lives in. Two
+files can mint the same number, so a reader that merges files must key on `op`.
+Nothing here merges files.
+
+## State
+
+The state of a row depends on the set of its events, not their order in the
+file. The first line that applies:
+
+| condition | state |
+|---|---|
+| no `open` or `record` | not shown; a reply or ack counts as unmatched |
+| the highest `decision` is a `close` | `closed`, with its `as` |
+| a `cancel` from the asker | `withdrawn` |
+| a `reply` other than QUERY | `answered` |
+| a QUERY `reply` | `asked_back` |
+| an `ack` | `acknowledged` |
+| otherwise | `open` |
+
+After a `reopen`, a `reply`, `ack` or `cancel` counts only if it happened later.
+
+## The counter
+
+A number is written to `questions.next` before its row, so a crash skips a
+number and never repeats one. When the counter and the highest recorded number
+disagree by more than that, no number is given: `questions repair` prints both,
+and `questions repair --to <n>` sets both.
+
+## Import
+
+`questions import <path>` reads a register kept by hand: one JSON object per
+line with `q_id` (`"Q-12"` or `12`) and `text`. It keeps the ids, keeps each
+line in `source`, and imports the question as open; other fields are not read.
+It stops on a line it cannot read and refuses an id already held with other
+text. Run again, it adds only what is missing. While a file named
+`questions-interim.jsonl` sits in the state directory and nothing is recorded,
+no number is given until `import` has run.

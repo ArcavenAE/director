@@ -502,3 +502,38 @@ func TestQuestionsList(t *testing.T) {
 		t.Errorf("parts and repeats: %+v %+v", got.WaitingHere[0], got.WaitingHere[2])
 	}
 }
+
+func TestQuestionsSubcommandAndReusedID(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DIRECTOR_QUESTIONS", "1")
+	t.Setenv("DIRECTOR_STATE", dir)
+	t.Setenv("DIRECTOR_AGENT_ID", "seat-a")
+	hand := filepath.Join(dir, "hand.jsonl")
+	if err := os.WriteFile(hand, []byte(`{"q_id":4,"text":"from before"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		args []string
+		code int
+		out  string
+	}{
+		{[]string{"import", hand}, 0, `"added":1`},
+		{[]string{"record", "--text", "which?", "--option", "a", "--option", "b"}, 0, `"q":"Q-5"`},
+		{[]string{"close", "--q", "Q-5", "--as", "answered", "--reason", "a"}, 0, `"decision":1`},
+		{[]string{"repair"}, 0, `"highest":"5"`},
+		{[]string{"repair", "--to", "9"}, 0, `"counter":"9"`},
+		{[]string{"list"}, 0, `Q-4 (open) "from before"`},
+		{[]string{"close", "--q", "Q-5"}, 1, ""},
+		{[]string{"import"}, 2, ""},
+		{[]string{"merge"}, 2, ""},
+	} {
+		var out, errb bytes.Buffer
+		if code := runQuestionsCmd(c.args, &out, &errb); code != c.code || !strings.Contains(out.String(), c.out) {
+			t.Errorf("%v: code %d out %q err %q", c.args, code, out.String(), errb.String())
+		}
+	}
+	f := foldQuestions(qLines(qEvent{Event: "open", Key: "m", Line: "one"}, qEvent{Event: "open", Key: "m", Line: "two"}))
+	if r := f.row("m"); r == nil || !r.Conflict || r.Text != "one" {
+		t.Errorf("a reused message id: %+v", r)
+	}
+}
