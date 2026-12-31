@@ -104,6 +104,7 @@ type qRow struct {
 	// What a reader needs to take the question cold.
 	Recommend  string   `json:"recommend,omitempty"`
 	ValidUntil string   `json:"valid_until,omitempty"`
+	ReplyBy    string   `json:"reply_by,omitempty"`
 	Project    string   `json:"project,omitempty"`
 	Feature    string   `json:"feature,omitempty"`
 	IfNothing  string   `json:"if_nothing,omitempty"`
@@ -292,7 +293,7 @@ func foldRow(evs []qLine) *qRow {
 			if r == nil {
 				r = &qRow{Q: e.Q, Key: e.Key, Sender: e.Sender, Options: e.Options, RaisedBy: e.RaisedBy,
 					Text: cmp.Or(e.Text, e.Question, e.Line), Unchecked: e.Unchecked, Recommend: e.Recommend,
-					ValidUntil: e.ValidUntil, Project: e.Project, Feature: e.Feature, IfNothing: e.IfNothing}
+					ValidUntil: e.ValidUntil, ReplyBy: e.ReplyBy, Project: e.Project, Feature: e.Feature, IfNothing: e.IfNothing}
 			}
 		case "close", "reopen":
 			current = &sorted[i]
@@ -314,6 +315,7 @@ func foldRow(evs []qLine) *qRow {
 			r.Text = cmp.Or(e.Text, r.Text)
 			r.Recommend = cmp.Or(e.Recommend, r.Recommend)
 			r.ValidUntil = cmp.Or(e.ValidUntil, r.ValidUntil)
+			r.ReplyBy = cmp.Or(e.ReplyBy, r.ReplyBy)
 			r.Project = cmp.Or(e.Project, r.Project)
 			r.Feature = cmp.Or(e.Feature, r.Feature)
 			r.IfNothing = cmp.Or(e.IfNothing, r.IfNothing)

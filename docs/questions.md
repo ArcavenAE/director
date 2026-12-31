@@ -31,8 +31,9 @@ director-mcp questions repair [--to <n>]
 So that a question can be read cold, `record` also takes `--project`,
 `--feature` and `--if-nothing` (what happens if nothing is decided), and
 `record_question` takes `project`, `feature` and `if_nothing`. All are optional,
-and a row without them is valid. `list --json` gives these three, `recommend`
-and `valid_until` on each question that has them. A revision that leaves one out
+and a row without them is valid. `list --json` gives these three, `recommend`,
+`valid_until` and `reply_by` (when work stops without an answer) on each question
+that has them. A revision that leaves one out
 keeps the earlier value. `import` does not set them.
 
 Run it with the seat's identity variables: they decide which directory it uses

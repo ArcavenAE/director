@@ -358,5 +358,13 @@ run -- launch-env; [[ $rc -eq 0 && "$out" == 'questions=1' ]] || miss "R19 other
 wprof "$state/operating-profile.toml" 'not = = toml'
 run -- launch-env; [[ $rc -eq 3 && "$out" != *$'\n'* ]] || miss "R19 an unreadable profile: rc=$rc $out"
 
+# unused: the sources a session does not use.
+wprof "$state/operating-profile.toml" 'schema_version = 1' 'unused = ["desk", "dashboard", "idea_scan", "loop"]'
+run -- check "$state/operating-profile.toml"; [[ $rc -eq 0 ]] || miss "unused with its four names is accepted: rc=$rc $out"
+wprof "$state/operating-profile.toml" 'schema_version = 1' 'unused = ["radio"]'
+run -- check "$state/operating-profile.toml"; [[ $rc -ne 0 && "$out" == *'unused'*'radio'* ]] || miss "an unknown unused name is refused and named: rc=$rc $out"
+wprof "$state/operating-profile.toml" 'schema_version = 1' 'unused = "desk"'
+run -- check "$state/operating-profile.toml"; [[ $rc -ne 0 && "$out" == *'unused must be a list'* ]] || miss "unused that is not a list is refused: rc=$rc $out"
+
 if [[ $fail -ne 0 ]]; then echo "FAIL"; exit 1; fi
 echo "ok: director-profile reads the first-build profile, refuses what is not in it, and names every key it refuses"
