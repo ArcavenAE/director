@@ -38,6 +38,7 @@ case "$1 $2" in
   "pr view") verb=view ;;
   "pr list") verb=list ;;
   "repo view") verb=repo ;;
+  "api graphql") verb=graphql ;; # who ran each check, asked only when one failed
   api\ *check-suites*) verb=suites ;;
   api\ *) verb=commit ;; # the head commit read, repos/<r>/commits/<sha>
   *) echo "gh stub: unexpected call: $*" >&2; exit 97 ;;
@@ -650,6 +651,134 @@ grep -q "usage error" "$fx/out" && grep -q "PROCEED-KEEP-BRANCH" "$fx/out" && gr
   && grep -q "line never takes it for leave to delete" "$fx/out" \
   && ok "the usage text shows PROCEED, PROCEED-KEEP-BRANCH, STOP and usage error whole" \
   || bad "usage text" "$(cat "$fx/out")"
+
+# A failed check is set aside only by a later pull_request run of the same check.
+# run <conclusion|PENDING> <startedAt|-> [workflow|-] [app|-] [run-id|-] [event|-] [run-number|-]
+# NAME overrides the check name; PRS the PRs listed for the commit.
+# The run id defaults to one workflow run per conclusion and time.
+run() {
+  local c="\"$1\"" st=COMPLETED t="\"$2\"" a="{\"databaseId\":${4:-7}}"
+  [[ "$1" != PENDING ]] || { c=null; st=IN_PROGRESS; }
+  [[ "$2" != - ]] || t=null
+  local id="${5-}" ev="\"${6:-pull_request}\""
+  [[ -n "$id" ]] || id="$(cksum <<<"$1$2" | cut -d' ' -f1)"
+  [[ "$id" != - ]] || id=null
+  [[ "${6-}" != - ]] || ev=null
+  local no="${7-}"
+  [[ -n "$no" ]] || no="${5-}"
+  [[ -n "$no" && "$no" != - ]] || { [[ "${7-}" == - ]] && no=null || no="${2//[!0-9]/}"; }
+  w="{\"databaseId\":$id,\"runNumber\":${no:-1},\"event\":$ev,\"workflow\":{\"databaseId\":${3:-1}}}"
+  [[ "${3-}" != - ]] || w=null
+  [[ "${4-}" != - ]] || a=null
+  printf '{"__typename":"CheckRun","name":"%s","status":"%s","conclusion":%s,"startedAt":%s,"checkSuite":{"app":%s,"workflowRun":%s}}' "${NAME-label}" "$st" "$c" "$t" "$a" "$w"
+}
+ONE_PR='{"totalCount":1,"nodes":[{"number":7,"headRefOid":"abc1234def5678"}]}'
+runs() { # run-json...: the same runs in the PR view and in the identity reply
+  local IFS=,
+  fixture
+  view OPEN false CLEAN "[$SUCCESS_RUN,$*]" > "$fx/view.json"
+  printf '{"data":{"repository":{"object":{"oid":"abc1234def5678","associatedPullRequests":%s,"statusCheckRollup":{"contexts":{"totalCount":%d,"nodes":[%s,%s]}}}}}}\n' \
+    "${PRS-$ONE_PR}" "$(($# + 1))" "$SUCCESS_RUN" "$*" > "$fx/graphql.json"
+}
+T1=2026-09-28T10:01:00Z; T2=2026-09-28T10:06:00Z; T3=2026-09-28T10:23:00Z
+# A real case: one label check that failed once, then passed twice.
+runs "$(run FAILURE 2026-12-31T22:04:49Z)" "$(run SUCCESS 2026-12-31T22:09:58Z)" "$(run SUCCESS 2026-12-31T22:27:48Z)"
+expect_proceed "failed then passed twice on the same check: PROCEED"
+runs "$(run SUCCESS $T1)" "$(run FAILURE $T2)"
+expect_stop "the newest run failed: STOP" "label FAILURE"
+runs "$(run FAILURE $T1)" "$(run SUCCESS $T2)" "$(run FAILURE $T3)"
+expect_stop "passed, then the newest run failed: STOP" "label FAILURE"
+runs "$(run FAILURE $T1)" "$(run PENDING $T2)"
+expect_stop "the newest run is pending: STOP" "label IN_PROGRESS"
+runs "$(run FAILURE $T1)" "$(run SKIPPED $T2)"
+expect_stop "a later SKIPPED run does not clear a failure: STOP" "label FAILURE"
+runs "$(run FAILURE $T1 1)" "$(run SUCCESS $T2 2)"
+expect_stop "two workflows share a check name and one fails: STOP" "label FAILURE"
+runs "$(run FAILURE $T1 1 7)" "$(run SUCCESS $T2 1 8)"
+expect_stop "two apps share a check name and one fails: STOP" "label FAILURE"
+runs "$(run FAILURE -)" "$(run SUCCESS $T2)"
+expect_stop "the failed run has no time: STOP" "label FAILURE"
+runs "$(run FAILURE $T1)" "$(run SUCCESS -)"
+expect_stop "the passing run has no time: STOP" "label FAILURE"
+runs "$(run FAILURE $T1)" "$(run SUCCESS 'yesterday')"
+expect_stop "a time that cannot be compared: STOP" "label FAILURE"
+runs "$(run FAILURE $T2)" "$(run SUCCESS $T2)"
+expect_stop "a failure and a pass at the same time: STOP" "label FAILURE"
+runs "$(run FAILURE $T1 -)" "$(run SUCCESS $T2 -)"
+expect_stop "runs with no workflow: STOP" "label FAILURE"
+runs "$(run FAILURE $T1 1 -)" "$(run SUCCESS $T2 1 -)"
+expect_stop "runs with no app: STOP" "label FAILURE"
+runs "$(run FAILURE $T1)" "$(run SUCCESS $T2)"; echo 'not json' > "$fx/graphql.json"
+expect_stop "the identity reply is not JSON: STOP" "check identity"
+runs "$(run FAILURE $T1)" "$(run SUCCESS $T2)"; echo 1 > "$fx/graphql.rc"
+expect_stop "the identity read fails: STOP" "check identity"
+runs "$(run FAILURE $T1)" "$(run SUCCESS $T2)"; sed -i.orig 's/"totalCount":3/"totalCount":4/' "$fx/graphql.json"
+expect_stop "the identity reply does not list every check: STOP" "check identity"
+runs "$(run FAILURE $T1)" "$(run SUCCESS $T2)"; sed -i.orig 's/"oid":"abc1234def5678"/"oid":"0000000old"/' "$fx/graphql.json"
+expect_stop "the identity reply is for another commit: STOP" "check identity"
+runs "$(run FAILURE $T1 1 7 50)" "$(run SUCCESS $T2 1 7 50)"
+expect_stop "a sibling job in the same workflow run passed later: STOP" "label FAILURE"
+runs "$(run FAILURE $T1 1 7 50)" "$(run FAILURE $T2 1 7 51)" "$(run SUCCESS $T3 1 7 51)"
+expect_stop "the newest run holds two same-name jobs and one failed: STOP" "label FAILURE"
+runs "$(run FAILURE $T1 1 7 50 push)" "$(run SUCCESS $T2 1 7 51 pull_request)"
+expect_stop "a push failed and a pull_request passed later: STOP" "label FAILURE"
+runs "$(run FAILURE $T1 1 7 -)" "$(run SUCCESS $T2 1 7 -)"
+expect_stop "runs with no workflow run id: STOP" "label FAILURE"
+runs "$(run FAILURE $T1 1 7 50 -)" "$(run SUCCESS $T2 1 7 51 -)"
+expect_stop "runs with no event: STOP" "label FAILURE"
+runs "$(run FAILURE $T2 1 7 50)" "$(run SUCCESS $T1 1 7 51)" "$(run SUCCESS $T3 1 7 51)"
+expect_stop "the failure started after a job of the newest run: STOP" "label FAILURE"
+
+F="$(run FAILURE $T1)"; S="$(run SUCCESS $T2)"
+runs "$(run PENDING $T1)" "$S"
+expect_stop "an older run still going is not set aside: STOP" "label IN_PROGRESS"
+PRS='{"totalCount":2,"nodes":[{"number":7,"headRefOid":"abc1234def5678"},{"number":8,"headRefOid":"abc1234def5678"}]}' runs "$F" "$S"
+expect_stop "two PRs with one head: STOP" "label FAILURE"
+PRS='{"totalCount":1,"nodes":[{"number":8,"headRefOid":"abc1234def5678"}]}' runs "$F" "$S"
+expect_stop "this PR is not in the commit's list: STOP" "label FAILURE"
+PRS='{"totalCount":30,"nodes":[{"number":7,"headRefOid":"abc1234def5678"}]}' runs "$F" "$S"
+expect_stop "the PR list is longer than the page: STOP" "label FAILURE"
+runs "$(run FAILURE $T2 1 7 51 pull_request 9)" "$(run SUCCESS $T3 1 7 50 pull_request 8)"
+expect_stop "a newer run failed and an older one passed later: STOP" "label FAILURE"
+runs "$(run FAILURE $T1 1 7 50 pull_request -)" "$(run SUCCESS $T2 1 7 51 pull_request -)"
+expect_stop "runs with no run number: STOP" "label FAILURE"
+for ev in workflow_dispatch push; do
+  runs "$(run FAILURE $T1 1 7 50 $ev)" "$(run SUCCESS $T2 1 7 51 $ev)"
+  expect_stop "two $ev runs are not one check: STOP" "label FAILURE"
+done
+runs "$F" "$S"
+view OPEN false CLEAN "[$SUCCESS_RUN,$(run FAILURE $T1 2),$F,$S]" > "$fx/view.json"
+runs_reply="$(cat "$fx/graphql.json")"
+printf '%s\n' "${runs_reply//'"totalCount":3'/'"totalCount":4'}" | jq -c --argjson s "$S" '.data.repository.object.statusCheckRollup.contexts.nodes += [$s]' > "$fx/graphql.json"
+expect_stop "the two reads list different results: STOP" "check identity"
+NAME='\nlabel' runs "$(NAME='\nlabel' run FAILURE $T1)"
+expect_stop "a failed check whose name starts with a newline: STOP" "checks not passing"
+runs "$F" "$S"; cat "$fx/graphql.json" > "$fx/twice"; cat "$fx/twice" >> "$fx/graphql.json"
+expect_stop "two JSON documents in the identity reply: STOP" "check identity"
+runs "$F" "$(run SUCCESS 2026-99-99T99:99:99Z 1 7 51 pull_request 99999999999999)"
+expect_stop "a start time that is not a real time: STOP" "label FAILURE"
+
+# A jq that dies on the one filter named in jq.die.
+cat > "$root/bin/jq" <<'STUB'
+#!/usr/bin/env bash
+if [[ -f "$GH_FIXTURE/jq.die" ]]; then
+  die="$(cat "$GH_FIXTURE/jq.die")"
+  for a; do [[ "$a" != "$die" ]] || exit 5; done
+fi
+exec /usr/bin/jq "$@"
+STUB
+chmod +x "$root/bin/jq"
+runs "$(run FAILURE $T1 1 7 100)" "$(run SUCCESS $T1 1 7 100)" "$(run SUCCESS $T2 1 7 101)"
+expect_stop "an earlier run holds two jobs of one name: STOP" "label FAILURE"
+reshape() { /usr/bin/jq -c "$1 |= (to_entries | map({key: \"k\\(.key)\", value}) | from_entries)" "$fx/graphql.json" > "$fx/obj"; cat "$fx/obj" > "$fx/graphql.json"; }
+runs "$F" "$S"; reshape .data.repository.object.statusCheckRollup.contexts.nodes
+expect_stop "the check nodes are an object: STOP" "check identity"
+runs "$F" "$S"; reshape .data.repository.object.associatedPullRequests.nodes
+expect_stop "the PR nodes are an object: STOP" "check identity"
+for die in '.aside' '.stands | length' '.stands[]'; do
+  runs "$F" "$(run FAILURE $T2)"; printf '%s' "$die" > "$fx/jq.die"
+  expect_stop "jq dies reading $die: STOP" "cannot read the checks"
+done
 
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

@@ -517,6 +517,11 @@ for that PR, and act only on its line:
   PRs were merged into their parents that way). Retarget the PR to the default
   branch. Only for a merge into a parent on purpose, pass
   `--allow-base <X>` with that exact base name; it waives this check alone.
+- `STOP checks not passing`: one thing is set aside, a finished failure
+  (FAILURE, TIMED_OUT or CANCELLED) that a later `pull_request` or
+  `pull_request_target` run of the same check replaced, on a commit that
+  belongs to this PR alone. Everything else that did not pass stops. A newer
+  run that has started but has no job of that name yet is not seen.
 - `STOP no check ran`: the check list is empty, or no check-run or status
   succeeded, so nothing shows the change was tested. In a repository that has
   CI, find out why none ran (a path or branch filter, a workflow that did not
