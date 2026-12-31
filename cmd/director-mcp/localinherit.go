@@ -408,7 +408,7 @@ func (b *Bus) drainInherited(ctx context.Context, n int, res *batchResult) {
 		items, disc, err := drainAll(func(k int) ([]drained, int, error) {
 			return pullNoWait(ctx, cons, k, "local", b.handled, filter)
 		}, want)
-		if c, ok := cons.(*boundedCons); ok && (b.handled != nil || ackLaterFrom(ctx) == nil) {
+		if c, ok := cons.(*boundedCons); ok && b.handled == nil && ackLaterFrom(ctx) == nil {
 			for _, it := range items {
 				if !it.AckUnconfirmed {
 					c.done(it.Seq)
