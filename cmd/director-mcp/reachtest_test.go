@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -238,5 +240,52 @@ func TestSendMessageMarksOnlyARequestOrQuery(t *testing.T) {
 	}
 	if _, _, err := buildSendEnvelope(self, json.RawMessage(`{"to":"global://director","performative":"INFORM","text":"x","reach_test":true}`)); err == nil {
 		t.Error("a marked INFORM was accepted, want a refusal")
+	}
+}
+
+func TestAnAnswerThatCannotBeRecordedIsSentOnce(t *testing.T) {
+	r := newReachRig(t)
+	b := r.seat(t, roleDirector)
+	if err := os.WriteFile(filepath.Join(os.Getenv("DIRECTOR_STATE"), "reach-answered.tsv"), nil, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	r.send(t, b, "m1", "REQUEST", reachSender, nil)
+	r.send(t, b, "t1", "REQUEST", reachSender, marked)
+	var n uint64
+	for range 4 {
+		n = tick(t, r, b)
+	}
+	if got := len(r.answers(t)); got != 1 {
+		t.Errorf("%d answers after four ticks, want 1", got)
+	}
+	if n != 1 {
+		t.Errorf("the tick counts %d waiting, want 1", n)
+	}
+}
+
+func TestAReachTestIsTriedOnceAndThenIsOrdinaryMail(t *testing.T) {
+	const late = "01CCCCCCCCCCCCCCCCCCCCCCCC"
+	r := newReachRig(t)
+	b := r.seat(t, roleDirector)
+	r.send(t, b, "t1", "REQUEST", late, marked)
+	tick(t, r, b)
+	// The sender's row appears after the first try, so a second try would answer.
+	kv, err := r.gjs.KeyValue(r.ctx, globalPresenceBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup := globalConfig{Domain: "global", Cluster: "c1", Role: roleSupervisor}
+	row, _ := json.Marshal(map[string]any{"cluster": "c1", "role": roleSupervisor, "agent_id": "sup-g2",
+		"instance": late, "state": "live", "ts": time.Now().UTC().Format(time.RFC3339)})
+	if _, err := kv.Put(r.ctx, sup.presenceKey(late), row); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, r, b)
+	tick(t, r, b)
+	if got := len(r.answers(t)); got != 0 {
+		t.Errorf("%d answers, want 0: the one try had failed", got)
+	}
+	if id := r.read(t, b); id != "t1" {
+		t.Errorf("read %q, want t1 as ordinary mail", id)
 	}
 }
