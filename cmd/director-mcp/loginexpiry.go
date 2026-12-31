@@ -41,6 +41,15 @@ func (l *loginExpiry) close() {
 	}
 }
 
+// realTime is true for a bare UTC time that names a date that exists.
+func realTime(s string) bool {
+	if !loginExpiryShape.MatchString(s) {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339, s)
+	return err == nil
+}
+
 // startLoginExpiry returns nil for any seat but the director, or with no check
 // named. A failed read is logged without its output and clears the value.
 func startLoginExpiry(cfg *globalConfig, logf func(string, ...any)) *loginExpiry {
@@ -59,7 +68,7 @@ func startLoginExpiry(cfg *globalConfig, logf func(string, ...any)) *loginExpiry
 			c.WaitDelay = time.Second
 			out, err := c.Output()
 			done()
-			if got := strings.TrimSpace(string(out)); err == nil && loginExpiryShape.MatchString(got) {
+			if got := strings.TrimSpace(string(out)); err == nil && realTime(got) {
 				l.at.Store(got)
 			} else if ctx.Err() == nil {
 				l.at.Store("")

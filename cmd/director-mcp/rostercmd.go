@@ -184,6 +184,12 @@ func runRosterCmd(ctx context.Context, url string, cli cliArgs, out, errw io.Wri
 	addr := brokerAddress(url)
 	nc, js, err := dial(url, Sender{AgentID: "unread-reader"})
 	if err != nil {
+		// On --global every failed local connect is this host's own fault and
+		// must not read like a hub that cannot be reached (exit 1).
+		if cli.global {
+			_, _ = fmt.Fprintf(errw, "director-mcp roster: the local broker could not be connected: %s: %s\n", addr, connectReason(err, url))
+			return rosterExitNoBroker
+		}
 		if errors.Is(err, nats.ErrNoServers) {
 			_, _ = fmt.Fprintf(errw, "director-mcp roster: no broker reachable: connect %s: %s\n", addr, connectReason(err, url))
 			return rosterExitNoBroker

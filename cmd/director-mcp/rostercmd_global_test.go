@@ -131,7 +131,7 @@ func TestRosterGlobalLocalConnectFailureHasItsOwnExit(t *testing.T) {
 
 	t.Run("a local broker that never answers", func(t *testing.T) {
 		if _, errs, code := runGlobalRoster(t, hungURL); code != rosterExitNoBroker {
-			t.Errorf("exit %d, want %d: %s", code, rosterExitNoBroker, errs)
+			t.Errorf("a fault on the reader's own host was reported like a hub that cannot be read: exit %d, want %d: %s", code, rosterExitNoBroker, errs)
 		}
 	})
 	t.Run("no readable password file", func(t *testing.T) {
@@ -139,7 +139,7 @@ func TestRosterGlobalLocalConnectFailureHasItsOwnExit(t *testing.T) {
 		t.Setenv("DIRECTOR_NATS_USER", "someone")
 		t.Setenv("DIRECTOR_NATS_PASS_FILE", filepath.Join(t.TempDir(), "absent"))
 		if _, errs, code := runGlobalRoster(t, r.leafURL); code != rosterExitNoBroker {
-			t.Errorf("exit %d, want %d: %s", code, rosterExitNoBroker, errs)
+			t.Errorf("a fault on the reader's own host was reported like a hub that cannot be read: exit %d, want %d: %s", code, rosterExitNoBroker, errs)
 		}
 	})
 }

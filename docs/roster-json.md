@@ -47,7 +47,10 @@ record could not be parsed) and `login_expires_at`. `broker` names the local
 broker.
 
 No row is exit status 0 with an empty `rows`. A hub that could not be read is
-exit status 1 with nothing on stdout.
+exit status 1 with nothing on stdout. With `--global`, exit status 3 means the
+local broker could not be connected for any reason (no server, no answer, an
+unusable password or credentials file), so a fault on this host is not taken for
+an unreachable hub.
 
 ## Exit status
 
