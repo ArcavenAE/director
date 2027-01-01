@@ -24,6 +24,8 @@ import (
 // does not decode, a roster read that fails, an ambiguous FOR line, and a peek
 // that returns its whole limit, since that peek may have stopped short of what
 // waits and cannot say which listed messages are still unacked.
+// One exception: when the roster read is late, the last complete roster may leave
+// out a message it places on another seat (saved_roster.go).
 //
 // Cost on the 2 s poll: nothing is read with the filter off, or while the
 // global tier has nothing unacked. While it does, one peek is made, and its
@@ -129,6 +131,9 @@ type cueDoubts struct {
 	// maybeConsumed counts peeks where the durable's own number of listed-but-no-longer-counted
 	// messages cancelled drops the peek had found (the lowering of uncertain drops).
 	maybeConsumed atomic.Uint64
+	// savedRoster counts peeks where the read was late and the saved roster left a
+	// message out (saved_roster.go).
+	savedRoster atomic.Uint64
 }
 
 // snapshot is the counters as inbox_summary shows them.
@@ -140,6 +145,7 @@ func (d *cueDoubts) snapshot() map[string]uint64 {
 		"roster_unread":   d.rosterUnread.Load(),
 		"maybe_consumed":  d.maybeConsumed.Load(),
 		"cached_doubt":    d.cachedDoubt.Load(),
+		"saved_roster":    d.savedRoster.Load(),
 	}
 }
 
@@ -247,6 +253,16 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 		// One roster read for the whole list: a burst of N messages is one scan of
 		// the presence rows, not N inside the one read deadline (I-685 item 8).
 		roster := rosterOnce(g.forFilter.roster)
+		// The cue's slot, which the presence beat shares, may fall back to the
+		// saved roster when the read is late; the drain's count does not.
+		decide := func(ctx context.Context, e *Envelope) (bool, string, bool, bool, bool) {
+			drop, text, doubt, off := g.forFilter.decideOff(ctx, e, roster)
+			return drop, text, doubt, off, false
+		}
+		if slot == &g.cueDrop {
+			decide = g.cueDecide()
+		}
+		usedSaved := false
 		for _, it := range items {
 			if it.Env == nil {
 				continue // does not decode: delivered, so counted
@@ -254,7 +270,11 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 			if _, isHeld := held[it.Seq]; isHeld {
 				continue // in the caller's reply: taken off once, by the caller's hold
 			}
-			drop, text, doubt, off := g.forFilter.decideOff(pctx, it.Env, roster)
+			drop, text, doubt, off, saved := decide(pctx, it.Env)
+			if saved {
+				// Not stored: the next poll asks the roster again.
+				usedSaved, doubted = true, true
+			}
 			if drop && off {
 				// The cue leaves this message out, so no seat may drain it and send the
 				// notice. Send it here (once per message); a notice that cannot be
@@ -287,6 +307,9 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 			uncertain = 0
 		}
 		drops = certain + uncertain
+		if usedSaved && isCue {
+			g.cueDoubts.savedRoster.Add(1)
+		}
 		if rosterDoubted && isCue {
 			if doubtedAtDeadline {
 				g.cueDoubts.rosterDeadline.Add(1)
@@ -322,6 +345,22 @@ func (g *globalTier) leaveOutForeign(ctx context.Context, items []summaryItem) (
 	if g == nil || g.forFilter == nil {
 		return items, 0
 	}
+	return g.leaveOut(ctx, items, func(ctx context.Context, e *Envelope) (bool, string, bool, bool, bool) {
+		drop, text, doubt, off := g.forFilter.decideOff(ctx, e, g.forFilter.roster)
+		return drop, text, doubt, off, false
+	})
+}
+
+// leaveOutForeignForCue is leaveOutForeign for a list that wakes or describes a
+// wake, which may fall back to the saved roster (saved_roster.go).
+func (g *globalTier) leaveOutForeignForCue(ctx context.Context, items []summaryItem) ([]summaryItem, int) {
+	if g == nil || g.forFilter == nil {
+		return items, 0
+	}
+	return g.leaveOut(ctx, items, g.cueDecide())
+}
+
+func (g *globalTier) leaveOut(ctx context.Context, items []summaryItem, decide func(context.Context, *Envelope) (bool, string, bool, bool, bool)) ([]summaryItem, int) {
 	kept := make([]summaryItem, 0, len(items))
 	// One deadline for every notice the list sends. A bus that is slow to acknowledge
 	// a publish costs the list noticeCueBudget once, not once per off-roster message:
@@ -331,7 +370,7 @@ func (g *globalTier) leaveOutForeign(ctx context.Context, items []summaryItem) (
 	defer cancel()
 	for _, it := range items {
 		if it.Env != nil {
-			if drop, text, _, off := g.forFilter.decideOff(ctx, it.Env, g.forFilter.roster); drop {
+			if drop, text, _, off, _ := decide(ctx, it.Env); drop {
 				// A list that hides off-roster mail sends the notice too, so no path
 				// that leaves the mail out leaves the director untold.
 				if !off || g.noticeOnce(nctx, it.Env, text, noticeCueBudget) == nil {

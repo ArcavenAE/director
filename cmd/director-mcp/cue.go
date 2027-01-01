@@ -882,7 +882,7 @@ func (s busCueSource) oldestMeta(ctx context.Context) (*cueMeta, error) {
 			// FOR filter will drop is not described, as the count leaves it out.
 			gitems, _, _, gerr := peekWaiting(ctx, g.js, g.cons(), "global", cueFilterPeekMax)
 			if gerr == nil {
-				gitems, _ = g.leaveOutForeign(ctx, gitems)
+				gitems, _ = g.leaveOutForeignForCue(ctx, gitems)
 			}
 			if gerr == nil && len(gitems) > 0 && gitems[0].Env != nil {
 				return metaOf(gitems[0].Env), nil
@@ -924,7 +924,7 @@ func (s busCueSource) oldestMetaOn(ctx context.Context, tier string) (*cueMeta, 
 			// will never be handed, and the reason must not name it.
 			items, _, _, err := peekWaiting(ctx, g.js, g.cons(), "global", cueFilterPeekMax)
 			if err == nil {
-				items, _ = g.leaveOutForeign(ctx, items)
+				items, _ = g.leaveOutForeignForCue(ctx, items)
 				if len(items) > 0 && items[0].Env != nil {
 					return metaOf(items[0].Env), nil
 				}

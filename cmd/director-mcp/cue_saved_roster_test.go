@@ -203,3 +203,22 @@ func TestSavedRosterAppliesToTheCueListOnly(t *testing.T) {
 		t.Fatalf("inbox list left out %d of 2, want the doubt to keep both", left)
 	}
 }
+
+// The filter the bus builds keeps what it reads, and a finished read that is
+// slower than a newer one does not replace it.
+func TestTheBusKeepsTheRosterItsFilterReads(t *testing.T) {
+	t.Setenv("DIRECTOR_FOR_FILTER", "1")
+	r := newPipeRig(t, true)
+	g := r.bus.global
+	if _, err := g.forFilter.roster(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, at := g.saved.get()
+	if at.IsZero() {
+		t.Fatal("a complete read through the bus's filter saved nothing")
+	}
+	g.saved.put(nil, at.Add(-time.Second))
+	if _, got := g.saved.get(); !got.Equal(at) {
+		t.Fatalf("an older read replaced the newer one: %v, want %v", got, at)
+	}
+}

@@ -1948,10 +1948,9 @@ func (b *Bus) globalReady(ctx context.Context) (*globalTier, error) {
 	g.violations = b.violations
 	log.Print(forFilterStatus(os.Getenv("DIRECTOR_FOR_FILTER"), b.self.Team, gcfg.Cluster, gcfg.Role))
 	if os.Getenv("DIRECTOR_FOR_FILTER") == "1" {
-		g.forFilter = newForFilter(b.self, gcfg, func(ctx context.Context) ([]map[string]any, error) {
-			rows, _, err := g.records(ctx, "")
-			return rows, err
-		})
+		g.forFilter = newForFilter(b.self, gcfg, g.keepRoster(func(ctx context.Context) ([]map[string]any, presenceScan, error) {
+			return g.records(ctx, "")
+		}))
 	}
 	b.global = g
 	b.adopt.mu.Lock()

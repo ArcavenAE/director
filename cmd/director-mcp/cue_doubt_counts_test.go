@@ -14,7 +14,7 @@ import (
 // counters say which branch a cue with no readable sender came through. They are a
 // diagnostic: the counts, the cueing and the cache are as they were.
 
-var allDoubtKeys = []string{"peek_error", "peek_full", "roster_deadline", "roster_unread", "maybe_consumed", "cached_doubt"}
+var allDoubtKeys = []string{"peek_error", "peek_full", "roster_deadline", "roster_unread", "maybe_consumed", "cached_doubt", "saved_roster"}
 
 func doubtsOf(r *pipeRig) map[string]uint64 { return r.bus.global.cueDoubts.snapshot() }
 

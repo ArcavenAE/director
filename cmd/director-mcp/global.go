@@ -456,6 +456,10 @@ type globalTier struct {
 	// shared with the Bus (nil in a tier built without one).
 	violations *violationRing
 
+	// saved is the last complete roster read, for a cue whose read is late
+	// (saved_roster.go).
+	saved savedRoster
+
 	// selfPut is the unix second of the ts in the last presence row this session
 	// tried to write, which the watch's self check compares with the row it reads
 	// back.
