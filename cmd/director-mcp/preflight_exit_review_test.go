@@ -108,3 +108,20 @@ func TestPreflightDeniedInboxIsNotUnreachable(t *testing.T) {
 	pfProvision(t, admin, true, true)
 	pfWant(t, bin, 1, "preflight", pfEnv(t.TempDir(), seat), "--preflight")
 }
+
+// Go ends a URL's authority at "/", "?" or "#", so a password holding one can
+// parse as a user and a host, and the rest of it names the error.
+func TestPreflightPrintsNoPartOfALoginCutByADelimiter(t *testing.T) {
+	bin := buildShim(t, t.TempDir(), true)
+	dead := strings.TrimPrefix(pfClosedURL(t), "nats://")
+	for name, sep := range map[string]string{"slash": "/", "query": "?", "fragment": "#"} {
+		t.Run(name, func(t *testing.T) {
+			_, out := pfRun(t, bin, pfEnv(t.TempDir(), "nats://u:p@zqhost"+sep+"zqtail@"+dead), "--preflight")
+			for _, part := range []string{"zqhost", "zqtail"} {
+				if strings.Contains(out, part) {
+					t.Errorf("part of the password (%s) is in the output:\n%s", part, out)
+				}
+			}
+		})
+	}
+}
