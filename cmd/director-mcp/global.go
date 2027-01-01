@@ -348,10 +348,12 @@ const seenClusterListCap = 20
 // unknownClusterClause says, for a cluster nothing is registered under, only
 // what this director's ask ledger saw (cluster-address rulings O3, K6): never
 // "never", always "not seen ... since the record start", and always that
-// nothing was sent. With no view it keeps the older wording.
+// nothing was sent. With no view it says what the scan saw, no presence, and that
+// the link may be down: an absent cluster is more often a moved host or a dropped
+// link than a wrong name (aae-orc-j5nco).
 func unknownClusterClause(cluster string, seen *seenView) string {
 	if seen == nil {
-		return "the cluster name is likely wrong"
+		return "there is no presence for that cluster, and the link to it may be down"
 	}
 	const sent = "nothing was sent"
 	if seen.err != nil {
