@@ -159,9 +159,11 @@ def read_seats(cluster, gaps):
                     home = s.get("account_home")
                 else:
                     continue
-                seats.append({"cluster": cluster, "workspace": s.get("Workspace", ""), "name": s.get("Name", ""),
-                              "team": s.get("Team", ""), "role": s.get("Role", ""), "harness": harness,
-                              "current": folder(harness, home)})
+                names = [s.get(k) for k in ("Workspace", "Name", "Team", "Role")]
+                if not all(isinstance(v, str) for v in names) or not (home is None or isinstance(home, str)):
+                    raise ValueError
+                seats.append({"cluster": cluster, "workspace": names[0], "name": names[1], "team": names[2],
+                              "role": names[3], "harness": harness, "current": folder(harness, home)})
             return seats
         except (ValueError, TypeError, AttributeError):
             why = "the output is not the expected JSON"
