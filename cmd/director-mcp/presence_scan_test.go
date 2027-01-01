@@ -170,7 +170,7 @@ func TestGlobalPresenceRefusalDistinguishesItsCases(t *testing.T) {
 		mustNotAssert bool
 	}{
 		{"empty bucket", presenceScan{}, "the bucket is empty", false},
-		{"cluster name wrong", presenceScan{Keys: 5}, "the cluster name is likely wrong", false},
+		{"cluster absent", presenceScan{Keys: 5}, "no presence for that cluster", false},
 		{"cluster live, role wrong or seat down", presenceScan{Keys: 5, TeamMatched: 2}, "the role is wrong, or that seat is down", false},
 		{"rows unreadable", presenceScan{Keys: 5, TeamMatched: 2, Matched: 2, Unreadable: 2}, "was NOT established", true},
 	}
@@ -197,5 +197,23 @@ func TestGlobalPresenceRefusalDistinguishesItsCases(t *testing.T) {
 			t.Errorf("%q and %q produce the IDENTICAL sentence: %s", tt.name, prev, err)
 		}
 		seen[err.Error()] = tt.name
+	}
+}
+
+// An absent cluster is most often a host that moved or a link that is down, so
+// the refusal says that and does not guess the name is wrong (aae-orc-j5nco).
+func TestGlobalPresenceRefusalForAnAbsentClusterNamesPresenceAndLink(t *testing.T) {
+	err := noGlobalPresenceErr("global://mokuzai/supervisor", "presence.mokuzai.supervisor.", presenceScan{Keys: 5}, nil)
+	if err == nil {
+		t.Fatal("an absent cluster must refuse")
+	}
+	got := err.Error()
+	for _, want := range []string{"no presence for that cluster", "5 other presence key(s) exist", "the link to it may be down"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want %q, got:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "likely wrong") {
+		t.Errorf("the refusal must not guess that the name is wrong, got:\n%s", got)
 	}
 }
