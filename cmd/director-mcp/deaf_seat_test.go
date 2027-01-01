@@ -621,16 +621,16 @@ func (s *deafSeat) wait(t *testing.T, secs int) string {
 	return id
 }
 
-// slowHubSeat is a seat whose global tier is attached, on a link with a round
-// trip of 1.4 s: a 1 s wait gives up on the hub and a 5 s wait hears it.
-func slowHubSeat(t *testing.T, ctx context.Context) (*Bus, *globalTier, *linkProxy) {
+// stalledHubSeat is a seat whose global tier is attached and whose link to the
+// hub then stops forwarding, so a question stays open until the test lets go.
+func stalledHubSeat(t *testing.T, ctx context.Context) (*Bus, *globalTier, *linkProxy) {
 	t.Helper()
 	bus, _, link := proxiedSeat(t, ctx)
 	g, err := bus.globalReady(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	link.slow(700 * time.Millisecond)
+	link.stall(true)
 	return bus, g, link
 }
 
@@ -639,15 +639,37 @@ func askWithin(ctx context.Context, b *Bus, d time.Duration) error {
 	return err
 }
 
+// questionClosed waits until no question is open, for at most 6 s.
+func questionClosed(t *testing.T, g *globalTier) {
+	t.Helper()
+	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		g.mu.Lock()
+		open := g.hub.ask != nil
+		g.mu.Unlock()
+		if !open {
+			return
+		}
+	}
+	t.Fatal("setup: the hub question is still open after 6 s")
+}
+
+// answerKept reports whether an answer is kept, without using it.
+func answerKept(g *globalTier) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return !g.hub.lateAt.IsZero()
+}
+
 // The wait gives up first and the answer comes after: it is kept, for one wait.
 func TestLateHubAnswerIsKeptForOneWait(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	bus, g, _ := slowHubSeat(t, ctx)
+	bus, g, link := stalledHubSeat(t, ctx)
 	if err := askWithin(ctx, bus, time.Second); err == nil {
-		t.Fatal("setup: a 1 s wait heard a hub 1.4 s away")
+		t.Fatal("setup: the wait heard a hub behind a stalled link")
 	}
-	time.Sleep(time.Second)
+	link.stall(false)
+	questionClosed(t, g)
 	if !g.takeLate() {
 		t.Fatal("the late answer was not kept")
 	}
@@ -660,11 +682,26 @@ func TestLateHubAnswerIsKeptForOneWait(t *testing.T) {
 func TestHubAnswerTakenByAJoiningWaitIsNotKept(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	bus, g, _ := slowHubSeat(t, ctx)
+	bus, g, link := stalledHubSeat(t, ctx)
 	if err := askWithin(ctx, bus, time.Second); err == nil {
-		t.Fatal("setup: a 1 s wait heard a hub 1.4 s away")
+		t.Fatal("setup: the wait heard a hub behind a stalled link")
 	}
-	if err := askWithin(ctx, bus, 5*time.Second); err != nil {
+	wctx := withHubBudget(ctx, 5*time.Second)
+	joined := make(chan error, 1)
+	go func() {
+		_, err := bus.globalReady(wctx)
+		joined <- err
+	}()
+	// The second wait holds its budget's lock for as long as it is asking.
+	for h := hubBudgetFrom(wctx); h.mu.TryLock(); time.Sleep(time.Millisecond) {
+		asked := h.asked
+		h.mu.Unlock()
+		if asked {
+			break
+		}
+	}
+	link.stall(false)
+	if err := <-joined; err != nil {
 		t.Fatalf("setup: the joining wait: %v", err)
 	}
 	if g.takeLate() {
@@ -676,15 +713,48 @@ func TestHubAnswerTakenByAJoiningWaitIsNotKept(t *testing.T) {
 func TestHubAnswerOfACancelledWaitIsKept(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	bus, g, _ := slowHubSeat(t, ctx)
+	bus, g, link := stalledHubSeat(t, ctx)
 	wctx, stop := context.WithCancel(ctx)
 	time.AfterFunc(100*time.Millisecond, stop)
 	if err := askWithin(wctx, bus, 5*time.Second); !errors.Is(err, context.Canceled) {
 		t.Fatalf("setup: want a cancelled wait, got %v", err)
 	}
-	time.Sleep(2 * time.Second)
+	link.stall(false)
+	questionClosed(t, g)
 	if !g.takeLate() {
 		t.Error("the answer to a cancelled wait's question was lost")
+	}
+}
+
+// A kept answer that is older than the cue's last failed read says nothing
+// about the outage that read saw.
+func TestKeptHubAnswerDoesNotEndALaterOutage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	bus, g, link := stalledHubSeat(t, ctx)
+	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	cfg := defaultCueConfig()
+	cfg.Enabled = true
+	c := newCue(cfg, busCueSource{bus}, func(map[string]any) {}, func([]string, string) {},
+		func() time.Time { return now }, func() string { return "nonce" })
+	bus.attachCue(c)
+	if err := askWithin(ctx, bus, time.Second); err == nil {
+		t.Fatal("setup: the wait heard a hub behind a stalled link")
+	}
+	link.stall(false)
+	questionClosed(t, g)
+	time.Sleep(10 * time.Millisecond)
+	c.mu.Lock()
+	c.noteGlobalRead(&globalUnreadError{err: errors.New("the read failed")}, now)
+	c.mu.Unlock()
+	if err := askWithin(ctx, bus, time.Second); err != nil {
+		t.Fatalf("setup: the wait did not use the kept answer: %v", err)
+	}
+	c.mu.Lock()
+	since := c.outage.since
+	c.mu.Unlock()
+	if !since.Equal(now) {
+		t.Errorf("an answer from before the failed read moved the outage's start to %s", since)
 	}
 }
 
@@ -724,12 +794,16 @@ func TestHubAnswerThatLandsAsAWaitGivesUpIsNotLost(t *testing.T) {
 func TestOldLateHubAnswerDoesNotStandForTheHub(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	bus, _, link := slowHubSeat(t, ctx)
+	bus, g, link := stalledHubSeat(t, ctx)
 	wait := json.RawMessage(`{"timeout_seconds":1}`)
 	if _, err := toolWait(context.Background(), bus, wait); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(time.Second) // the answer arrives
+	link.stall(false)
+	questionClosed(t, g)
+	if !answerKept(g) {
+		t.Fatal("setup: no answer was kept")
+	}
 	link.stall(true)
 	time.Sleep(6 * time.Second)
 	res, err := toolWait(context.Background(), bus, wait)
