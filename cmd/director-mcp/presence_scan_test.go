@@ -203,7 +203,7 @@ func TestGlobalPresenceRefusalDistinguishesItsCases(t *testing.T) {
 // An absent cluster is most often a host that moved or a link that is down, so
 // the refusal says that and does not guess the name is wrong (aae-orc-j5nco).
 func TestGlobalPresenceRefusalForAnAbsentClusterNamesPresenceAndLink(t *testing.T) {
-	err := noGlobalPresenceErr("global://mokuzai/supervisor", "presence.mokuzai.supervisor.", presenceScan{Keys: 5}, nil)
+	err := noGlobalPresenceErr("global://c2/supervisor", "presence.c2.supervisor.", presenceScan{Keys: 5}, nil)
 	if err == nil {
 		t.Fatal("an absent cluster must refuse")
 	}
