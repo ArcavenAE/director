@@ -101,10 +101,14 @@ func (s *savedRoster) get() ([]map[string]any, time.Time) {
 // keepRoster wraps the FOR filter's roster read. A read whose context ended
 // before it returned is a failed read: records returns the rows it got, and no
 // error, when the deadline ends part way through, and a name missing from part
-// of a roster must not get a message acked. A complete answer, with every row
-// readable, is kept for the cue.
+// of a roster must not get a message acked. With the context already ended it
+// answers so without reading, so the rest of a list costs no further reads. A
+// complete answer, with every row readable, is kept for the cue.
 func (g *globalTier) keepRoster(read func(context.Context) ([]map[string]any, presenceScan, error)) func(context.Context) ([]map[string]any, error) {
 	return func(ctx context.Context) ([]map[string]any, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var began time.Time
 		if g.forFilter != nil && g.forFilter.now != nil {
 			began = g.forFilter.now()

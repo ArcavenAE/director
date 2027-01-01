@@ -252,7 +252,9 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 		rosterDoubted := false // a message was delivered only because the roster could not place it
 		doubtedAtDeadline := false
 		// One roster read for the whole list: a burst of N messages is one scan of
-		// the presence rows, not N inside the one read deadline (I-685 item 8).
+		// the presence rows, not N inside the one read deadline (I-685 item 8). A
+		// read that fails is tried again by the next message, and once the deadline
+		// has ended that try reads nothing (keepRoster).
 		roster := rosterOnce(g.forFilter.roster)
 		// The cue's slot, which the presence beat shares, may fall back to the
 		// saved roster when the read is late; the drain's count does not.

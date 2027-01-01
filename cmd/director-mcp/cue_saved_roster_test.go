@@ -26,6 +26,7 @@ type savedRosterRig struct {
 	mode  atomic.Int32
 	reads atomic.Int32 // roster reads begun
 	long  atomic.Int32 // of those, the ones given more than 2 s
+	short atomic.Int32 // and the rest: the cue's own
 	clock atomic.Int64 // what the filter's clock has moved past forNow
 }
 
@@ -42,6 +43,8 @@ func newSavedRosterRig(t *testing.T) *savedRosterRig {
 		r.reads.Add(1)
 		if d, ok := ctx.Deadline(); ok && time.Until(d) > 2*time.Second {
 			r.long.Add(1)
+		} else {
+			r.short.Add(1)
 		}
 		switch r.mode.Load() {
 		case rosterOverrun:
@@ -301,11 +304,10 @@ func TestSavedRosterCountReuseStopsAtTheAgeLimit(t *testing.T) {
 	if n := r.count(t); n != 0 {
 		t.Fatalf("cue count = %d, want 0", n)
 	}
-	short := func() int32 { return r.reads.Load() - r.long.Load() } // the cue's own reads
-	reads := short()
+	reads := r.short.Load()
 	clock = clock.Add(2 * time.Second) // past the 1 s left, inside savedCountReuse
 	cueCountOf(t, r.pipeRig)
-	if short() == reads {
+	if r.short.Load() == reads {
 		t.Fatal("the count was reused after the roster that decided it passed the age limit")
 	}
 	r.bus.global.saved.stop()
