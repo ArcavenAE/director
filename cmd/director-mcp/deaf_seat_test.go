@@ -202,22 +202,38 @@ func (p *linkProxy) slow(d time.Duration) {
 	p.mu.Unlock()
 }
 
+// pipe forwards one direction, each chunk a fixed delay after it was read.
 func (p *linkProxy) pipe(dst, src net.Conn) {
-	defer func() { _, _ = dst.Close(), src.Close() }()
+	type chunk struct {
+		data []byte
+		due  time.Time
+	}
+	q := make(chan chunk, 1024)
+	go func() {
+		defer func() { _, _ = dst.Close(), src.Close() }()
+		for c := range q {
+			time.Sleep(time.Until(c.due))
+			p.mu.Lock()
+			for p.stalled {
+				p.cond.Wait()
+			}
+			p.mu.Unlock()
+			if _, err := dst.Write(c.data); err != nil {
+				break
+			}
+		}
+		for range q { // drain, so the reader never blocks
+		}
+	}()
+	defer close(q)
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := src.Read(buf)
-		p.mu.Lock()
-		for p.stalled {
-			p.cond.Wait()
-		}
-		delay := p.delay
-		p.mu.Unlock()
 		if n > 0 {
-			time.Sleep(delay)
-			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return
-			}
+			p.mu.Lock()
+			delay := p.delay
+			p.mu.Unlock()
+			q <- chunk{append([]byte(nil), buf[:n]...), time.Now().Add(delay)}
 		}
 		if err != nil {
 			return
@@ -456,6 +472,7 @@ func TestShortWaitsGetGlobalMailFromALateHub(t *testing.T) {
 		if err != nil {
 			t.Fatalf("wait %d: %v", i, err)
 		}
+		t.Logf("wait %d: %.120v", i, res)
 		if e, _ := res.(map[string]any)["message"].(*Envelope); e != nil && e.MessageID == "g1" {
 			return
 		}

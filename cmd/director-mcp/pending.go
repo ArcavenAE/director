@@ -348,7 +348,7 @@ func (b *Bus) pendingTiersFor(ctx context.Context, counted bool) (tierCounts, er
 	if err != nil {
 		// The local count is good and is returned with the error, so the cue
 		// still raises local mail.
-		return c, &globalUnreadError{err}
+		return c, &globalUnreadError{err: err}
 	}
 	if !gset {
 		gdel = gi.NumPending + uint64(gi.NumAckPending)

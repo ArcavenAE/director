@@ -578,8 +578,22 @@ func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (result any, e
 	// it blocks: with a long timeout the inherited mail is handed over at once,
 	// one message per call, and not one per timeout.
 	if len(bus.inheritSources()) > 0 {
+		// Ask the hub first, as receiveTiered does: mail found here ends the call.
+		bus.globalMu.Lock()
+		attached := bus.global != nil
+		bus.globalMu.Unlock()
+		var unheard string
+		if attached {
+			if _, gerr := bus.globalReady(ctx); gerr != nil {
+				unheard = gerr.Error()
+			}
+		}
 		if w := bus.ownWaiting(ctx, &res); w != nil {
 			res.Env, res.Tier, res.Seq = w.Env, w.Tier, w.Seq
+			if !strings.Contains(res.GlobalWarn, unheard) {
+				res.GlobalWarn = joinWarn(res.GlobalWarn, unheard)
+			}
+			res.GlobalWarn = bus.addHubNotes(res.GlobalWarn, true)
 		} else if it, warn := bus.inheritedOne(ctx); it != nil {
 			res.Env, res.Tier, res.Seq, inherited = it.Env, it.Tier, it.Seq, it.InheritedFrom
 		} else {

@@ -74,6 +74,8 @@ type Bus struct {
 	global    *globalTier
 	// globalErr is why the last attach failed, under globalMu.
 	globalErr error
+	// cueHeard tells the cue a wait reached the hub; set by attachCue.
+	cueHeard func()
 	// cueGlobal is the global count of the cue's last good read.
 	cueGlobal  atomic.Uint64
 	globalWarn string
@@ -1942,6 +1944,9 @@ func (b *Bus) globalReady(ctx context.Context) (*globalTier, error) {
 		if err := h.check(ctx, g, globalDurable(b.self.AgentID, b.instance)); err != nil {
 			return nil, err
 		}
+		if b.cueHeard != nil {
+			b.cueHeard()
+		}
 	}
 	return g, nil
 }
@@ -2048,16 +2053,7 @@ func (b *Bus) receiveTiered(ctx context.Context, timeout time.Duration) (pollRes
 		res.GlobalWarn = joinWarn(res.GlobalWarn, notices)
 		// Said once, here, whichever read asked the hub: a return with no
 		// message that the shim cannot vouch for is not silence.
-		b.globalMu.Lock()
-		g := b.global
-		b.globalMu.Unlock()
-		if g != nil {
-			for _, why := range []string{g.silentNote(), g.unheardNote()} {
-				if !strings.Contains(res.GlobalWarn, why) {
-					res.GlobalWarn = joinWarn(res.GlobalWarn, why)
-				}
-			}
-		}
+		res.GlobalWarn = b.addHubNotes(res.GlobalWarn, res.Env != nil)
 		return res
 	}
 	// A wait's time starts here, so a hub that is slow to answer spends the
@@ -2264,6 +2260,7 @@ func (b *Bus) attachCue(c *cue) {
 	c.mu.Unlock()
 	b.cueState, b.cueSampling = c.presenceAt, c.sampling
 	b.cueProof = c.proof
+	b.cueHeard = c.hubHeard
 	b.sentCls = c.cls
 	b.strictDrain = c.cfg.ClassAware && c.cfg.Strict
 	if c.cfg.ClassAware && c.cfg.Hold > defaultCueConfig().Hold {

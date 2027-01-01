@@ -220,6 +220,8 @@ type cue struct {
 	out            *pendingCue
 	reconnect      bool
 	outage         globalOutage
+	// rearmGlobal is a rearm still owed to the global side.
+	rearmGlobal bool
 	// readErr is set while the watcher cannot read inbox state. It shows in
 	// the reason beside, never instead of, the self-test reason.
 	readErr string
@@ -666,8 +668,15 @@ func (c *cue) tick(ctx context.Context) {
 	if c.fold > 0 && (c.lastCueAt.IsZero() || now.Sub(c.lastCueAt) >= c.cfg.Floor) {
 		c.takeAllHeld()
 	}
-	if c.rearm && c.openWaits == 0 {
-		c.rearm = false
+	// A wait that ended while the global side is unread rearms local mail alone:
+	// the kept global count may be mail the wait took. Its global half waits for
+	// a good read.
+	if unread != nil && c.rearm && c.openWaits == 0 {
+		c.rearm, c.rearmGlobal = false, true
+		c.fold = max(c.fold, unread.local)
+	}
+	if unread == nil && (c.rearm || c.rearmGlobal) && c.openWaits == 0 {
+		c.rearm, c.rearmGlobal = false, false
 		c.fold = max(c.fold, n)
 		// n covers everything waiting, held mail included, so none of it is
 		// cued again at its reply_by or the window's end.
@@ -869,11 +878,12 @@ func cueAckArg(raw json.RawMessage) string {
 // message by sequence, through the same paths inbox_summary uses.
 type busCueSource struct{ b *Bus }
 
-// count fails when a tier's state cannot be read, so the watcher skips that
-// tick: a tier left out would read as a drop and the next good read as an
-// arrival, one spurious cue. A hub not yet attached is left out, as in
-// remaining(). The same read marks the seat's pending tracker, so with the cue
-// on the age is sampled every poll.
+// count fails when the local state cannot be read, so the watcher skips that
+// tick. When only the global side cannot be read it returns a
+// globalUnreadError with the local count plus the last good global one, so
+// local mail is still cued and the global count is not read as a drop. A hub
+// never attached is left out unless an attach failed. The same read marks the
+// seat's pending tracker, so with the cue on the age is sampled every poll.
 func (s busCueSource) count(ctx context.Context) (uint64, error) {
 	// The tier read counts: it peeks first, so it is the read that meets the doubts. After a
 	// clean or full-limit peek it stores the slot, and the read below hits that entry and
@@ -884,6 +894,7 @@ func (s busCueSource) count(ctx context.Context) (uint64, error) {
 	if errors.As(err, &unread) {
 		// The last good global count stands, so mail already cued is not read
 		// as answered and then cued again when the hub returns.
+		unread.local = c.local
 		return c.local + s.b.cueGlobal.Load(), unread
 	}
 	if err != nil {
@@ -894,7 +905,7 @@ func (s busCueSource) count(ctx context.Context) (uint64, error) {
 		attached, attachErr := s.b.global != nil, s.b.globalErr
 		s.b.globalMu.Unlock()
 		if !attached && attachErr != nil {
-			return c.local, &globalUnreadError{attachErr}
+			return c.local, &globalUnreadError{err: attachErr, local: c.local}
 		}
 	}
 	global := leaveOutDropped(ctx, c)

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,9 +16,9 @@ import (
 )
 
 const (
-	// hubCallFloor and hubCallCap bound one hub call made on behalf of a wait:
-	// never so short that a healthy link reads as silent, never longer than the
-	// library's own request timeout.
+	// hubCallFloor and hubCallCap bound how long a wait stays on the hub
+	// question. The floor is not enough for every healthy link: an answer that
+	// comes after the wait gave up is kept for the next one (askHub).
 	hubCallFloor = time.Second
 	hubCallCap   = 5 * time.Second
 
@@ -50,12 +51,6 @@ func hubBudgetFrom(ctx context.Context) *hubBudget {
 	return h
 }
 
-// callContext bounds a hub call by what is left of the wait, inside the floor
-// and the cap.
-func (h *hubBudget) callContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, max(hubCallFloor, min(hubCallCap, time.Until(h.deadline))))
-}
-
 // hubSilent reports whether this wait asked the hub and got no answer. The hub
 // reads that follow a wait are left out then: they would only time out.
 func hubSilent(ctx context.Context) bool {
@@ -68,30 +63,131 @@ func hubSilent(ctx context.Context) bool {
 	return h.err != nil
 }
 
+// patience is how long this wait may stay on the hub question.
+func (h *hubBudget) patience() time.Duration {
+	return max(hubCallFloor, min(hubCallCap, time.Until(h.deadline)))
+}
+
+// hubAsk is one question to the hub about this session's durable, in flight or
+// answered.
+type hubAsk struct {
+	done      chan struct{}
+	err       error // read after done
+	abandoned bool  // a wait gave up on it; under globalTier.mu
+}
+
+// hubPending is the question in flight and an answer that came too late for the
+// wait that asked. Under globalTier.mu.
+type hubPending struct {
+	ask  *hubAsk
+	late bool
+	took time.Duration // how long the last answer took
+}
+
+// askHub puts the question, or joins the one in flight. The request only reads
+// consumer info, so a wait may stop listening to it: nothing is acked or
+// dropped. It runs to its own timeout, whatever the wait does.
+func (g *globalTier) askHub(durable string) *hubAsk {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.hub.ask != nil {
+		return g.hub.ask
+	}
+	a := &hubAsk{done: make(chan struct{})}
+	g.hub.ask = a
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), hubCallCap)
+		defer cancel()
+		start := time.Now()
+		_, err := g.js.Consumer(ctx, g.cfg.streamName(), durable)
+		took := time.Since(start)
+		// A hub that answers "no such consumer" has answered; the pull recreates it.
+		if errors.Is(err, jetstream.ErrConsumerNotFound) {
+			err = nil
+		}
+		g.mu.Lock()
+		a.err = err
+		g.hub.ask = nil
+		if err == nil {
+			g.hub.took = took
+		}
+		g.hub.late = a.abandoned && err == nil
+		g.mu.Unlock()
+		close(a.done)
+	}()
+	return a
+}
+
+// takeLate consumes an answer no wait has used. One wait gets it.
+func (g *globalTier) takeLate() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	late := g.hub.late
+	g.hub.late = false
+	return late
+}
+
 // check asks the hub about this session's durable before a wait pulls from it.
-// Nothing is pulled from a hub that does not answer, so nothing is acked or
-// dropped: the result is unknown and the wait says so.
+// Nothing is pulled from a hub that has not answered, so nothing is acked or
+// dropped: the result is unknown and the wait says so. A late answer lets this
+// wait, or the next one, pull.
 func (h *hubBudget) check(ctx context.Context, g *globalTier, durable string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.asked && h.err == nil {
+		return nil
+	}
+	if g.takeLate() {
+		h.asked, h.err = true, nil
+		g.setSilent("")
+		return nil
+	}
 	if h.asked {
 		return h.err
 	}
-	cctx, cancel := h.callContext(ctx)
-	defer cancel()
-	_, err := g.js.Consumer(cctx, g.cfg.streamName(), durable)
-	if ctx.Err() != nil {
+	a := g.askHub(durable)
+	t := time.NewTimer(h.patience())
+	defer t.Stop()
+	var err error
+	select {
+	case <-a.done:
+		err = a.err
+	case <-ctx.Done():
 		return ctx.Err() // a cancelled call says nothing about the hub
+	case <-t.C:
+		g.mu.Lock()
+		a.abandoned = true
+		g.mu.Unlock()
+		err = context.DeadlineExceeded
 	}
 	h.asked = true
-	// A hub that answers "no such consumer" has answered; the pull recreates it.
-	if err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
+	if err != nil {
 		h.err = fmt.Errorf("the hub did not answer about this session's global durable within this wait (%v), so this result does not show the global inbox is empty: %s", err, hubHint(g.cfg))
 		g.setSilent(h.err.Error())
 		return h.err
 	}
 	g.setSilent("")
 	return nil
+}
+
+// addHubNotes adds to a wait's warning what the hub reads could not see. with
+// says whether the result carries mail.
+func (b *Bus) addHubNotes(warn string, with bool) string {
+	b.globalMu.Lock()
+	g := b.global
+	b.globalMu.Unlock()
+	if g == nil {
+		return warn
+	}
+	for _, why := range []string{g.silentNote(), g.unheardNote()} {
+		if with {
+			why = strings.Replace(why, "this empty result", "this result", 1)
+		}
+		if !strings.Contains(warn, why) {
+			warn = joinWarn(warn, why)
+		}
+	}
+	return warn
 }
 
 func (g *globalTier) setSilent(why string) {
@@ -108,7 +204,10 @@ func (g *globalTier) silentNote() string {
 
 // globalUnreadError says that the local counts beside it are good and the
 // global side could not be read.
-type globalUnreadError struct{ err error }
+type globalUnreadError struct {
+	err   error
+	local uint64 // the local count alone
+}
 
 func (e *globalUnreadError) Error() string { return "global inbox unreadable: " + e.err.Error() }
 func (e *globalUnreadError) Unwrap() error { return e.err }
@@ -118,6 +217,14 @@ type globalOutage struct {
 	since    time.Time // the first failed read of this outage; zero when reads work
 	said     bool      // this outage has had its notice
 	lastSaid time.Time
+}
+
+// hubHeard ends the outage: a wait reached the hub, so a later notice must not
+// date from before it.
+func (c *cue) hubHeard() {
+	c.mu.Lock()
+	c.outage.since, c.outage.said = time.Time{}, false
+	c.mu.Unlock()
 }
 
 // noteGlobalRead records one tick's global read and returns the notice to send,
@@ -143,4 +250,32 @@ func (c *cue) noteGlobalRead(failed *globalUnreadError, now time.Time) map[strin
 		"content": "director cue: the global inbox could not be read since " + since + ", and global mail may be waiting. Call wait_for_message; its global_warning says whether the hub answers now.",
 		"meta":    map[string]any{"kind": globalUnreadKind, "since": since},
 	}
+}
+
+// hubSlow is the answer time past which a pull may not use FetchNoWait. The
+// client gives that request one second, while the hub still counts what it sent
+// as delivered: the mail is then held until the ack wait ends, and the next
+// short pull loses it the same way.
+const hubSlow = 500 * time.Millisecond
+
+// boundedPull is a consumer whose no-wait pull waits a bounded time, long
+// enough for a slow hub's reply to arrive.
+type boundedPull struct {
+	jetstream.Consumer
+	wait time.Duration
+}
+
+func (p boundedPull) FetchNoWait(n int) (jetstream.MessageBatch, error) {
+	return p.Consumer.Fetch(n, jetstream.FetchMaxWait(p.wait))
+}
+
+// drainCons is the consumer a drain pulls from.
+func (g *globalTier) drainCons() jetstream.Consumer {
+	g.mu.Lock()
+	took := g.hub.took
+	g.mu.Unlock()
+	if took < hubSlow {
+		return g.cons()
+	}
+	return boundedPull{g.cons(), min(hubCallCap, max(2*time.Second, 2*took))}
 }
