@@ -622,7 +622,8 @@ func (s *deafSeat) wait(t *testing.T, secs int) string {
 }
 
 // stalledHubSeat is a seat whose global tier is attached and whose link to the
-// hub then stops forwarding, so a question stays open until the test lets go.
+// hub then stops forwarding, so a question stays open until the test lets go or
+// the request ends by itself (hubCallCap, 5 s).
 func stalledHubSeat(t *testing.T, ctx context.Context) (*Bus, *globalTier, *linkProxy) {
 	t.Helper()
 	bus, _, link := proxiedSeat(t, ctx)
@@ -678,6 +679,18 @@ func TestLateHubAnswerIsKeptForOneWait(t *testing.T) {
 	}
 }
 
+// doneWatch is a context that reports the first look at its Done channel.
+type doneWatch struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{}
+}
+
+func (d *doneWatch) Done() <-chan struct{} {
+	d.once.Do(func() { close(d.waiting) })
+	return d.Context.Done()
+}
+
 // A wait that joins an abandoned question and hears the answer has used it.
 func TestHubAnswerTakenByAJoiningWaitIsNotKept(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -686,22 +699,33 @@ func TestHubAnswerTakenByAJoiningWaitIsNotKept(t *testing.T) {
 	if err := askWithin(ctx, bus, time.Second); err == nil {
 		t.Fatal("setup: the wait heard a hub behind a stalled link")
 	}
-	wctx := withHubBudget(ctx, 5*time.Second)
-	joined := make(chan error, 1)
+	g.mu.Lock()
+	first := g.hub.ask
+	g.mu.Unlock()
+	if first == nil {
+		t.Fatal("setup: the first wait left no question open")
+	}
+	watch := &doneWatch{Context: ctx, waiting: make(chan struct{})}
+	wctx := withHubBudget(watch, 5*time.Second)
+	second := make(chan error, 1)
 	go func() {
 		_, err := bus.globalReady(wctx)
-		joined <- err
+		second <- err
 	}()
-	// The second wait holds its budget's lock for as long as it is asking.
-	for h := hubBudgetFrom(wctx); h.mu.TryLock(); time.Sleep(time.Millisecond) {
-		asked := h.asked
-		h.mu.Unlock()
-		if asked {
-			break
-		}
+	// A wait looks at its context's Done only once it holds a question.
+	select {
+	case <-watch.waiting:
+	case <-ctx.Done():
+		t.Fatal("setup: the second wait never waited on a question")
+	}
+	g.mu.Lock()
+	same := g.hub.ask == first
+	g.mu.Unlock()
+	if !same {
+		t.Fatal("setup: the second wait is not on the first wait's question")
 	}
 	link.stall(false)
-	if err := <-joined; err != nil {
+	if err := <-second; err != nil {
 		t.Fatalf("setup: the joining wait: %v", err)
 	}
 	if _, ok := g.takeLate(); ok {

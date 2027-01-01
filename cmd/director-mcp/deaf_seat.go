@@ -110,7 +110,9 @@ func (g *globalTier) askHub(durable string) *hubAsk {
 			err = nil
 		}
 		g.mu.Lock()
-		// Wall clock: the monotonic one stops while a laptop sleeps.
+		// Wall clock: the monotonic one stops while a laptop sleeps. The price is
+		// that a clock set back can make an old answer pass as young, and then one
+		// wait pulls without asking the hub first.
 		a.err, a.at = err, time.Now().Round(0)
 		g.hub.ask = nil
 		if err == nil {
@@ -259,6 +261,11 @@ type globalOutage struct {
 // hubHeard ends the outage: a wait heard the hub at the given time, so a later
 // notice must not date from before it. An answer older than the last failed read
 // says nothing about the outage that read saw.
+//
+// Both times are wall clock, so a clock set back can misorder them: an older
+// answer then clears a later failure, or an outage that a later answer ended is
+// kept. Until the cue's next good read, a notice can then give a wrong start, or
+// one can be missing or extra.
 func (c *cue) hubHeard(at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
