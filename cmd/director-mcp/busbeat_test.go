@@ -30,7 +30,8 @@ type fakeMarvel struct {
 
 func newFakeMarvel(t *testing.T) *fakeMarvel {
 	t.Helper()
-	// a short path: unix socket paths are limited to about 104 bytes
+	// under TMPDIR: unix socket paths are limited to about 104 bytes, so a long
+	// TMPDIR fails the listen
 	dir, err := os.MkdirTemp("", "bb")
 	if err != nil {
 		t.Fatal(err)

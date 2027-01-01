@@ -1833,10 +1833,13 @@ func (b *Bus) receive(ctx context.Context, timeout time.Duration) (*Envelope, ui
 	}
 }
 
-// dropCancelledPull waits until the server has seen a cancelled pull's
-// unsubscribe. The client only buffers it, so a message published from another
-// connection right after the cancel could still go to the dead pull and wait
-// out AckWait before redelivery (aae-orc-72nq4).
+// dropCancelledPull shortens the window in which a cancelled pull can still take
+// a message: it waits until the local server has seen the pull's unsubscribe,
+// which the client only buffers (aae-orc-72nq4). It does not close the window.
+// On either tier, a message the server hands to the pull before it processes the
+// unsubscribe is dropped by the client with no ack or nak and comes again only
+// after AckWait, and a flush that fails or times out leaves the same gap. On the
+// global tier the unsubscribe must also reach the hub.
 func dropCancelledPull(nc *nats.Conn) {
 	_ = nc.FlushTimeout(time.Second) // a down link has no pull left to protect
 }
