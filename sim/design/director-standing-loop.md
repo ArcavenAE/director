@@ -143,7 +143,10 @@ It never:
 - types into any pane;
 - sends or acks anything on the bus, except the one INFORM a pass that
   `director-mcp notify` sends to `[loop] notify_to` when the overdue set changed
-  (ruling R1, stall-without-prompt.md);
+  (ruling R1, stall-without-prompt.md). Delivery is at least once. A changed
+  `notify_to` hears nothing until the set changes. Gaps are named only in a
+  message sent for another change, so a tick that cannot read a source and has
+  nothing else overdue sends nothing;
 - writes the Desk;
 - merges, relays, answers a card, files a ticket, or starts a session.
 
@@ -200,8 +203,8 @@ the profile today and no hook wiring). This design adds to it:
   `reviewer_identities` are lists of one-line strings for the tick's
   `reviewed_unmerged` step, and a `watch_repos` entry needs a `/` or a wildcard.
   `intakes_since` and `roster_since` are UTC times, such as
-  `2026-01-31T00:00:00Z`. `notify_to` is one `agent://`, `role://` or
-  `global://` address, where the tick's `notify` step sends.
+  `2026-01-31T00:00:00Z`. `notify_to` is one local `agent://` or `role://`
+  address, where the tick's `notify` step sends. A global address is refused.
   An unknown key is refused as `loop.<key>`.
 
 Five defaults today fit only the first install: the shipped idea roots, the

@@ -100,8 +100,8 @@ tick_interval and digest_max_age come from the profile's [loop] table (director-
 check); each must be a positive integer, otherwise the default applies and the profile step
 is a gap. Both fall back to the defaults when the profile has no [loop].
 
-notify runs `director-mcp notify` over the status the other steps wrote, with [loop] notify_to as
-its address. It sends at most one INFORM a pass, only when the overdue set changed (director ruling
+notify runs `director-mcp notify` over a snapshot of what the other steps found, notify-input.json,
+with [loop] notify_to, a local address, as its address. It sends at most one INFORM a pass, only when the overdue set changed (director ruling
 R1, sim/design/stall-without-prompt.md). A refused send, or no address, is a gap with the reason.
 
 Apart from that one INFORM it never sends or acks anything on the bus. It never types into a pane,
@@ -685,13 +685,15 @@ def run_digest(state, now, hours, steps):
         steps["digest"] = {"status": "gap", "reason": first_line(err) or first_line(out) or "dws digest failed (exit %s)" % rc}
 
 
-def run_notify(state, steps, to_values):
-    """director-mcp notify over the status just written: one INFORM when the overdue set changed."""
+def run_notify(state, steps, to_values, doc):
+    """director-mcp notify over its own snapshot of the status: one INFORM when the overdue set changed.
+    loop-status.json is written once, after this, so a reader never finds it without the notify step."""
     exe = shutil.which("director-mcp")
     if exe is None:
         steps["notify"] = {"status": "skipped", "reason": "director-mcp is not on PATH"}
         return
-    args = [exe, "notify", "--status", os.path.join(state, "loop-status.json")]
+    write_json(state, "notify-input.json", doc)
+    args = [exe, "notify", "--status", os.path.join(state, "notify-input.json")]
     if to_values:
         args += ["--to", to_values[0]]
     rc, out, err = run(args)
@@ -791,8 +793,7 @@ def main():
         doc["decided_not_built"] = seed
     if swaps is not None:
         doc["swap_back"] = swaps
-    write_json(state, "loop-status.json", doc)
-    run_notify(state, steps, lists["notify_to"])  # last: it reads what the other steps wrote
+    run_notify(state, steps, lists["notify_to"], doc)  # last: it reads what the other steps found
     write_json(state, "loop-status.json", doc)
     gaps = sum(1 for s in steps.values() if s["status"] == "gap")
     print("director-tick: %d steps, %d gaps, due: %s -> %s" % (
