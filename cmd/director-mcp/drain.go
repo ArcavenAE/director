@@ -194,7 +194,14 @@ func (g *globalTier) drainNoWait(ctx context.Context, n int, agentID, instance s
 		// go on to the mail behind them.
 		for {
 			before := g.forDrops.Load()
-			out, disc, err := pullNoWait(ctx, g.cons(), k, "global", g.handled, g.dropForeign)
+			out, disc, err := pullNoWait(ctx, g.cons(), k, "global", g.handled,
+				func(ctx context.Context, m jetstream.Msg, e *Envelope, seq uint64) bool {
+					g.setUnheard("") // a message dropped as another seat's still proves the pull
+					return g.dropForeign(ctx, m, e, seq)
+				})
+			if disc > 0 {
+				g.setUnheard("")
+			}
 			if len(out) == 0 && disc == 0 && err == nil && g.forDrops.Load() > before {
 				continue
 			}

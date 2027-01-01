@@ -345,17 +345,22 @@ func clusterOf(addr string) string {
 // seenClusterListCap bounds the list in a refusal, so one text stays readable.
 const seenClusterListCap = 20
 
+// absentClusterClause is what is known about a cluster with no presence row.
+const absentClusterClause = "there is no presence for that cluster, and the link to it may be down"
+
 // unknownClusterClause says, for a cluster nothing is registered under, only
 // what this director's ask ledger saw (cluster-address rulings O3, K6): never
 // "never", always "not seen ... since the record start", and always that
-// nothing was sent. With no view it keeps the older wording.
+// nothing was sent. Except where the record shows the cluster was seen, it says
+// there is no presence and that the link may be down, because an absent cluster
+// can be a moved host or a dropped link and not a wrong name (aae-orc-j5nco).
 func unknownClusterClause(cluster string, seen *seenView) string {
 	if seen == nil {
-		return "the cluster name is likely wrong"
+		return absentClusterClause
 	}
 	const sent = "nothing was sent"
 	if seen.err != nil {
-		return fmt.Sprintf("the ask ledger could not be read (%v), so whether this director has seen the cluster is NOT established; `marvel config` lists the cluster names; %s", seen.err, sent)
+		return fmt.Sprintf("%s; the ask ledger could not be read (%v), so whether this director has seen the cluster is NOT established; `marvel config` lists the cluster names; %s", absentClusterClause, seen.err, sent)
 	}
 	var start, last time.Time
 	known := map[string]bool{}
@@ -372,7 +377,7 @@ func unknownClusterClause(cluster string, seen *seenView) string {
 		}
 	}
 	if seen.state != seenLedger || len(known) == 0 {
-		return "this director keeps no record of the clusters it has seen, so the name may be wrong; `marvel config` lists the cluster names; " + sent
+		return absentClusterClause + "; this director keeps no record of the clusters it has seen; `marvel config` lists the cluster names; " + sent
 	}
 	if !last.IsZero() {
 		return fmt.Sprintf("this director last saw cluster %q at %s (%s ago), so the name is probably right and the cluster may be down; %s",
@@ -387,8 +392,8 @@ func unknownClusterClause(cluster string, seen *seenView) string {
 	if len(names) > seenClusterListCap {
 		list = strings.Join(names[:seenClusterListCap], ", ") + fmt.Sprintf(" and %d more", len(names)-seenClusterListCap)
 	}
-	return fmt.Sprintf("not seen by this director since %s (the start of its record); clusters seen by this director: %s; %s",
-		start.UTC().Format(time.RFC3339), list, sent)
+	return fmt.Sprintf("%s; not seen by this director since %s (the start of its record); clusters seen by this director: %s; %s",
+		absentClusterClause, start.UTC().Format(time.RFC3339), list, sent)
 }
 
 // readSeen reads the ask ledger's hub principals for the refusal text. It only
@@ -534,6 +539,10 @@ type globalTier struct {
 	acked   uint64
 	notice  string
 	checked time.Time // last time the durable's existence was confirmed
+	// unheard is why an empty pull does not show an empty inbox, from the last
+	// time the hub was asked; "" when there is no such reason. It stays across
+	// the polls between two asks, and a pulled message clears it.
+	unheard string
 
 	// lookup is a test seam for the hub lookup of the durable; nil in
 	// production (lookupConsumer).
@@ -937,20 +946,48 @@ func (g *globalTier) recheck(ctx context.Context, agentID, instance string) (boo
 	return g.restore(ctx, agentID, instance)
 }
 
-// lookupConsumer is the hub lookup of this session's durable.
-func (g *globalTier) lookupConsumer(ctx context.Context, durable string) error {
-	if g.lookup != nil {
-		return g.lookup(ctx, durable)
+// setUnheard records, or with "" clears, why an empty pull proves nothing.
+func (g *globalTier) setUnheard(why string) {
+	g.mu.Lock()
+	g.unheard = why
+	g.mu.Unlock()
+}
+
+func (g *globalTier) unheardNote() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.unheard
+}
+
+// untakenNote is for mail the hub counts as waiting right after a pull that got
+// none. A message that arrived in between reads the same, so it says to wait
+// again first.
+func untakenNote(pending uint64) string {
+	if pending == 0 {
+		return ""
 	}
-	_, err := g.js.Consumer(ctx, g.cfg.streamName(), durable)
-	return err
+	return fmt.Sprintf("%d message(s) waiting on the global inbox and this pull received none; wait again, and if it repeats, pulls are not reaching the hub or are refused, or this seat holds too many unacked messages", pending)
+}
+
+// lookupConsumer is the hub lookup of this session's durable. pending is what
+// the hub counts as not yet delivered to it.
+func (g *globalTier) lookupConsumer(ctx context.Context, durable string) (pending uint64, err error) {
+	if g.lookup != nil {
+		return 0, g.lookup(ctx, durable)
+	}
+	c, err := g.js.Consumer(ctx, g.cfg.streamName(), durable)
+	if err != nil {
+		return 0, err
+	}
+	return c.CachedInfo().NumPending, nil
 }
 
 // restore asks the hub whether this session's durable exists. When the hub
 // answers that it does not, the durable is recreated to resume after the last
 // acked sequence and a notice is queued for the caller, so the loss is
 // reported rather than absorbed (R-107). It returns true only when it
-// recreated the durable. A hub that cannot be asked changes nothing.
+// recreated the durable. A hub that cannot be asked, or that counts mail the
+// pull did not get, is recorded for the empty result to say (setUnheard).
 func (g *globalTier) restore(ctx context.Context, agentID, instance string) (bool, error) {
 	durable := globalDurable(agentID, instance)
 	// The window starts when the hub is asked, whatever it answers: a hub that
@@ -959,11 +996,15 @@ func (g *globalTier) restore(ctx context.Context, agentID, instance string) (boo
 	g.mu.Lock()
 	g.checked = time.Now()
 	g.mu.Unlock()
-	err := g.lookupConsumer(ctx, durable)
+	pending, err := g.lookupConsumer(ctx, durable)
 	if err == nil {
+		g.setUnheard(untakenNote(pending))
 		return false, nil
 	}
 	if !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		if ctx.Err() == nil { // a cancelled call says nothing about the hub
+			g.setUnheard(fmt.Sprintf("the hub did not answer about this session's global durable (%v), so this empty result does not show the global inbox is empty: %s", err, hubHint(g.cfg)))
+		}
 		return false, nil
 	}
 	// The recreate resumes after this session's own acks, seeded at attach
@@ -982,10 +1023,14 @@ func (g *globalTier) restore(ctx context.Context, agentID, instance string) (boo
 	if err != nil {
 		ferr := fmt.Errorf("the hub has lost this session's global durable %s and recreating it failed: %w (%s)", durable, err, hubHint(g.cfg))
 		g.dh.rebuildFailed(ferr)
+		if ctx.Err() == nil {
+			g.setUnheard(fmt.Sprintf("%v, so this empty result does not show the global inbox is empty", ferr))
+		}
 		return false, ferr
 	}
 	g.dh.rebuilt()
 	g.setConsumer(cons)
+	g.setUnheard("")
 	msg := fmt.Sprintf("the hub had lost this session's global durable %s; it was recreated", durable)
 	if resumed {
 		msg += fmt.Sprintf(" to resume after stream sequence %d, so mail already read does not replay and mail sent while it was missing is delivered", start-1)
@@ -1100,6 +1145,7 @@ func (g *globalTier) fetchOne(ctx context.Context, timeout time.Duration) (env *
 		}
 		skipped := false
 		for m := range msgs.Messages() {
+			g.setUnheard("") // whatever becomes of it, the pull worked
 			if ctx.Err() != nil {
 				_ = m.Nak()
 				return nil, 0, false, ctx.Err()
@@ -1139,6 +1185,9 @@ func (g *globalTier) fetchOne(ctx context.Context, timeout time.Duration) (env *
 				return &e, seq, false, nil
 			}
 			skipped = true
+		}
+		if ctx.Err() != nil {
+			dropCancelledPull(g.js.Conn())
 		}
 		if err := fetchErr(ctx, msgs.Error()); err != nil {
 			return nil, 0, false, err

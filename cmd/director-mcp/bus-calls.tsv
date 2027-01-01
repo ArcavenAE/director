@@ -102,6 +102,7 @@ consumerCounts	JetStream.ListStreams	1	every hub stream (admin listing)
 drop	Msg.Ack	1	AGENT_INBOX
 drop	Msg.NakWithDelay	1	AGENT_INBOX
 expiryWatch.checkFrom	Consumer.Info	1	AGENT_INBOX, GLOBAL_TO_<own>
+dropCancelledPull	Conn.FlushTimeout	1	no stream (flushes a cancelled pull's unsubscribe to the server)
 fetchBy	Consumer.Fetch	2	AGENT_INBOX, GLOBAL_TO_<own>
 finishAdvance	Consumer.Info	1	GLOBAL_TO_<own>
 globalTier.countWaiting	Consumer.Info	1	GLOBAL_TO_<own>
@@ -111,6 +112,7 @@ globalTier.dropForeignWith	Msg.DoubleAck	1	GLOBAL_TO_<own>
 globalTier.earlierPointOf	Consumer.Info	1	GLOBAL_TO_<own>
 globalTier.earlierPointOf	JetStream.Consumer	1	GLOBAL_TO_<own>
 globalTier.ensureConsumer	JetStream.Consumer	1	GLOBAL_TO_<own>
+globalTier.fetchOne	JetStream.Conn	1	no stream (the connection the cancelled pull's unsubscribe is flushed on)
 globalTier.fetchOne	Msg.Ack	1	GLOBAL_TO_<own>
 globalTier.fetchOne	Msg.Nak	1	GLOBAL_TO_<own>
 globalTier.fetchOne	Msg.Term	1	GLOBAL_TO_<own>
@@ -169,6 +171,7 @@ preflightGlobal	JetStream.KeyValue	1	bucket GLOBAL_PRESENCE
 preflightGlobal	JetStream.Stream	1	GLOBAL_TO_<own>
 preflightGlobalWaiting	Conn.IsConnected	2	no stream (local connection state during the hub wait)
 preflightGlobalWaiting	Conn.StatusChanged	1	no stream (watches for the local connection being lost)
+requestUnanswered	Conn.IsConnected	1	no stream (tells a lost connection from a refused lookup in the preflight)
 pullNoWait	Consumer.FetchNoWait	1	AGENT_INBOX, GLOBAL_TO_<own>
 pullNoWait	Msg.DoubleAck	1	AGENT_INBOX, GLOBAL_TO_<own>
 pullNoWait	Msg.Term	1	AGENT_INBOX, GLOBAL_TO_<own>

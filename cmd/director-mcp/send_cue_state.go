@@ -81,7 +81,7 @@ func (b *Bus) recipientCueFields(ctx context.Context, addr, workspace string) ma
 		out["recipient_oldest_pending_s"] = int64(age)
 	}
 	if cueStatesThatDoNotWake[state] {
-		out["recipient_warning"] = fmt.Sprintf("the recipient's cue is %s, so this message may sit unread until the seat polls; list_roster shows its cue state and pending age", state)
+		out["recipient_warning"] = fmt.Sprintf("the recipient's cue is %s, so this message may sit unread until the seat polls; list_roster shows its cue state, and with full: true its pending age", state)
 	}
 	return out
 }

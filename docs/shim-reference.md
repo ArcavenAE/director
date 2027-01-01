@@ -58,9 +58,9 @@ two are required. The role is one of exactly two words.
 | `DIRECTOR_GLOBAL_DOMAIN` | the hub's JetStream domain, reached over the local broker's leaf link (for example `global`) |
 | `DIRECTOR_CLUSTER` | this cluster's subject token (for example `kinu`, `mokuzai`) |
 | `DIRECTOR_GLOBAL_ROLE` | `supervisor` or `director` |
-| `DIRECTOR_FOR_FILTER` | optional, default off. `1` makes the shim ack and log, not deliver, a global message whose first line is `FOR <seat>` and whose every named seat provably belongs to another team. Any doubt delivers: no FOR line, an unparsed line, an unknown name, a stale presence row, an unreadable roster |
+| `DIRECTOR_FOR_FILTER` | optional, default off. `1` makes the shim ack and log, not deliver, a global message whose first line is `FOR <seat>` and whose every named seat provably belongs to another team. Any doubt delivers: no FOR line, an unparsed line, an unknown name, a stale presence row, an unreadable roster. A FOR line further down the body counts only when it names this seat by its agent id, the id without the generation and replica suffix, or the id of another generation of the same replica, older or newer. A name with a generation and no replica number (`operator-g2`) matches every replica, and for a stand-in seat the stood-in team's ids in its own role count, live or gone. Such a message is delivered, and a role or team name on a later line does not count |
 | `DIRECTOR_START` | optional, default `inherit` (the start rules the shim applies today). `head` starts a new durable after the stream's last message, `after:<seq>` after that stream sequence, `since:<RFC3339>` at the first message at or after that time, `all` at the first message the stream holds. Read only when a durable is created, and it never moves one that exists. It applies to the global durable and to the local own and role durables, not to the inherit durable or to a rebuild after the broker lost a durable. `after:<seq>` is a sequence in each tier's own stream. A value that does not parse is logged and read as `inherit` |
-| `DIRECTOR_STANDS_IN_FOR` | optional, default unset. One team name, for a mirror seat that stands in for a swapped-out team (for example `cue` on a `cue-ent` supervisor). With it set and the FOR filter on, the seat also answers to the stood-in team's names for its own role (`<team>-<role>`, `role://<team>/<role>`, and the ids of that team's seats in that role), so mail the hub fans out for the replaced seat is delivered and not dropped. It does not subscribe to anything new: per-id local mail to the replaced seat is not read, and replies go out under this seat's own identity. A value that is not one team name, or that equals the seat's own team, is logged with its reason and ignored. Both presence rows carry `stands_in_for` while it is set. A FOR line that names a seat of the stood-in team by its id matches this seat only while that seat's roster row is live; once the row expires, the mail still delivers, by doubt. Unset, nothing changes |
+| `DIRECTOR_STANDS_IN_FOR` | optional, default unset. One team name, for a mirror seat that stands in for a swapped-out team (for example `cue` on a `cue-ent` supervisor). With it set and the FOR filter on, the seat also answers to the stood-in team's names for its own role (`<team>-<role>`, `role://<team>/<role>`, and the ids of that team's seats in that role), so mail the hub fans out for the replaced seat is delivered and not dropped. It does not subscribe to anything new: per-id local mail to the replaced seat is not read, and replies go out under this seat's own identity. A value that is not one team name, or that equals the seat's own team, is logged with its reason and ignored. Both presence rows carry `stands_in_for` while it is set. A FOR line that names a seat of the stood-in team by its id, in this seat's own role, matches this seat whether that seat's roster row is live or gone. Unset, nothing changes |
 | `DIRECTOR_PREFLIGHT_HUB_WAIT` | optional, default `10m`, a Go duration. Read by `--preflight` when the global tier is on: how long it waits for a hub that does not answer before it refuses. `0` makes one attempt and refuses at once. A value that does not parse, or is negative, is reported and read as the default. A local broker that drops during the wait gets 5s to come back before the preflight refuses |
 
 With `DIRECTOR_GLOBAL_DOMAIN` unset the global tier is off, which is correct for
@@ -401,6 +401,25 @@ success. See "Refusal records" below.
 |---|---|---|
 | `timeout_seconds` | 30 (max 120) | how long to block when nothing is already waiting |
 | `max` | 1 (max 50) | most messages to return in one call |
+| `full` | false | return every envelope field |
+
+By default the result is lean. A message carries `message_id`, `performative`,
+`sent_at`, `content.data`, `sender.agent_id` and `sender.role`; `content.refs`,
+`in_reply_to`, `wake` and `reply_by` when set; `content.type` when it is not
+`text`; `sender.workspace` when it differs from the reader's; and
+`recipient.address` when it is not the reader's own, which includes a
+predecessor's on inherited mail.
+
+Beside it, an absent `tier` means local (handled mode always names it), and
+`sequence`, `count` and `order` are left out. With `max` above 1, when messages
+are returned, an absent `remaining` means every polled inbox is at zero; a
+single wait never reports it. In a batch, an absent `proposed_tier` means
+routine or not classified; a single wait never carries it. The other keys are the
+same in both forms. Ask for `full: true` on the first read: a wait consumes the
+mail, so a second call does not return it.
+
+A batch is listed oldest first within a tier, local before global; the list order
+is not a delivery priority.
 
 One wait at a time per session; a second open wait is refused and reads nothing.
 
@@ -423,7 +442,11 @@ the global inbox: global mode is off, or no read of it succeeded, and
 only, because that call stops at the first message. Returned mail (below) lists
 none. A listed tier means a read of it returned mail or came back empty without
 an error, not that the hub answered: across a leaf link an unanswered pull also
-looks empty.
+looks empty. So after an empty global pull the shim asks the hub about the
+session's durable, at most once per 30 seconds. When the hub does not answer,
+cannot recreate a lost durable, or counts mail waiting that the pull did not
+get, `global_warning` says so, and `note` reads "no message within the window;
+not a clean silence, see global_warning".
 
 An empty poll also carries `expired_unread` when the local inbox stream has aged
 past this seat's position: mail for the seat inside that gap may have expired
@@ -655,7 +678,38 @@ sequences may include them. An undecodable message is counted in
 
 ### `list_roster`
 
-No arguments. Result:
+| Argument | Default | Meaning |
+|---|---|---|
+| `full` | false | return every field of every row |
+
+By default each row is one line: address, role, state, then a word for each of
+these that applies. A row that is not fresh reads `stale` in place of its state.
+
+| Word | Meaning |
+|---|---|
+| `no-durable` | mail sent to the seat has no reader |
+| `durable-unknown` | the durable could not be looked up |
+| `unread` | mail is waiting |
+| `no-cue` | the seat polls and publishes no cue, so a message will not wake it |
+| `cue=<state>` | the cue is in a state that will not wake the seat |
+| `pending-age-over` | the oldest waiting message is over the age bound |
+| `age-unreported` | the row does not report that age |
+| `id=<agent>` | on a global supervisor or director row, the seat behind the address |
+| `cluster=<name>` | on any other global row, its cluster |
+| `ws=<name>` | another workspace; with no `ws=` the row is in the reader's own |
+
+These words apply to local and global rows alike. On a row that reads
+`durable-unknown`, a missing `unread` proves nothing, because no count was read.
+A global row of another cluster reads that way when the credential may not read
+that cluster's consumers.
+
+```json
+{ "count": 2, "present": [
+  "agent://ops/operator operator busy",
+  "agent://ops/ops-builder-g1-1 builder stale no-durable" ] }
+```
+
+Result with `full: true`:
 
 ```json
 {

@@ -520,17 +520,11 @@ if [[ "$GROLE" == supervisor && -z "$GLOBAL_ADDR" ]] && global_tier_connected; t
   echo "cast-launch: WARNING: the global tier is connected on this host (the local broker reports a leaf remote up), but this $WROLE cast carries no global levers (DIRECTOR_GLOBAL_DOMAIN, DIRECTOR_CLUSTER), so it holds no global address and mail to its global://<cluster>/supervisor address will wait unread. Set both on the marvel daemon and recast; casting anyway (director#180). This check reads the local broker's monitor port: a monitor port closed, a timeout or an unreadable reply reads as not connected and gives no warning." >&2
   startup_note="Note from the launcher: the global tier is connected on this host, but you were cast with no global levers, so you hold no global address. Tell the operator through the director so you can be recast with DIRECTOR_GLOBAL_DOMAIN and DIRECTOR_CLUSTER set (director#180)."
 fi
-# A supervisor that does hold a global address proves its reach once at
-# startup. It is a duty, not a gate on routing. DIRECTOR_PEER_CLUSTER names
-# another cluster whose supervisor answers the test; without one, the test
-# goes to the director seat. Either way the result is reported to the director.
+# A supervisor that does hold a global address sends no reach test at startup:
+# its first real message is the test. One wait keeps a broken bus visible. It
+# is a duty, not a gate on routing.
 if [[ "$GROLE" == supervisor && -n "$GLOBAL_ADDR" ]]; then
-  peer="${DIRECTOR_PEER_CLUSTER:-}"
-  if [[ -n "$peer" && ! "$peer" =~ ^[A-Za-z0-9_-]+$ ]]; then
-    refuse "cast-launch: refusing DIRECTOR_PEER_CLUSTER '$peer'; the class is [A-Za-z0-9_-] (R-76)"
-  fi
-  if [[ -n "$peer" && "$peer" != "$DIRECTOR_CLUSTER" ]]; then reach="global://$peer/supervisor"; else reach="global://director"; fi
-  startup_note="After the ruling 84 echo, as a startup duty: send one reach test to $reach, note whether an ack came back and how long it took, and report both to global://director. It is a check, not a gate: route as usual whatever it shows (director#180)."
+  startup_note="After the ruling 84 echo, as a startup duty: call wait_for_message once. An error from it, or a global_warning that the global inbox could not be read, is a reach failure: report it on this cluster and to the director by any path you have. Send no reach test (director#180)."
 fi
 
 mcp_json="$(printf '{"mcpServers":{"director":{"command":"%s","env":{"DIRECTOR_AGENT_ID":"%s","DIRECTOR_ROLE":"%s","DIRECTOR_TEAM":"%s","DIRECTOR_WORKSPACE":"%s","NATS_URL":"%s"%s%s%s}}}}' \

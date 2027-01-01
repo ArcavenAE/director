@@ -101,12 +101,16 @@ func TestForFilterReadsEveryLeadingForLine(t *testing.T) {
 	}
 }
 
-// Guard: a FOR line after a non-FOR line is still not read.
-func TestForFilterForLineAfterTextIsNotRead(t *testing.T) {
+// Guard: a FOR line after a non-FOR line counts only for this seat's own full
+// name (aae-orc-luhl3); its other names are not read there.
+func TestForFilterForLineAfterTextReadsOnlyTheOwnName(t *testing.T) {
 	f := forTestFilter(forTestRows(), nil)
 	f.agentID, f.team, f.role = "beta-supervisor-g1-0", "beta", "supervisor"
-	if !forDrop(t, f, "FOR alpha-supervisor\nhello\nFOR beta-supervisor") {
-		t.Fatal("a FOR line after other text was read")
+	if !forDrop(t, f, "FOR alpha-supervisor\nhello\nFOR role://beta/supervisor") {
+		t.Fatal("a later FOR line naming this seat only by its role was read")
+	}
+	if forDrop(t, f, "FOR alpha-supervisor\nhello\nFOR beta-supervisor") {
+		t.Fatal("a later FOR line naming this seat by its own name was not read")
 	}
 }
 

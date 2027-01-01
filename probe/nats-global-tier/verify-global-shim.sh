@@ -201,7 +201,7 @@ else
 fi
 
 # 7. The roster merges both tiers with a tier column.
-roster="$(call 3 list_roster '{}' | text_of)"
+roster="$(call 3 list_roster '{"full":true}' | text_of)"
 lt="$(jq '[.present[] | select(.tier=="local")] | length' <<<"$roster")"
 gt="$(jq '[.present[] | select(.tier=="global")] | length' <<<"$roster")"
 [[ "$lt" -ge 1 && "$gt" -ge 1 ]] \
@@ -260,7 +260,7 @@ hub_publish "global.$CLUSTER.supervisor.inbox" "$(jq -nc --arg n "$NONCE" --arg 
   "inbound envelope, test 11" || true
 got=""
 for _ in 1 2 3 4 5 6; do
-  out="$(RPC_TIMEOUT=40 call 7 wait_for_message '{"timeout_seconds":20}' | text_of)"
+  out="$(RPC_TIMEOUT=40 call 7 wait_for_message '{"timeout_seconds":20,"full":true}' | text_of)"
   if [[ "$(jq -r '.message.message_id // ""' <<<"$out")" == "$NONCE" ]]; then got="$out"; break; fi
 done
 if [[ -n "$got" ]] && [[ "$(jq -r .tier <<<"$got")" == "global" ]]; then
@@ -293,7 +293,7 @@ resp="$(call 9 send_message "$(jq -nc --arg t "$TEAM" --arg a "$AGENT" '{to:("ag
 self_id="$(text_of <<<"$resp" | jq -r .message_id)"
 got=""
 for _ in 1 2 3 4 5 6; do
-  out="$(RPC_TIMEOUT=40 call 10 wait_for_message '{"timeout_seconds":20}' | text_of)"
+  out="$(RPC_TIMEOUT=40 call 10 wait_for_message '{"timeout_seconds":20,"full":true}' | text_of)"
   if [[ "$(jq -r '.message.message_id // ""' <<<"$out")" == "$self_id" ]]; then got="$out"; break; fi
 done
 [[ -n "$got" && "$(jq -r .tier <<<"$got")" == "local" ]] \
