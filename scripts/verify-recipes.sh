@@ -258,8 +258,9 @@ shipped_is scope && ok "the shipped recipe declares scope, a required string" ||
 # any recipe with [preflight].
 shipped_is preflight && ok "the shipped recipe's preflight checks the seat's own login" || bad "the shipped recipe's preflight checks the seat's own login"
 floor=0.1.0-alpha.20270101.063424.a2c45cc
-got_floor="$("$PY" -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb")).get("requires_marvel",""))' "$LIB/company.toml")"
-[[ "$got_floor" == "$floor" ]] && ok "the shipped requires_marvel is the first build that runs a recipe's check" || bad "the shipped requires_marvel is the first build that runs a recipe's check (got '$got_floor', want $floor)"
+# compared in python: $(...) would drop a trailing newline inside the value
+got_floor="$("$PY" -c 'import sys,tomllib; print(repr(tomllib.load(open(sys.argv[1],"rb")).get("requires_marvel","")))' "$LIB/company.toml")"
+[[ "$got_floor" == "'$floor'" ]] && ok "the shipped requires_marvel is the first build that runs a recipe's check" || bad "the shipped requires_marvel is the first build that runs a recipe's check (got '$got_floor', want $floor)"
 
 echo
 echo "$pass passed, $fail failed"

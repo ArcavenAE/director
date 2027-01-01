@@ -26,9 +26,11 @@ DIRECTOR_ROLE = "{role}"
 command = "tool:director-mcp"
 strict = true
 
+# --own-login checks the seat's own bus login, so a pass on another login is not
+# read as this seat's.
 # No timeout: the default and the ceiling are marvel's, filled from per-host measurement.
 [preflight]
-command = ["tool:director-mcp", "--preflight"]
+command = ["tool:director-mcp", "--preflight", "--own-login"]
 
 [when.cue]
 env = { DIRECTOR_CUE = "1" }
