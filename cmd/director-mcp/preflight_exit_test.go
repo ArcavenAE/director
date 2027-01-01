@@ -65,8 +65,8 @@ func TestPreflightOwnLogin(t *testing.T) {
 	notChecked := func(t *testing.T, env []string) {
 		t.Helper()
 		code, out := pfRun(t, bin, env, "--preflight", "--own-login")
-		if code == 0 || code == exitTempfail || !strings.Contains(out, "login not checked") {
-			t.Errorf("exit %d, want a refusal that is not %d and says login not checked:\n%s", code, exitTempfail, out)
+		if code != 2 || !strings.Contains(out, "login not checked") {
+			t.Errorf("exit %d, want 2 and login not checked:\n%s", code, out)
 		}
 		if strings.Contains(out, "shared-secret") || strings.Contains(out, "url-secret") {
 			t.Errorf("a password is in the output:\n%s", out)
