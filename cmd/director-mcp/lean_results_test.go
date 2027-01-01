@@ -175,9 +175,8 @@ func TestLeanBatchKeepsEveryKeptFieldAndIsTheDefault(t *testing.T) {
 		want = append(want, wantLeanItem(it.(map[string]any), "w"))
 	}
 	sameJSON(t, "lean batch messages keep the kept fields and drop the rest", lean[0]["messages"], want)
-	sameJSON(t, "order on the first result", lean[0]["order"], full[0]["order"])
 	sameJSON(t, "polled", lean[0]["polled"], full[0]["polled"])
-	for _, k := range []string{"count", "remaining"} {
+	for _, k := range []string{"count", "remaining", "order"} {
 		if v, ok := lean[0][k]; ok {
 			t.Errorf("lean batch carries %s = %v, which says nothing here", k, v)
 		}
@@ -245,7 +244,7 @@ func TestLeanRosterIsAQuarterAndNeverShowsAStaleRowAsLive(t *testing.T) {
 	put := func(id string, age time.Duration) {
 		putPresence(t, r.ctx, r.bus, "presence.ops."+id+".01EXAMPLE"+id, map[string]any{
 			"agent_id": id, "team": "ops", "workspace": "w", "role": "reviewer", "instance": "01EXAMPLE" + id,
-			"pid": 4242, "state": "idle", "ts": time.Now().Add(-age).UTC().Format(time.RFC3339), "rev": "000000000000",
+			"pid": 4242, "state": "idle", "oldest_pending_s": 0, "ts": time.Now().Add(-age).UTC().Format(time.RFC3339), "rev": "000000000000",
 		})
 	}
 	put("ops-reviewer-g1-1", 0)         // live row, no durable
@@ -279,5 +278,152 @@ func TestLeanRosterIsAQuarterAndNeverShowsAStaleRowAsLive(t *testing.T) {
 	t.Logf("roster of 4: full %d chars, lean %d chars (%.1f%% of full)", len(fullText), len(leanText), 100*float64(len(leanText))/float64(len(fullText)))
 	if 4*len(leanText) > len(fullText) {
 		t.Errorf("the lean roster is %d chars, over a quarter of the full %d", len(leanText), len(fullText))
+	}
+}
+
+// A row says a word for each way its seat can miss mail, and only then.
+func TestLeanRosterNamesASeatThatWillNotWake(t *testing.T) {
+	r := newPipeRig(t, false)
+	put := func(id string, extra map[string]any) {
+		rec := map[string]any{
+			"agent_id": id, "team": "ops", "workspace": "w", "role": "builder", "instance": "01EXAMPLE" + id,
+			"state": "idle", "ts": time.Now().UTC().Format(time.RFC3339), "oldest_pending_s": 0,
+		}
+		for k, v := range extra {
+			if v == nil {
+				delete(rec, k)
+				continue
+			}
+			rec[k] = v
+		}
+		putPresence(t, r.ctx, r.bus, "presence.ops."+id+".01EXAMPLE"+id, rec)
+	}
+	put("seat-nocue", map[string]any{"polled_at": "2026-01-02T03:04:05Z"})
+	put("seat-off", map[string]any{"cue": "off"})
+	put("seat-stalled", map[string]any{"cue": "stalled"})
+	put("seat-live", map[string]any{"cue": "live"})
+	put("seat-old-mail", map[string]any{"oldest_pending_s": 100000})
+	put("seat-no-age", map[string]any{"oldest_pending_s": nil})
+
+	_, lean := leanCall(t, r, 1, "list_roster", map[string]any{})
+	rows := map[string]string{}
+	list, _ := lean["present"].([]any)
+	for _, v := range list {
+		line, _ := v.(string)
+		addr, rest, _ := strings.Cut(line, " ")
+		rows[addr] = rest
+	}
+	for id, want := range map[string]string{
+		"seat-nocue":    "builder idle no-durable no-cue",
+		"seat-off":      "builder idle no-durable cue=off",
+		"seat-stalled":  "builder idle no-durable cue=stalled",
+		"seat-live":     "builder idle no-durable",
+		"seat-old-mail": "builder idle no-durable pending-age-over",
+		"seat-no-age":   "builder idle no-durable age-unreported",
+	} {
+		if got := rows["agent://ops/"+id]; got != want {
+			t.Errorf("row %s = %q, want %q", id, got, want)
+		}
+	}
+}
+
+// Returned mail polls no inbox, so a tier whose count failed must not be read
+// from an empty polled list as nothing waiting.
+func TestLeanKeepsRemainingWhenNoInboxWasPolled(t *testing.T) {
+	m := map[string]any{"remaining": map[string]any{"local": json.Number("0")}, "polled": []any{}}
+	if nothingRemains(m) {
+		t.Errorf("remaining %v with polled empty was read as nothing left; the global count may have failed", m["remaining"])
+	}
+}
+
+// A seat's own address is left out. Another one, as on mail taken over from a
+// predecessor, stays, and so does a content type that is not text.
+func TestLeanKeepsAnotherSeatsAddressAndAContentType(t *testing.T) {
+	r := newPipeRig(t, false)
+	inherited := fixedEnvelope("01FIXED0000000000000000011", "REQUEST", "agent://ops/predecessor", 40)
+	task := fixedEnvelope("01FIXED0000000000000000012", "REQUEST", "agent://ops/operator", 40)
+	task.Content.Type = "task"
+	publishEnvelope(t, r, r.js, r.inbox, inherited)
+	publishEnvelope(t, r, r.js, r.inbox, task)
+	_, lean := leanCall(t, r, 1, "wait_for_message", map[string]any{"max": 5, "timeout_seconds": 1})
+	items, _ := lean["messages"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("want 2 messages, got %v", lean)
+	}
+	msg := func(i int) map[string]any { return items[i].(map[string]any)["message"].(map[string]any) }
+	sameJSON(t, "another seat's address is kept", msg(0)["recipient"], map[string]any{"address": "agent://ops/predecessor"})
+	sameJSON(t, "the reader's own address is dropped", msg(1)["recipient"], nil)
+	sameJSON(t, "a content type that is not text is kept", msg(1)["content"].(map[string]any)["type"], "task")
+}
+
+// The sentences a seat reads say what the short form does.
+func TestLeanWordingSaysWhatTheShortFormDoes(t *testing.T) {
+	desc := map[string]string{}
+	for _, d := range toolCatalog(nil, false) {
+		raw, _ := json.Marshal(d)
+		desc[d.Name] = string(raw)
+	}
+	for _, want := range []string{"id=", "cluster=", "ws=", "no-cue", "cue=", "pending-age-over", "age-unreported"} {
+		if !strings.Contains(desc["list_roster"], want) {
+			t.Errorf("the list_roster description does not name %q", want)
+		}
+	}
+	if !strings.Contains(desc["wait_for_message"], "not a delivery priority") {
+		t.Errorf("the wait_for_message description does not say how a batch is ordered")
+	}
+
+	r := newPipeRig(t, false)
+	putPresence(t, r.ctx, r.bus, "presence.ops.deaf.01EXAMPLEdeaf", map[string]any{
+		"agent_id": "deaf", "team": "ops", "workspace": "w", "instance": "01EXAMPLEdeaf",
+		"state": "idle", "ts": time.Now().UTC().Format(time.RFC3339), "cue": "stalled",
+	})
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{"to":"agent://ops/deaf","workspace":"w","cold":true,"performative":"INFORM","text":"x"}}}`)
+	if text := toolText(t, r.next(10*time.Second)); !strings.Contains(text, "full: true") {
+		t.Errorf("the send warning does not say the roster needs full: true for the pending age: %s", text)
+	}
+}
+
+// Guard: a batch smaller than what waits keeps the count of what is left.
+func TestLeanKeepsRemainingAboveZero(t *testing.T) {
+	r := newPipeRig(t, false)
+	publishLocal(t, r, 3)
+	_, lean := leanCall(t, r, 1, "wait_for_message", map[string]any{"max": 2, "timeout_seconds": 1})
+	sameJSON(t, "remaining", lean["remaining"], map[string]any{"local": float64(1)})
+}
+
+// Guard: handled mode keeps the tier mark_handled takes, returned and inherited
+// mail keeps what says so, and a global row is addressed by cluster and role.
+func TestLeanGuardsHandledReturnedInheritedAndGlobalRows(t *testing.T) {
+	item := func() map[string]any {
+		return map[string]any{"tier": "local", "sequence": json.Number("7"), "inherited_from": "predecessor",
+			"message": map[string]any{"message_id": "m1"}}
+	}
+	m := item()
+	leanWait{self: "w", handled: true}.result(m)
+	if m["tier"] != "local" || m["inherited_from"] != "predecessor" {
+		t.Errorf("handled mode result = %v, want tier and inherited_from kept", m)
+	}
+	r := newPipeRig(t, false)
+	items := []drained{{Env: fixedEnvelope("01FIXED0000000000000000013", "INFORM", "agent://ops/operator", 20), Tier: "local", Seq: 1}}
+	for _, max := range []int{1, 5} {
+		res := returnedResult(r.ctx, r.bus, waitArgs{Max: max}, items)
+		out, _ := r.s.leanResult("wait_for_message", json.RawMessage(`{}`), res).(map[string]any)
+		if out["returned"] == nil || out["returned_note"] == nil {
+			t.Errorf("returned mail with max %d lost what says it is returned: %v", max, out)
+		}
+	}
+	now := time.Now()
+	row := func(role, cluster string) map[string]any {
+		return map[string]any{"tier": "global", "agent_id": "x-g1-0", "team": "x", "workspace": "w", "role": role,
+			"cluster": cluster, "state": "idle", "ts": now.UTC().Format(time.RFC3339)}
+	}
+	for want, got := range map[string]string{
+		"global://c1/supervisor supervisor idle id=x-g1-0": rosterLine(row("supervisor", "c1"), "w", now),
+		"global://director director idle id=x-g1-0":        rosterLine(row("director", ""), "w", now),
+		"agent://x/x-g1-0 builder idle cluster=c1":         rosterLine(row("builder", "c1"), "w", now),
+	} {
+		if got != want {
+			t.Errorf("global row = %q, want %q", got, want)
+		}
 	}
 }
