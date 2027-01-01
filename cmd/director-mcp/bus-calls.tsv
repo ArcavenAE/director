@@ -157,6 +157,7 @@ lookFetch	JetStream.Stream	1	AGENT_INBOX
 lookFetch	Stream.Consumer	1	AGENT_INBOX
 lookFetch	Stream.ConsumerNames	1	AGENT_INBOX
 lookFetch	Stream.GetMsg	1	AGENT_INBOX
+notifySend	JetStream.KeyValue	1	bucket AGENT_STATE
 ownSubjectFloor	JetStream.Stream	1	AGENT_INBOX
 ownSubjectFloor	Stream.GetMsg	1	AGENT_INBOX
 ownSubjectFloor	Stream.ListConsumers	1	AGENT_INBOX

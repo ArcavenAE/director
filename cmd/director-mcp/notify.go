@@ -279,7 +279,7 @@ func notifySend(ctx context.Context, url, to, body string) (string, error) {
 		return "", err
 	}
 	ring := &violationRing{}
-	nc, js, err := dialRing(url, se.self, ring)
+	nc, js, err := dialConn(url, se.self, ring, false) // a CLI: it leaves on a refused credential
 	if err != nil {
 		return "", fmt.Errorf("connect %s: %s", brokerAddress(url), connectReason(err, url))
 	}
