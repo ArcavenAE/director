@@ -416,6 +416,15 @@ for shape in '[]' 'null'; do
   check "26b sessions $shape are quiet" eval '[[ $rc == 0 ]] && grep -q "get sessions" "$FIX/calls" && ! grep -q "^- GAP" "$root/out"'
 done
 
+# 26c. a field that is not text makes the cluster unread, and does not end the run
+for bad in '"Team":null,"Role":"builder","Name":"x","Workspace":"w1","Runtime":{"Name":"claude"}' \
+  '"Team":"red","Role":"builder","Name":"x","Workspace":"w1","Runtime":{"Name":"claude","Env":{"CLAUDE_CONFIG_DIR":7}}'; do
+  swapped; printf '[{%s}]' "$bad" >"$FIX/sessions.north"
+  ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+  run
+  check "26c $bad is a GAP" eval '[[ $rc == 0 ]] && grep -q "^- GAP cluster north: sessions not read" "$root/out"'
+done
+
 # 27. two folders that differ only in punctuation get two files
 world
 row north red builder claude "~/.claude-acct/a_b"
