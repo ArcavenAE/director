@@ -1762,6 +1762,9 @@ func (b *Bus) receiveOn(ctx context.Context, role bool, timeout time.Duration) (
 			}
 			skipped = true
 		}
+		if ctx.Err() != nil {
+			dropCancelledPull(b.nc)
+		}
 		if err := fetchErr(ctx, msgs.Error()); err != nil {
 			if ctx.Err() != nil {
 				return nil, 0, err
@@ -1828,6 +1831,17 @@ func (b *Bus) receive(ctx context.Context, timeout time.Duration) (*Envelope, ui
 			return nil, 0, nil
 		}
 	}
+}
+
+// dropCancelledPull shortens the window in which a cancelled pull can still take
+// a message: it waits until the local server has seen the pull's unsubscribe,
+// which the client only buffers (aae-orc-72nq4). It does not close the window.
+// On either tier, a message the server hands to the pull before it processes the
+// unsubscribe is dropped by the client with no ack or nak and comes again only
+// after AckWait, and a flush that fails or times out leaves the same gap. On the
+// global tier the unsubscribe must also reach the hub.
+func dropCancelledPull(nc *nats.Conn) {
+	_ = nc.FlushTimeout(time.Second) // a down link has no pull left to protect
 }
 
 // ctxFetchFloor is the shortest budget a fetch runs under its context. A

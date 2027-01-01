@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -16,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -167,13 +169,28 @@ func readSettingsState(cfg hubCfg) (settingsState, error) {
 	return st, nil
 }
 
+// natsProbeTimeout bounds nats-server --version, which answers at once unless
+// something on PATH stands in front of it (aae-orc-96m7v).
+const natsProbeTimeout = 10 * time.Second
+
 // natsServer finds nats-server and checks its version.
 func natsServer() (path, version string, err error) {
 	path, err = exec.LookPath("nats-server")
 	if err != nil {
 		return "", "", fmt.Errorf("nats-server not found on PATH; this command needs nats-server %s or newer to test the hub conf. Install it from https://github.com/nats-io/nats-server/releases or your package manager, then run again. Nothing was changed", hubMinServer)
 	}
-	out, err := exec.Command(path, "--version").CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), natsProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	// A version manager's shim can start a child that holds the output pipe, so
+	// the whole process group is killed, and the wait on the pipe is bounded.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return "", "", fmt.Errorf("%s --version did not answer within %s; if it is a version manager's shim, check it can run without a prompt. Nothing was changed", path, natsProbeTimeout)
+	}
 	if err != nil {
 		return "", "", fmt.Errorf("%s --version failed: %v. Nothing was changed", path, err)
 	}
