@@ -114,7 +114,8 @@ func (c *cueFilterCache) put(k cueFilterKey, now time.Time, drops uint64) {
 // reason a beat's entry was stored for is counted once, by the first poll that hits
 // it. It is a diagnostic: nothing reads it to decide a count, a cue or a cache. A
 // counted hit on a stored entry moves at most one key; one peek can move
-// maybe_consumed and a roster key together.
+// maybe_consumed and a roster key together. saved_roster is the one key that is
+// not a doubt: it counts the peeks the saved roster settled.
 type cueDoubts struct {
 	peekError atomic.Uint64 // the peek failed, so the durable's whole number was counted
 	peekFull  atomic.Uint64 // the peek returned cueFilterPeekMax or more, so the whole number was counted

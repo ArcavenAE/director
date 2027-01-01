@@ -26,11 +26,12 @@ import (
 // This seat's own names are matched against its own identity, which does not
 // come from the roster, so a successor keeps its mail.
 
-// savedRosterMaxAge is how old the saved roster may be and still leave mail
-// out of the cue. It is the age at which a presence row stops proving a seat
+// savedRosterMaxAge is how old the saved roster may be and still be trusted to
+// leave mail out of the cue. It is the age at which a presence row stops proving a seat
 // (forRowFresh), so the cue never trusts a list longer than the filter trusts
-// one row of it. Mail that a newer roster would hand this seat is therefore
-// announced at most this much later.
+// one row of it. It limits the trust, not the delay: mail that a newer roster
+// would hand this seat can be announced this much later, plus the wait for the
+// next successful sample (one is tried every 2 s).
 var savedRosterMaxAge = forRowFresh
 
 // savedRosterRefreshAfter is the age under which the saved roster is not read
