@@ -29,8 +29,8 @@ A [loop] table (the standing loop, slice 4) is checked and printed as loop.<key>
 value, written as in the file. Every key is optional: state_dir, ticket_pattern and
 workspace, intakes_since, roster_since and notify_to (a local agent:// or role:// address) are strings, idea_roots, watch_authors, watch_repos and reviewer_identities lists of
 strings, tick_interval whole minutes,
-digest_max_age whole hours, scheduler one of "none", "launchd" or "cron" (nothing writes it now;
-director-init --schedule installs nothing). scheduler is only checked and printed; director-tick reads tick_interval, digest_max_age and the
+digest_max_age whole hours, scheduler one of "none", "launchd", "cron" or "marvel" (nothing writes it now;
+director-init --schedule installs nothing, and with "marvel" says marvel holds the schedule). scheduler is only checked and printed; director-tick reads tick_interval, digest_max_age and the
 three watch lists, intakes_since, roster_since and notify_to.
 
 Four optional top-level keys set how director-session launches the director:
@@ -124,7 +124,7 @@ LOOP_LISTS = ("idea_roots", "watch_authors", "watch_repos", "reviewer_identities
 # director-tick reads these back from `check` output, one per line and stripped
 LOOP_ONE_LINE = ("watch_authors", "watch_repos", "reviewer_identities")
 ADDRESS_PREFIXES = ("agent://", "role://")  # local only; role://director is a global alias
-LOOP_SCHEDULERS = ("none", "launchd", "cron")  # slice 16
+LOOP_SCHEDULERS = ("none", "launchd", "cron", "marvel")  # slice 16
 LOOP_KEYS = LOOP_STRINGS + LOOP_INTS + LOOP_LISTS + ("scheduler",)
 
 
@@ -285,7 +285,7 @@ def validate_loop(loop):
                 errs.extend("loop.watch_repos entry needs a / or a wildcard: %s" % x
                             for x in val if not any(c in x for c in "/*?["))
         elif key == "scheduler" and val not in LOOP_SCHEDULERS:
-            errs.append('loop.scheduler must be one of "none", "launchd" or "cron" (got %r)' % (val,))
+            errs.append('loop.scheduler must be one of "none", "launchd", "cron" or "marvel" (got %r)' % (val,))
     return errs
 
 

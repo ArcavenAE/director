@@ -371,6 +371,15 @@ fresh; sched_fakes; run -- --entry-role builder; printf '\n[loop]\ntick_interval
 run "${senv[@]}" -- --schedule --scheduler cron
 { [[ $rc -eq 1 && "$out" == *"tick_interval"* && "$out" == *"59"* && ! -e "$work/cron.store" ]]; } || miss "S9 cron with tick_interval = 90 is refused naming the 59 minute limit and writes nothing: rc=$rc out=$out"
 
+# marvel-scheduler-installs-nothing: with scheduler = "marvel", --schedule says marvel holds the schedule and
+# prints no launchd or cron entry (aae-orc-kt2yg)
+fresh; sched_fakes; run -- --entry-role builder; printf '\n[loop]\nscheduler = "marvel"\n' >>"$prof"; : >"$work/sched.log"
+h0="$(hash_tree)"; run "${senv[@]}" -- --schedule
+{ [[ $rc -eq 0 && "$out" == *"marvel holds the schedule"* && "$out" != *"<key>StartInterval</key>"* && "$out" != *"*/30 * * * *"* ]]; } \
+  || miss "marvel-scheduler-installs-nothing: --schedule should say marvel holds the schedule and print no entry: rc=$rc out=$out"
+{ [[ ! -s "$work/sched.log" && ! -d "$home/Library" && "$(hash_tree)" == "$h0" ]]; } \
+  || miss "marvel-scheduler-installs-nothing: nothing is written and no scheduler tool is called: $(tr '\n' ';' <"$work/sched.log")"
+
 # F1: the PATH captured in the entry keeps absolute entries and drops relative ones and scratch directories.
 # The run goes through $pydir/python3 and is compared with the interpreter that same command reports, so the case
 # agrees on a Mac (symlink resolved) and on Linux (symlink kept). $stubs is first on PATH, so no real scheduler

@@ -204,8 +204,9 @@ the profile today and no hook wiring). This design adds to it:
 - One profile table, `[loop]`, a closed set of optional keys: `state_dir`,
   `ticket_pattern` (a regex) and `workspace` are strings, `idea_roots` is a list
   of strings, `tick_interval` is whole minutes, `digest_max_age` is whole hours,
-  and `scheduler` is `"none"`, `"launchd"` or `"cron"` (slice 16; nothing writes it
-  now, since `--schedule --yes` is refused). `watch_authors`, `watch_repos` and
+  and `scheduler` is `"none"`, `"launchd"`, `"cron"` or `"marvel"` (nothing writes it
+  now, since `--schedule --yes` is refused; with `"marvel"`, `--schedule` says marvel
+  holds the schedule). `watch_authors`, `watch_repos` and
   `reviewer_identities` are lists of one-line strings for the tick's
   `reviewed_unmerged` step, and a `watch_repos` entry needs a `/` or a wildcard.
   `intakes_since` and `roster_since` are UTC times, such as

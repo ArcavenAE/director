@@ -31,7 +31,8 @@ when it or its realpath is under a scratch directory), with the PATH captured no
 none under or resolving into /tmp, /private/tmp, /var/folders or /private/var/folders, else
 /usr/bin:/bin), every [loop] tick_interval minutes (30 by default). --yes is refused: director installs
 no launchd agent and no crontab entry, and scheduled work is a marvel scheduled role. It removes none
-either: an entry an older version installed stays active until its owner removes it.
+either: an entry an older version installed stays active until its owner removes it. When the profile's
+scheduler is "marvel" and no --scheduler is given, it says marvel holds the schedule and prints no entry.
 
 Plain director-init never installs a schedule: the launcher is install.sh's. Not in the first build, and
 refused as such: --manifests.
@@ -465,6 +466,11 @@ def do_schedule(opts):
         err("the profile does not pass director-profile check:")
         sys.stderr.write(shown)
         return 1
+    if not opts["scheduler"] and "loop.scheduler: marvel" in [line.strip() for line in shown.splitlines()]:
+        print("scheduler: marvel. marvel holds the schedule: run director-tick as a marvel scheduled role "
+              "(docs/getting-started.md, \"Running the tick\"). Nothing is installed.")
+        print(older_install_notice())
+        return 0
     kind = opts["scheduler"] or default_scheduler()
     if kind not in ("launchd", "cron"):
         err("--scheduler must be launchd or cron (a systemd timer is not built)")
