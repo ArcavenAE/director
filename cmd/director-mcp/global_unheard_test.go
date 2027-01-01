@@ -91,3 +91,32 @@ func TestEmptyWaitSaysMailWaitsThatThePullDidNotGet(t *testing.T) {
 		}
 	}
 }
+
+// The lean form, which is the default, keeps the warning and the note that
+// goes with it on an empty wait, in both shapes. A guard: lean.go trims
+// neither today.
+func TestLeanEmptyWaitKeepsTheWarningAndNote(t *testing.T) {
+	old := durableCheckEvery
+	durableCheckEvery = time.Hour
+	defer func() { durableCheckEvery = old }()
+	r := newPipeRig(t, true)
+	g, err := r.bus.globalReady(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ageGlobalCheck(r.bus, 0)
+	g.setUnheard("the hub did not answer, so this empty result " + unheardPhrase)
+
+	for i, args := range []map[string]any{{"timeout_seconds": 1}, {"timeout_seconds": 1, "max": 5}} {
+		text, m := leanCall(t, r, i+1, "wait_for_message", args)
+		if warn, _ := m["global_warning"].(string); !strings.Contains(warn, unheardPhrase) {
+			t.Errorf("%v: the lean result lost the warning: %s", args, text)
+		}
+		if note := m["note"]; note != emptyNote("any warning") {
+			t.Errorf("%v: note = %v, want the note that goes with a warning", args, note)
+		}
+		if _, ok := m["count"]; ok {
+			t.Errorf("%v: this is not the lean form: %s", args, text)
+		}
+	}
+}

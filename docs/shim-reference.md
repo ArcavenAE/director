@@ -698,6 +698,11 @@ these that applies. A row that is not fresh reads `stale` in place of its state.
 | `cluster=<name>` | on any other global row, its cluster |
 | `ws=<name>` | another workspace; with no `ws=` the row is in the reader's own |
 
+These words apply to local and global rows alike. On a row that reads
+`durable-unknown`, a missing `unread` proves nothing, because no count was read.
+A global row of another cluster reads that way when the credential may not read
+that cluster's consumers.
+
 ```json
 { "count": 2, "present": [
   "agent://ops/operator operator busy",
