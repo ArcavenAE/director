@@ -137,21 +137,42 @@ func TestNotifySendsOnceOnChangedSet(t *testing.T) {
 	holder(t, ctx, js, "ops", "ops-supervisor-g1-0", "supervisor")
 	dir := notifySeat(t)
 
-	path := status(t, dir, allStepsOK, map[string]any{"intakes": intake("I-1")})
-	for pass := 1; pass <= 2; pass++ {
-		if code, errs := notify(t, url, path, "role://ops/supervisor"); code != 0 {
-			t.Fatalf("pass %d: exit %d, stderr %q", pass, code, errs)
+	// The same items a pass later: every time and age has moved, and the
+	// ledger words its alarm anew. Nothing in the set changed.
+	pass := func(ranAt string, age int, ago string) string {
+		b, err := json.Marshal(map[string]any{"schema": 1, "ran_at": ranAt, "steps": allStepsOK, "overdue": map[string]any{
+			"intakes": intake("I-1"),
+			"requests": []any{map[string]any{"ask": "01OLD", "owner": "agent://ops/b", "age_seconds": age,
+				"line": "x", "why": "lead -> builder: x (sent " + ago + " ago, unacked)"}},
+			"unjoined_seats": []any{map[string]any{"seat": "w/ops-late-g1-0", "cluster": "alpha", "team": "ops",
+				"age_minutes": age / 60, "class": "at the startup prompt"}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "loop-status.json")
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for i, path := range []func() string{
+		func() string { return pass("2026-11-18T12:00:00Z", 1200, "20m") },
+		func() string { return pass("2026-11-18T12:30:00Z", 3000, "50m") },
+	} {
+		if code, errs := notify(t, url, path(), "role://ops/supervisor"); code != 0 {
+			t.Fatalf("pass %d: exit %d, stderr %q", i+1, code, errs)
 		}
 	}
 	got := inboxBodies(t, ctx, js, supInbox)
 	if len(got) != 1 {
-		t.Fatalf("two passes on the same status sent %d messages, want 1", len(got))
+		t.Fatalf("two passes over the same items sent %d messages, want 1", len(got))
 	}
 	if got[0].Performative != "INFORM" || got[0].Sender.AgentID != "ops-tick-g1-0" {
 		t.Fatalf("sent %s from %q, want an INFORM from the role's session", got[0].Performative, got[0].Sender.AgentID)
 	}
 
-	path = status(t, dir, allStepsOK, map[string]any{
+	path := status(t, dir, allStepsOK, map[string]any{
 		"intakes": intake("I-1"),
 		"requests": []any{map[string]any{"ask": "01ASK", "owner": "agent://ops/b", "age_seconds": 1200,
 			"line": "SECRET BODY TEXT", "why": "lead -> builder: SECRET BODY TEXT (sent 20m ago, unacked)"}},
@@ -167,11 +188,15 @@ func TestNotifySendsOnceOnChangedSet(t *testing.T) {
 		t.Fatalf("a changed set left %d messages, want a second one", len(got))
 	}
 	body := got[1].Content.Data
-	for _, want := range []string{"alpha", "I-1", "01ASK", "o/r#7", "w/ops-builder-g1-0",
+	for _, want := range []string{"I-1", "01ASK", "o/r#7", "w/ops-builder-g1-0",
 		"no AGREE or status reply in 15 minutes", "open intake", "reviewed-unmerged", "at the startup prompt"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the body lacks %q:\n%s", want, body)
 		}
+	}
+	const first = "Director tick on alpha: pass on to director only what director must act on."
+	if got, _, _ := strings.Cut(body, "\n"); got != first {
+		t.Errorf("first line %q, want %q", got, first)
 	}
 	if strings.Contains(body, "SECRET") {
 		t.Errorf("the body carries message text:\n%s", body)
@@ -196,7 +221,7 @@ func TestNotifyRefusedSendKeepsOldKey(t *testing.T) {
 	}
 	path = status(t, dir, allStepsOK, map[string]any{"intakes": intake("I-1", "I-2")})
 	code, errs := notify(t, url, path, "agent://ops/nobody")
-	if code == 0 || !strings.Contains(errs, "no live presence") {
+	if code == 0 || !strings.Contains(errs, "it is refused rather than sent") {
 		t.Fatalf("a refused send: exit %d, stderr %q, want a failure in the refusal's words", code, errs)
 	}
 	if after := lastSent(t, dir); after != before {

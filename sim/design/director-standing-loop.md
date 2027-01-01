@@ -141,7 +141,9 @@ and must be positive integers.
 It never:
 
 - types into any pane;
-- sends or acks anything on the bus;
+- sends or acks anything on the bus, except the one INFORM a pass that
+  `director-mcp notify` sends to `[loop] notify_to` when the overdue set changed
+  (ruling R1, stall-without-prompt.md);
 - writes the Desk;
 - merges, relays, answers a card, files a ticket, or starts a session.
 
@@ -198,7 +200,8 @@ the profile today and no hook wiring). This design adds to it:
   `reviewer_identities` are lists of one-line strings for the tick's
   `reviewed_unmerged` step, and a `watch_repos` entry needs a `/` or a wildcard.
   `intakes_since` and `roster_since` are UTC times, such as
-  `2026-01-31T00:00:00Z`.
+  `2026-01-31T00:00:00Z`. `notify_to` is one `agent://`, `role://` or
+  `global://` address, where the tick's `notify` step sends.
   An unknown key is refused as `loop.<key>`.
 
 Five defaults today fit only the first install: the shipped idea roots, the

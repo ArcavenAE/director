@@ -139,6 +139,19 @@ func main() {
 		cancel()
 		os.Exit(code)
 	}
+	// notify sends the tick's one reminder under the seat's identity.
+	if cli.mode == "notify" {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		url, err := busURL(os.Getenv)
+		if err != nil {
+			cancel()
+			fmt.Fprintf(os.Stderr, "director-mcp notify: %v\n", err)
+			os.Exit(2)
+		}
+		code := runNotifyCmd(ctx, url, cli, os.Stdout, os.Stderr)
+		cancel()
+		os.Exit(code)
+	}
 	// roster lists the presence rows for a script; like unread it needs no
 	// identity of its own.
 	if cli.mode == "roster" {

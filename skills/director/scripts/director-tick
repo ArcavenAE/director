@@ -19,7 +19,8 @@ $DIRECTOR_STATE/loop-status.json (default $HOME/.director/state):
 
 Steps, in order: desk_refresh (dws refresh --local), waiting_write (dws waiting write),
 stalled_ideas (dbi --json), presence (director-mcp roster --json), ask_alarms (below),
-reviewed_unmerged (below), open_intakes (below), unjoined_seats (below), decided_not_built (below), swap_back, digest (below).
+reviewed_unmerged (below), open_intakes (below), unjoined_seats (below), decided_not_built (below), swap_back,
+digest (below), notify (below).
 A step that fails is a gap
 carrying the first line of its error and never fails the tick; a step whose tool is not
 installed beside this script, or not on PATH, is skipped with that reason. A "profile" step
@@ -99,8 +100,13 @@ tick_interval and digest_max_age come from the profile's [loop] table (director-
 check); each must be a positive integer, otherwise the default applies and the profile step
 is a gap. Both fall back to the defaults when the profile has no [loop].
 
-It never types into a pane, sends or acks anything on the bus, writes the Desk, runs the
-dashboard writer, merges, relays, answers a card, files a ticket or starts a session. The
+notify runs `director-mcp notify` over the status the other steps wrote, with [loop] notify_to as
+its address. It sends at most one INFORM a pass, only when the overdue set changed (director ruling
+R1, sim/design/stall-without-prompt.md). A refused send, or no address, is a gap with the reason.
+
+Apart from that one INFORM it never sends or acks anything on the bus. It never types into a pane,
+writes the Desk, runs the dashboard writer, merges, relays, answers a card, files a ticket or
+starts a session. The
 roster, asks and GitHub reads are reads. TICK_NOW (RFC 3339 UTC) replaces the clock, for the verifier.
 """
 import datetime
@@ -188,7 +194,7 @@ def read_loop_values(steps):
     """tick_interval minutes, digest_max_age hours and the watch lists from [loop], else the defaults.
     A refused value is recorded by record_profile_gap and its default applies."""
     minutes, hours = DEFAULT_TICK_MINUTES, DEFAULT_DIGEST_HOURS
-    lists = {key: [] for key in ("watch_authors", "watch_repos", "reviewer_identities", "intakes_since", "roster_since")}
+    lists = {key: [] for key in ("watch_authors", "watch_repos", "reviewer_identities", "intakes_since", "roster_since", "notify_to")}
     exe = sibling("director-profile")
     if exe is None:
         return minutes, hours, lists
@@ -679,6 +685,22 @@ def run_digest(state, now, hours, steps):
         steps["digest"] = {"status": "gap", "reason": first_line(err) or first_line(out) or "dws digest failed (exit %s)" % rc}
 
 
+def run_notify(state, steps, to_values):
+    """director-mcp notify over the status just written: one INFORM when the overdue set changed."""
+    exe = shutil.which("director-mcp")
+    if exe is None:
+        steps["notify"] = {"status": "skipped", "reason": "director-mcp is not on PATH"}
+        return
+    args = [exe, "notify", "--status", os.path.join(state, "loop-status.json")]
+    if to_values:
+        args += ["--to", to_values[0]]
+    rc, out, err = run(args)
+    if rc == 0:
+        steps["notify"] = {"status": "ok"}
+    else:
+        steps["notify"] = {"status": "gap", "reason": first_line(err) or first_line(out) or "director-mcp notify failed (exit %s)" % rc}
+
+
 def write_json(state, name, doc):
     """Write one JSON file in the state directory by rename, so it is never read half-written."""
     os.makedirs(state, exist_ok=True)
@@ -769,6 +791,8 @@ def main():
         doc["decided_not_built"] = seed
     if swaps is not None:
         doc["swap_back"] = swaps
+    write_json(state, "loop-status.json", doc)
+    run_notify(state, steps, lists["notify_to"])  # last: it reads what the other steps wrote
     write_json(state, "loop-status.json", doc)
     gaps = sum(1 for s in steps.values() if s["status"] == "gap")
     print("director-tick: %d steps, %d gaps, due: %s -> %s" % (
