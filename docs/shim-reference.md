@@ -448,6 +448,27 @@ cannot recreate a lost durable, or counts mail waiting that the pull did not
 get, `global_warning` says so, and `note` reads "no message within the window;
 not a clean silence, see global_warning".
 
+A wait also asks the hub about the durable before it pulls, once, inside the
+wait's own time (at least 1 s, at most 5 s). A hub that does not answer is not
+pulled from, so nothing there is acked or dropped, and the result carries
+`global_warning`, whether or not it returns local mail. An answer that comes
+after the wait gave up is kept for 5 s, and a wait that starts in that time
+pulls without asking again. On a hub that takes over 0.5 s to answer, a drain
+waits up to about 6 s for its reply instead of the no-wait pull's 1 s, so such a
+wait can run past its own time. A link that dies in the middle of a wait, or just
+after a kept answer, can add up to about 6 s for each pull, and several can
+follow. If the link dies within 5 s of a kept answer, or in the middle of a
+wait, that wait can also end with no message and no `global_warning`; the next
+wait asks again.
+
+With the channel cue on, a global side that cannot be read does not stop the cue
+for local mail. After 5 minutes of failed global reads the cue sends one notice
+with `meta.kind` `global-unread` and the time the reads began failing. It says
+that global mail may be waiting, not that it is. The next notice needs a good
+read first and is never less than an hour after the last. A seat with a wait
+open gets no notice until the wait ends, and a seat with no global tier gets
+none.
+
 An empty poll also carries `expired_unread` when the local inbox stream has aged
 past this seat's position: mail for the seat inside that gap may have expired
 unread, so the quiet is not proof of no mail. A seat can read the local inbox

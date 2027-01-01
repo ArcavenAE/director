@@ -89,6 +89,7 @@ auditLookup	Stream.GetMsg	1	AGENT_AUDIT
 boundedCons.Info	Consumer.Info	1	AGENT_INBOX
 boundedCons.firstSeq	JetStream.Stream	1	AGENT_INBOX
 boundedCons.firstSeq	Stream.Info	1	AGENT_INBOX
+boundedPull.FetchNoWait	Consumer.Fetch	1	GLOBAL_TO_<own>
 busCueSource.floors	Consumer.Info	2	AGENT_INBOX, GLOBAL_TO_<own>
 busCueSource.floors	JetStream.Stream	2	AGENT_INBOX, GLOBAL_TO_<own>
 busCueSource.floors	Stream.Info	2	AGENT_INBOX, GLOBAL_TO_<own>
@@ -105,6 +106,7 @@ expiryWatch.checkFrom	Consumer.Info	1	AGENT_INBOX, GLOBAL_TO_<own>
 dropCancelledPull	Conn.FlushTimeout	1	no stream (flushes a cancelled pull's unsubscribe to the server)
 fetchBy	Consumer.Fetch	2	AGENT_INBOX, GLOBAL_TO_<own>
 finishAdvance	Consumer.Info	1	GLOBAL_TO_<own>
+globalTier.askHub	JetStream.Consumer	1	GLOBAL_TO_<own>
 globalTier.countWaiting	Consumer.Info	1	GLOBAL_TO_<own>
 globalTier.createGlobalDurable	JetStream.CreateOrUpdateConsumer	1	GLOBAL_TO_<own>
 globalTier.deletePresence	KeyValue.Delete	1	bucket GLOBAL_PRESENCE

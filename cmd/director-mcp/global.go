@@ -547,6 +547,10 @@ type globalTier struct {
 	// time the hub was asked; "" when there is no such reason. It stays across
 	// the polls between two asks, and a pulled message clears it.
 	unheard string
+	// silent is why the last wait could not ask the hub at all (deaf_seat.go).
+	silent string
+	// hub is the question to the hub in flight (deaf_seat.go).
+	hub hubPending
 
 	// lookup is a test seam for the hub lookup of the durable; nil in
 	// production (lookupConsumer).

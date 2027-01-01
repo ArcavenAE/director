@@ -70,8 +70,14 @@ type Bus struct {
 	globalCfg *globalConfig
 	globalMu  sync.Mutex
 	// savedSlot is the attached tier's saved roster, so close can end its read.
-	savedSlot  atomic.Pointer[savedRoster]
-	global     *globalTier
+	savedSlot atomic.Pointer[savedRoster]
+	global    *globalTier
+	// globalErr is why the last attach failed, under globalMu.
+	globalErr error
+	// cueHeard tells the cue a wait reached the hub; set by attachCue.
+	cueHeard func(time.Time)
+	// cueGlobal is the global count of the cue's last good read.
+	cueGlobal  atomic.Uint64
 	globalWarn string
 
 	// instance is a per-session id minted at startup. Two sessions launched
@@ -1929,6 +1935,25 @@ func (b *Bus) noteTierAcked(tier string, seq uint64) {
 // per call, and the next heartbeat or tool call picks the hub up when it is
 // back, with no restart (brief 8 section 1, and the brief's success signal 4).
 func (b *Bus) globalReady(ctx context.Context) (*globalTier, error) {
+	g, err := b.globalAttached(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// A wait asks whether the hub answers before it pulls (deaf_seat.go).
+	if h := hubBudgetFrom(ctx); h != nil {
+		heard, err := h.check(ctx, g, globalDurable(b.self.AgentID, b.instance))
+		if err != nil {
+			return nil, err
+		}
+		if !heard.IsZero() && b.cueHeard != nil {
+			b.cueHeard(heard)
+		}
+	}
+	return g, nil
+}
+
+// globalAttached returns the hub context, attaching it on first use.
+func (b *Bus) globalAttached(ctx context.Context) (*globalTier, error) {
 	if b.globalCfg == nil {
 		return nil, errors.New("the global tier is off for this session: DIRECTOR_GLOBAL_DOMAIN is unset, so it holds no global address and reaches no hub (R-86)")
 	}
@@ -1944,8 +1969,12 @@ func (b *Bus) globalReady(ctx context.Context) (*globalTier, error) {
 	}
 	g, err := attachGlobal(ctx, b.nc, gcfg, b.self.AgentID, b.instance)
 	if err != nil {
+		if ctx.Err() == nil {
+			b.globalErr = err // the cue reads this: a tier that never attached is unread
+		}
 		return nil, err
 	}
+	b.globalErr = nil
 	g.handled = b.handled
 	g.violations = b.violations
 	log.Print(forFilterStatus(os.Getenv("DIRECTOR_FOR_FILTER"), b.self.Team, gcfg.Cluster, gcfg.Role))
@@ -2025,15 +2054,23 @@ func (b *Bus) receiveTiered(ctx context.Context, timeout time.Duration) (pollRes
 		res.GlobalWarn = joinWarn(res.GlobalWarn, notices)
 		// Said once, here, whichever read asked the hub: a return with no
 		// message that the shim cannot vouch for is not silence.
-		if res.Env == nil {
-			b.globalMu.Lock()
-			g := b.global
-			b.globalMu.Unlock()
-			if g != nil {
-				res.GlobalWarn = joinWarn(res.GlobalWarn, g.unheardNote())
+		res.GlobalWarn = b.addHubNotes(res.GlobalWarn, res.Env != nil)
+		return res
+	}
+	// A wait's time starts here, so a hub that is slow to answer spends the
+	// wait's budget and does not add to it.
+	deadline := time.Now().Add(timeout)
+	if h := hubBudgetFrom(ctx); h != nil {
+		deadline = h.deadline
+		// Ask now, so a wait that returns local mail says what it could not see.
+		b.globalMu.Lock()
+		attached := b.global != nil
+		b.globalMu.Unlock()
+		if attached {
+			if _, err := b.globalReady(ctx); err != nil {
+				res.GlobalWarn = err.Error()
 			}
 		}
-		return res
 	}
 	// Mail already waiting is taken in alternating tier order first, so a
 	// backlog on one tier cannot starve the other (the loop below always
@@ -2042,7 +2079,6 @@ func (b *Bus) receiveTiered(ctx context.Context, timeout time.Duration) (pollRes
 		res.Env, res.Tier, res.Seq = w.Env, w.Tier, w.Seq
 		return done(), nil
 	}
-	deadline := time.Now().Add(timeout)
 	for {
 		if ctx.Err() != nil {
 			return done(), ctx.Err()
@@ -2225,6 +2261,7 @@ func (b *Bus) attachCue(c *cue) {
 	c.mu.Unlock()
 	b.cueState, b.cueSampling = c.presenceAt, c.sampling
 	b.cueProof = c.proof
+	b.cueHeard = c.hubHeard
 	b.sentCls = c.cls
 	b.strictDrain = c.cfg.ClassAware && c.cfg.Strict
 	if c.cfg.ClassAware && c.cfg.Hold > defaultCueConfig().Hold {

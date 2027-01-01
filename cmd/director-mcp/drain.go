@@ -194,7 +194,7 @@ func (g *globalTier) drainNoWait(ctx context.Context, n int, agentID, instance s
 		// go on to the mail behind them.
 		for {
 			before := g.forDrops.Load()
-			out, disc, err := pullNoWait(ctx, g.cons(), k, "global", g.handled,
+			out, disc, err := pullNoWait(ctx, g.drainCons(), k, "global", g.handled,
 				func(ctx context.Context, m jetstream.Msg, e *Envelope, seq uint64) bool {
 					g.setUnheard("") // a message dropped as another seat's still proves the pull
 					return g.dropForeign(ctx, m, e, seq)
@@ -419,7 +419,9 @@ func (b *Bus) remainingRead(ctx context.Context) (out map[string]uint64, failed 
 		b.globalMu.Lock()
 		g := b.global
 		b.globalMu.Unlock()
-		if g != nil {
+		if g != nil && hubSilent(ctx) {
+			failed = append(failed, "global") // not asked: it would only time out
+		} else if g != nil {
 			if info, err := g.cons().Info(ctx); err == nil {
 				// Mail the FOR filter will drop is not mail the seat will be handed, so it
 				// is not remaining, as the cue's count and the pending tracker have it.
