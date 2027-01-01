@@ -1762,6 +1762,9 @@ func (b *Bus) receiveOn(ctx context.Context, role bool, timeout time.Duration) (
 			}
 			skipped = true
 		}
+		if ctx.Err() != nil {
+			dropCancelledPull(b.nc)
+		}
 		if err := fetchErr(ctx, msgs.Error()); err != nil {
 			if ctx.Err() != nil {
 				return nil, 0, err
@@ -1828,6 +1831,14 @@ func (b *Bus) receive(ctx context.Context, timeout time.Duration) (*Envelope, ui
 			return nil, 0, nil
 		}
 	}
+}
+
+// dropCancelledPull waits until the server has seen a cancelled pull's
+// unsubscribe. The client only buffers it, so a message published from another
+// connection right after the cancel could still go to the dead pull and wait
+// out AckWait before redelivery (aae-orc-72nq4).
+func dropCancelledPull(nc *nats.Conn) {
+	_ = nc.FlushTimeout(time.Second) // a down link has no pull left to protect
 }
 
 // ctxFetchFloor is the shortest budget a fetch runs under its context. A

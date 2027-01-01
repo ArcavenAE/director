@@ -1140,6 +1140,9 @@ func (g *globalTier) fetchOne(ctx context.Context, timeout time.Duration) (env *
 			}
 			skipped = true
 		}
+		if ctx.Err() != nil {
+			dropCancelledPull(g.js.Conn())
+		}
 		if err := fetchErr(ctx, msgs.Error()); err != nil {
 			return nil, 0, false, err
 		}
