@@ -302,8 +302,8 @@ d="$(fresh_state asks_downpartial)"; tick "$d" FAKE_ASKS=downpartial
   && okay "ask_alarms_outage_and_unread_both_named: a finished outage does not hide an unread stream" || miss "ask_alarms_outage_and_unread_both_named: the reason should carry the outage and the unread stream"
 
 d="$(fresh_state asks_nobin)"; tick "$d" PATH="$pydir:/usr/bin:/bin"; s="$(status "$d")"
-[[ "$(pyq "$s" 'd["steps"]["ask_alarms"]["status"]')" == skipped && "$(pyq "$s" '"requests" in d.get("overdue", {})')" == False ]] \
-  && okay "ask_alarms_missing_binary_is_skipped: no director-mcp is a skipped step" || miss "ask_alarms_missing_binary_is_skipped: with no director-mcp on PATH the step should be skipped"
+[[ "$(pyq "$s" 'd["steps"]["ask_alarms"]["status"]')" == gap && "$(pyq "$s" '"requests" in d.get("overdue", {})')" == False ]] \
+  && okay "ask_alarms_missing_binary_is_gap: no director-mcp is a gap" || miss "ask_alarms_missing_binary_is_gap: with no director-mcp on PATH the step should be a gap"
 
 # --- reviewed_unmerged: passed review, still not merged (aae-orc-qdxp9) ---------------------------------------
 # NOW is 2026-11-18T12:00Z, so 2026-11-17T11:00Z is 25 hours old. One fixture, nine PRs:
@@ -359,6 +359,18 @@ d="$(fresh_state ru_gap)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.to
 { [[ "$(pyq "$s" 'd["steps"]["reviewed_unmerged"]["status"]')" == gap && "$(pyq "$s" '"HTTP 502" in d["steps"]["reviewed_unmerged"]["reason"]')" == True \
   && "$(pyq "$s" '"reviewed_unmerged" in d.get("overdue", {})')" == False ]]; } \
   && okay "reviewed_unmerged_gh_failure_is_gap: a failing gh is a gap and not an empty list" || miss "reviewed_unmerged_gh_failure_is_gap: a failing gh should be a gap with its error line and no list"
+
+# A PATH that holds what the tick and its fakes run, and no gh and no marvel, wherever the host keeps its own.
+nogh="$work/nogh"; mkdir -p "$nogh"
+ln -s "$("$PY" -c 'import sys; print(sys.executable)')" "$nogh/python3"
+ln -s "$bin/director-mcp" "$nogh/director-mcp"
+for t in cat cp; do ln -s "$(command -v "$t")" "$nogh/$t"; done
+d="$(fresh_state ru_nobin)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" PATH="$nogh"; s="$(status "$d")"
+[[ "$(pyq "$s" 'd["steps"]["reviewed_unmerged"]["status"] + "|" + d["steps"]["reviewed_unmerged"]["reason"]')" == "gap|gh is not on PATH" ]] \
+  && okay "reviewed_unmerged_missing_gh_is_gap: no gh is a gap" || miss "reviewed_unmerged_missing_gh_is_gap: with no gh on PATH the step should be a gap"
+d="$(fresh_state us_nobin)"; tick "$d" PATH="$nogh"; s="$(status "$d")"
+[[ "$(pyq "$s" 'd["steps"]["unjoined_seats"]["status"] + "|" + d["steps"]["unjoined_seats"]["reason"]')" == "gap|marvel is not on PATH" ]] \
+  && okay "unjoined_seats_missing_marvel_is_gap: no marvel is a gap" || miss "unjoined_seats_missing_marvel_is_gap: with no marvel on PATH the step should be a gap"
 
 # --- open_intakes: asks with no close event a day after their last relay (aae-orc-dppgo) ----------------------
 # NOW is 2026-11-18T12:00Z and intakes_since is 2026-11-10. I-1 relayed twice, last 25h old: listed. I-2 last relay
@@ -429,6 +441,14 @@ for f in "$here"/*; do [[ "$(basename "$f")" == director-tick ]] || ln -s "$f" "
 chmod +x "$d/beside/director-tick"; saved="$TICK"; TICK="$d/beside/director-tick"; itick "$d"; TICK="$saved"
 [[ "$(ost "$d")" == gap\|*"not written"* && "$(due_ids "$d")" == "['I-1', 'I-5']" ]] \
   && okay "open_intakes_unwritable_triage_is_gap" || miss "open_intakes_unwritable_triage_is_gap: a failed triage write should be a gap with the rows kept"
+
+# no dws beside the tick: a copy of the tick among every other tool
+d="$(fresh_state oi_nodws)"; intakes "$d"; mkdir -p "$d/beside"
+for f in "$here"/*; do case "$(basename "$f")" in director-tick|dws) ;; *) ln -s "$f" "$d/beside/" ;; esac; done
+cp "$TICK" "$d/beside/director-tick"; saved="$TICK"; TICK="$d/beside/director-tick"; itick "$d"; TICK="$saved"; s="$(status "$d")"
+[[ "$(ost "$d")" == gap\|*"dws is not installed"* \
+  && "$(pyq "$s" 'd["steps"]["desk_refresh"]["status"] + "|" + d["steps"]["waiting_write"]["status"]')" == "gap|gap" ]] \
+  && okay "missing_dws_is_gap: the steps that need it are gaps" || miss "missing_dws_is_gap: with no dws beside the tick, open_intakes, desk_refresh and waiting_write should be gaps"
 
 d="$(fresh_state oi_nokey)"; intakes "$d" 'tick_interval = 30'; itick "$d"; s="$(status "$d")"
 [[ "$(pyq "$s" 'd["steps"]["open_intakes"]["status"]')" == skipped && "$(pyq "$s" '"intakes_since" in d["steps"]["open_intakes"]["reason"]')" == True \

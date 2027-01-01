@@ -507,6 +507,47 @@ func TestNotifyTwoAtOnceSendOnce(t *testing.T) {
 	}
 }
 
+// Two ticks overlap and the set changes between them. Both passes wait on the
+// record, and each must send what the status holds once it has the record, so
+// the older set is never sent and recorded over the newer one.
+func TestNotifyTwoAtOnceWithDifferentSetsSendsTheNewer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := startScratchServer(t)
+	_, js := provision(t, ctx, url)
+	holder(t, ctx, js, "ops", "ops-supervisor-g1-0", "supervisor")
+	dir := notifySeat(t)
+	unlock, err := lockNotify(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var release sync.Once
+	t.Cleanup(func() { release.Do(unlock) })
+	run := func(path string) chan int {
+		done := make(chan int, 1)
+		go func() {
+			var out, errw bytes.Buffer
+			done <- runNotifyCmd(ctx, url, cliArgs{mode: "notify", statusPath: path, notifyTo: "role://ops/supervisor"}, &out, &errw)
+		}()
+		return done
+	}
+	first := run(status(t, dir, allStepsOK, map[string]any{"intakes": intake("I-1")}))
+	time.Sleep(time.Second) // let the first pass reach the lock
+	second := run(status(t, dir, allStepsOK, map[string]any{"intakes": intake("I-1", "I-2")}))
+	time.Sleep(time.Second)
+	release.Do(unlock)
+	if code1, code2 := <-first, <-second; code1 != 0 || code2 != 0 {
+		t.Fatalf("exits %d and %d", code1, code2)
+	}
+	got := inboxBodies(t, ctx, js, supInbox)
+	if len(got) != 1 {
+		t.Fatalf("two waiting passes sent %d messages, want 1 with the newer set", len(got))
+	}
+	if !strings.Contains(got[0].Content.Data, "I-2") {
+		t.Errorf("the message lacks the newer item:\n%s", got[0].Content.Data)
+	}
+}
+
 // The promise is at least once: a pass stopped between its send and its record
 // sends again.
 func TestNotifyStoppedBeforeTheRecordSendsAgain(t *testing.T) {
