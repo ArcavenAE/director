@@ -2053,6 +2053,8 @@ func (b *Bus) receiveTiered(ctx context.Context, timeout time.Duration) (pollRes
 			res.Env, res.Tier, res.Seq = e, "global", gseq
 			return done(), nil
 		}
+		// An empty global pull that the shim cannot vouch for is not silence.
+		res.GlobalWarn = joinWarn(res.GlobalWarn, g.unheardNote())
 	}
 }
 

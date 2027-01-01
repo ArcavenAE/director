@@ -534,6 +534,10 @@ type globalTier struct {
 	acked   uint64
 	notice  string
 	checked time.Time // last time the durable's existence was confirmed
+	// unheard is why an empty pull does not show an empty inbox, from the last
+	// time the hub was asked; "" when there is no such reason. It stays across
+	// the polls between two asks, and a pulled message clears it.
+	unheard string
 
 	// lookup is a test seam for the hub lookup of the durable; nil in
 	// production (lookupConsumer).
@@ -937,20 +941,48 @@ func (g *globalTier) recheck(ctx context.Context, agentID, instance string) (boo
 	return g.restore(ctx, agentID, instance)
 }
 
-// lookupConsumer is the hub lookup of this session's durable.
-func (g *globalTier) lookupConsumer(ctx context.Context, durable string) error {
-	if g.lookup != nil {
-		return g.lookup(ctx, durable)
+// setUnheard records, or with "" clears, why an empty pull proves nothing.
+func (g *globalTier) setUnheard(why string) {
+	g.mu.Lock()
+	g.unheard = why
+	g.mu.Unlock()
+}
+
+func (g *globalTier) unheardNote() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.unheard
+}
+
+// untakenNote is for mail the hub counts as waiting right after a pull that got
+// none. A message that arrived in between reads the same, so it says to wait
+// again first.
+func untakenNote(pending uint64) string {
+	if pending == 0 {
+		return ""
 	}
-	_, err := g.js.Consumer(ctx, g.cfg.streamName(), durable)
-	return err
+	return fmt.Sprintf("%d message(s) waiting on the global inbox and this pull received none; wait again, and if it repeats, pulls are not reaching the hub or are refused", pending)
+}
+
+// lookupConsumer is the hub lookup of this session's durable. pending is what
+// the hub counts as not yet delivered to it.
+func (g *globalTier) lookupConsumer(ctx context.Context, durable string) (pending uint64, err error) {
+	if g.lookup != nil {
+		return 0, g.lookup(ctx, durable)
+	}
+	c, err := g.js.Consumer(ctx, g.cfg.streamName(), durable)
+	if err != nil {
+		return 0, err
+	}
+	return c.CachedInfo().NumPending, nil
 }
 
 // restore asks the hub whether this session's durable exists. When the hub
 // answers that it does not, the durable is recreated to resume after the last
 // acked sequence and a notice is queued for the caller, so the loss is
 // reported rather than absorbed (R-107). It returns true only when it
-// recreated the durable. A hub that cannot be asked changes nothing.
+// recreated the durable. A hub that cannot be asked, or that counts mail the
+// pull did not get, is recorded for the empty result to say (setUnheard).
 func (g *globalTier) restore(ctx context.Context, agentID, instance string) (bool, error) {
 	durable := globalDurable(agentID, instance)
 	// The window starts when the hub is asked, whatever it answers: a hub that
@@ -959,11 +991,15 @@ func (g *globalTier) restore(ctx context.Context, agentID, instance string) (boo
 	g.mu.Lock()
 	g.checked = time.Now()
 	g.mu.Unlock()
-	err := g.lookupConsumer(ctx, durable)
+	pending, err := g.lookupConsumer(ctx, durable)
 	if err == nil {
+		g.setUnheard(untakenNote(pending))
 		return false, nil
 	}
 	if !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		if ctx.Err() == nil { // a cancelled call says nothing about the hub
+			g.setUnheard(fmt.Sprintf("the hub did not answer about this session's global durable (%v), so this empty result does not show the global inbox is empty: %s", err, hubHint(g.cfg)))
+		}
 		return false, nil
 	}
 	// The recreate resumes after this session's own acks, seeded at attach
@@ -986,6 +1022,7 @@ func (g *globalTier) restore(ctx context.Context, agentID, instance string) (boo
 	}
 	g.dh.rebuilt()
 	g.setConsumer(cons)
+	g.setUnheard("")
 	msg := fmt.Sprintf("the hub had lost this session's global durable %s; it was recreated", durable)
 	if resumed {
 		msg += fmt.Sprintf(" to resume after stream sequence %d, so mail already read does not replay and mail sent while it was missing is delivered", start-1)
@@ -1040,6 +1077,7 @@ func (g *globalTier) receive(ctx context.Context, timeout time.Duration, agentID
 		// the caller even when the call was cancelled meanwhile; the context
 		// ends only an empty or failed pull, as in the local receive.
 		if e != nil {
+			g.setUnheard("")
 			return e, s, discarded, nil
 		}
 		if ctx.Err() != nil {

@@ -221,6 +221,9 @@ func (g *globalTier) drainNoWait(ctx context.Context, n int, agentID, instance s
 		}
 		return out, disc, err
 	}, n)
+	if len(out) > 0 {
+		g.setUnheard("")
+	}
 	if g.handled == nil && ackLaterFrom(ctx) == nil { // with the mode on, acks are noted when they land
 		for _, it := range out {
 			g.noteAcked(it.Seq)
