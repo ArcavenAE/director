@@ -66,6 +66,7 @@ type Server struct {
 	cueOut      chan map[string]any
 	cueOutOnce  sync.Once
 	cueDropNote atomic.Int64
+	orderShown  atomic.Bool // the batch order note has been sent once (lean.go)
 	tools       []toolDef
 	log         func(string, ...any)
 	// cue is the P1 channel cue, nil unless the seat opted in (cue.go).
@@ -417,7 +418,7 @@ func (s *Server) callTool(ctx context.Context, req *rpcRequest) {
 		})
 		return
 	}
-	blob, _ := json.MarshalIndent(res, "", "  ")
+	blob, _ := json.MarshalIndent(s.leanResult(p.Name, p.Args, res), "", "  ")
 	werr := s.reply(req.ID, map[string]any{
 		"content": []map[string]any{{"type": "text", "text": string(blob)}},
 	})

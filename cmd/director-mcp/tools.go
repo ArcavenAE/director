@@ -64,7 +64,7 @@ func toolCatalog(gcfg *globalConfig, cueOn bool) []toolDef {
 					"refs":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "pointers: bd:, finding:, file:, url:, pr:"},
 					"in_reply_to":  str("optional message_id being answered"),
 					"reply_by":     str("optional RFC3339 deadline"),
-					"wake":         str("optional: the only value is now. It makes the receiving seat treat this message as one to act on at once, and it never lowers a message. Send it on a gate or an order that must be read at once, so the raise rides on the envelope and not on the body text; a body that starts with GATE and carries no wake gets a wake_warning on the result."),
+					"wake":         str("optional: the only value is now. It makes the receiving seat treat this message as one to act on at once, and it never lowers a message. Send it on a gate, a stop or an order that must be read at once, so the raise rides on the envelope and not on the body text; a body that starts with GATE and carries no wake gets a wake_warning on the result."),
 					"ask":          str("optional: the intake id (I-<n>) of the operator ask this send answers. When the send is accepted, the shim writes the relay-log entry for it (ask, recipient, text, message id). An id that is not in asks.jsonl refuses the send. One recipient only; not for broadcast addresses."),
 					"kind":         str("optional, with ask: relay, ruling, build, research, question or answer. Defaults to relay when ask is set."),
 					"workspace":    str("optional recipient workspace. Omit and it is resolved from the recipient's live presence; a send to a recipient with no live presence is then refused, not silently misdelivered. Set it to address a known mailbox (no live presence) verbatim; the send is then refused unless a durable consumer filters that subject with that exact filter, or cold is true. Ignored for a global:// address, whose subject carries no workspace."),
@@ -82,6 +82,7 @@ func toolCatalog(gcfg *globalConfig, cueOn bool) []toolDef {
 				"properties": map[string]any{
 					"timeout_seconds": map[string]any{"type": "integer", "description": "how long to wait when nothing is already waiting (default 30, max 120)"},
 					"older":           map[string]any{"type": "boolean", "description": "read, oldest first, the unread mail a capped start did not deliver"},
+					"full":            map[string]any{"type": "boolean", "description": "return every envelope field. By default a message carries only what a reader acts on: an absent tier means local, an absent remaining means zero, and count is the list's length."},
 					"max":             map[string]any{"type": "integer", "description": "most messages to return in one call (default 1, max 50). Above 1, waiting messages return at once, oldest first. On a seat with the strict hold (DIRECTOR_CUE_STRICT=1), a call with no max returns everything waiting that fits, and remaining says what is left."},
 				},
 			},
@@ -100,8 +101,10 @@ func toolCatalog(gcfg *globalConfig, cueOn bool) []toolDef {
 		{
 			Name:        "list_roster",
 			Annotations: readOnly(true),
-			Description: rosterDesc,
-			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+			Description: rosterDesc + " By default each row is one line: address, role, state (stale when the row is not fresh), then no-durable, durable-unknown or unread when they apply.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"full": map[string]any{"type": "boolean", "description": "return every field of every row"},
+			}},
 		},
 		{
 			Name:        "set_presence",

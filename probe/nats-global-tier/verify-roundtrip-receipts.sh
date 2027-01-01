@@ -528,7 +528,7 @@ if [[ "${FAULT:-}" == "not_drained" ]]; then
   echo "FAULT not_drained: the supervisor is parked and will not poll"
 elif [[ -n "$REQ_ID" ]]; then
   for _ in 1 2 3 4 5 6; do
-    out="$(RPC_TIMEOUT=40 s_call 4 wait_for_message '{"timeout_seconds":20}' | text_of)"
+    out="$(RPC_TIMEOUT=40 s_call 4 wait_for_message '{"timeout_seconds":20,"full":true}' | text_of)"
     [[ "$(jq -r '.message.message_id // ""' <<<"$out")" == "$REQ_ID" ]] && { got="$out"; break; }
   done
 fi
@@ -592,7 +592,7 @@ fi
 got=""
 if [[ -n "$AGREE_ID" ]]; then
   for _ in 1 2 3 4 5 6; do
-    out="$(RPC_TIMEOUT=40 d_call 6 wait_for_message '{"timeout_seconds":20}' | text_of)"
+    out="$(RPC_TIMEOUT=40 d_call 6 wait_for_message '{"timeout_seconds":20,"full":true}' | text_of)"
     [[ "$(jq -r '.message.message_id // ""' <<<"$out")" == "$AGREE_ID" ]] && { got="$out"; break; }
   done
 fi
@@ -658,7 +658,7 @@ neg_id="$(jq -r '.message_id // "x"' <<<"$neg_ack" 2>/dev/null || echo x)"
 if [[ "${FAULT:-}" == "neg_has_supervisor" && "$neg_err" != "true" ]]; then
   # Drive the live supervisor to answer it, so a receipt genuinely exists.
   for _ in 1 2 3 4; do
-    o="$(RPC_TIMEOUT=40 s_call 70 wait_for_message '{"timeout_seconds":20}' | text_of)"
+    o="$(RPC_TIMEOUT=40 s_call 70 wait_for_message '{"timeout_seconds":20,"full":true}' | text_of)"
     if [[ "$(jq -r '.message.message_id // ""' <<<"$o")" == "$neg_id" ]]; then
       s_call 71 send_message "$(jq -nc --arg r "$neg_id" '{to:"global://director",performative:"AGREE",text:"receipt sha256=deadbeef",in_reply_to:$r}')" >/dev/null
       break
@@ -679,7 +679,7 @@ neg_receipt=""
 rpc_timeout_clear
 if [[ "$neg_err" != "true" && -n "$neg_id" && "$neg_id" != "x" ]]; then
   for _ in 1 2 3; do
-    out="$(RPC_TIMEOUT=15 d_call 8 wait_for_message '{"timeout_seconds":6}' | text_of)"
+    out="$(RPC_TIMEOUT=15 d_call 8 wait_for_message '{"timeout_seconds":6,"full":true}' | text_of)"
     cand="$(jq -r '.message.in_reply_to // ""' <<<"$out" 2>/dev/null || true)"
     [[ -n "$cand" && "$cand" == "$neg_id" ]] && { neg_receipt="$out"; break; }
   done
@@ -716,7 +716,7 @@ resp="$(s_call 9 send_message "$(jq -nc --arg b "$BODY2" '{to:"global://director
 REQ2="$(text_of <<<"$resp" | jq -r '.message_id // ""')"
 got=""
 for _ in 1 2 3 4 5 6; do
-  out="$(RPC_TIMEOUT=40 d_call 10 wait_for_message '{"timeout_seconds":20}' | text_of)"
+  out="$(RPC_TIMEOUT=40 d_call 10 wait_for_message '{"timeout_seconds":20,"full":true}' | text_of)"
   [[ "$(jq -r '.message.message_id // ""' <<<"$out")" == "$REQ2" ]] && { got="$out"; break; }
 done
 if [[ -z "$got" ]]; then
@@ -729,7 +729,7 @@ else
   got2=""
   if [[ -n "$A2" ]]; then
     for _ in 1 2 3 4 5 6; do
-      out="$(RPC_TIMEOUT=40 s_call 12 wait_for_message '{"timeout_seconds":20}' | text_of)"
+      out="$(RPC_TIMEOUT=40 s_call 12 wait_for_message '{"timeout_seconds":20,"full":true}' | text_of)"
       [[ "$(jq -r '.message.message_id // ""' <<<"$out")" == "$A2" ]] && { got2="$out"; break; }
     done
   fi

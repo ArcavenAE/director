@@ -401,6 +401,16 @@ success. See "Refusal records" below.
 |---|---|---|
 | `timeout_seconds` | 30 (max 120) | how long to block when nothing is already waiting |
 | `max` | 1 (max 50) | most messages to return in one call |
+| `full` | false | return every envelope field |
+
+By default the result is lean. A message carries `message_id`, `performative`,
+`sent_at`, `content.data`, `sender.agent_id` and `sender.role`; `content.refs`,
+`in_reply_to`, `wake` and `reply_by` when set; `sender.workspace` when it differs
+from the reader's; and `recipient.address` when it is not an `agent://` address.
+Beside it, an absent `tier` means local (handled mode always names it), an absent
+`proposed_tier` means routine, `sequence` and `count` are left out, `remaining`
+is left out when every polled inbox reports zero, and `order` is sent once per
+session. The other keys are the same in both forms.
 
 One wait at a time per session; a second open wait is refused and reads nothing.
 
@@ -655,7 +665,22 @@ sequences may include them. An undecodable message is counted in
 
 ### `list_roster`
 
-No arguments. Result:
+| Argument | Default | Meaning |
+|---|---|---|
+| `full` | false | return every field of every row |
+
+By default each row is one line: address, role, state, then `no-durable`,
+`durable-unknown` or `unread` when they apply. A row that is not fresh reads
+`stale` in place of its state. A global supervisor or director row also carries
+`id=`, and a row from another workspace carries `ws=`.
+
+```json
+{ "count": 2, "present": [
+  "agent://ops/operator operator busy",
+  "agent://ops/ops-builder-g1-1 builder stale no-durable" ] }
+```
+
+Result with `full: true`:
 
 ```json
 {

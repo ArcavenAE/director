@@ -56,14 +56,14 @@ func TestABatchWaitThroughCallToolWritesLastDrain(t *testing.T) {
 		t.Fatalf("the wait was not answered first: %v", m)
 	}
 	var got struct {
-		Count     int               `json:"count"`
+		Messages  []json.RawMessage `json:"messages"`
 		Remaining map[string]uint64 `json:"remaining"`
 	}
 	if err := json.Unmarshal([]byte(toolText(t, m)), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Count != 2 {
-		t.Fatalf("setup: the batch carried %d messages, want 2", got.Count)
+	if len(got.Messages) != 2 {
+		t.Fatalf("setup: the batch carried %d messages, want 2", len(got.Messages))
 	}
 	if got.Remaining["local"] != 0 {
 		t.Errorf("remaining = %v, want local 0 (nothing is left behind this reply)", got.Remaining)

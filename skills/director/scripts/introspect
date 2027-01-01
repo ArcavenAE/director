@@ -394,7 +394,7 @@ def read_for_filter(short, text, ts, seat):
         m = w.get("message")
         content = m.get("content") if isinstance(m, dict) else None
         data = content.get("data") if isinstance(content, dict) else None
-        if w.get("tier") != "local" and isinstance(data, str) and names_another_seat(data, seat["name"], seat["host"]):
+        if w.get("tier", "local") != "local" and isinstance(data, str) and names_another_seat(data, seat["name"], seat["host"]):
             mid = m.get("message_id") if isinstance(m.get("message_id"), str) else None
             if mid is None or mid not in seat["counted"]:
                 seat["other"] += 1

@@ -49,7 +49,7 @@
             "type": "string"
           },
           "wake": {
-            "description": "optional: the only value is now. It makes the receiving seat treat this message as one to act on at once, and it never lowers a message. Send it on a gate or an order that must be read at once, so the raise rides on the envelope and not on the body text; a body that starts with GATE and carries no wake gets a wake_warning on the result.",
+            "description": "optional: the only value is now. It makes the receiving seat treat this message as one to act on at once, and it never lowers a message. Send it on a gate, a stop or an order that must be read at once, so the raise rides on the envelope and not on the body text; a body that starts with GATE and carries no wake gets a wake_warning on the result.",
             "type": "string"
           },
           "workspace": {
@@ -73,6 +73,10 @@
       "description": "Block up to timeout_seconds for the next message addressed to this session, then return it. This is a poll: the model must call it. The server cannot push a message into context on its own. One wait at a time per session: a second open wait is refused and reads nothing. With max greater than 1 it returns every waiting message up to max in one call, oldest first, and consumes them as the single form does; run inbox_summary first to see what is waiting without consuming it. The handled mode is on for this session: a read does NOT ack. Each message stays pending until you record it with mark_handled, using its message_id and the tier this result gives.",
       "inputSchema": {
         "properties": {
+          "full": {
+            "description": "return every envelope field. By default a message carries only what a reader acts on: an absent tier means local, an absent remaining means zero, and count is the list's length.",
+            "type": "boolean"
+          },
           "max": {
             "description": "most messages to return in one call (default 1, max 50). Above 1, waiting messages return at once, oldest first. On a seat with the strict hold (DIRECTOR_CUE_STRICT=1), a call with no max returns everything waiting that fits, and remaining says what is left.",
             "type": "integer"
@@ -110,9 +114,14 @@
     },
     {
       "name": "list_roster",
-      "description": "List the sessions currently present, from the presence store. Absence means silence, not a negative report.",
+      "description": "List the sessions currently present, from the presence store. Absence means silence, not a negative report. By default each row is one line: address, role, state (stale when the row is not fresh), then no-durable, durable-unknown or unread when they apply.",
       "inputSchema": {
-        "properties": {},
+        "properties": {
+          "full": {
+            "description": "return every field of every row",
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "annotations": {
