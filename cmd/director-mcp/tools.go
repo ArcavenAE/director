@@ -529,7 +529,13 @@ func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (result any, e
 	}
 	defer release()
 	bus.noteWaited()
-	defer bus.evalCatchup(ctx)
+	// A catch-up counts the global inbox, so not when the hub did not answer;
+	// the heartbeat evaluates it again.
+	defer func() {
+		if !hubSilent(ctx) {
+			bus.evalCatchup(ctx)
+		}
+	}()
 	// After the reads below, so a gap before mail they delivered is recorded.
 	defer func() {
 		bus.lookExpiry(ctx)
@@ -542,6 +548,8 @@ func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (result any, e
 	if a.Older {
 		return bus.readOlder(ctx, max(a.Max, 1))
 	}
+	// Every hub step below spends this one allowance (deaf_seat.go).
+	ctx = withHubBudget(ctx, time.Duration(a.TimeoutSeconds)*time.Second)
 	// Under the strict rule held mail must not stay behind: a wait that names
 	// no max returns everything waiting, in the batch shape.
 	everything := a.MaxUnset && bus.strictDrain
@@ -614,7 +622,9 @@ func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (result any, e
 		if e := bus.globalExpiredUnread(ctx); e != "" {
 			out["global_expired_unread"] = e
 		}
-		beatSilence(ctx, bus, time.Now())
+		if !hubSilent(ctx) {
+			beatSilence(ctx, bus, time.Now())
+		}
 	} else {
 		out["tier"] = res.Tier
 		// Inherited mail is read outside res; its tier was read all the same.
@@ -723,7 +733,9 @@ func batchResultOf(ctx context.Context, bus *Bus, res batchResult) (any, error) 
 		if e := bus.globalExpiredUnread(ctx); e != "" {
 			out["global_expired_unread"] = e
 		}
-		beatSilence(ctx, bus, time.Now())
+		if !hubSilent(ctx) {
+			beatSilence(ctx, bus, time.Now())
+		}
 	} else {
 		rem, failed := bus.remainingRead(ctx)
 		out["remaining"] = rem

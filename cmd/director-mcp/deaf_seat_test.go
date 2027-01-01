@@ -397,3 +397,38 @@ func directJS(t *testing.T, url string) jetstream.JetStream {
 	}
 	return js
 }
+
+// The hub answers and only the roster read runs past its deadline. That is not
+// a failed global read, however long it lasts.
+func TestCueDoesNotCallALateRosterReadUnread(t *testing.T) {
+	r := newSavedRosterRig(t)
+	r.warm(t)
+	r.mode.Store(rosterLate)
+	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	var cues []map[string]any
+	cfg := defaultCueConfig()
+	cfg.Enabled = true
+	c := newCue(cfg, busCueSource{r.bus},
+		func(p map[string]any) { cues = append(cues, p) },
+		func([]string, string) {},
+		func() time.Time { return now },
+		func() string { return "nonce" },
+	)
+	if v, ch := c.handshake("2025-11-25"); v != "2025-11-25" || !ch {
+		t.Fatalf("handshake: got %q channel=%v", v, ch)
+	}
+	c.initialized()
+	r.send(t, "drop1", "FOR alpha-supervisor\nnot for you")
+	for _, d := range []time.Duration{time.Second, 6 * time.Minute, 6 * time.Minute} {
+		now = now.Add(d)
+		c.tick(r.ctx)
+	}
+	if r.reads.Load() == 0 {
+		t.Fatal("setup: no tick read the roster")
+	}
+	for _, p := range cues {
+		if m, _ := p["meta"].(map[string]any); m["kind"] == unreadKind {
+			t.Fatalf("a late roster read was reported as an unread global side: %v", p["content"])
+		}
+	}
+}

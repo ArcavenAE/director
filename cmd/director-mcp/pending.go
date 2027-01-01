@@ -305,6 +305,13 @@ func (b *Bus) pendingTiersFor(ctx context.Context, counted bool) (tierCounts, er
 	if g == nil {
 		return c, nil
 	}
+	// Half of what the caller has left, so a silent hub leaves time for the rest.
+	outer := ctx
+	if dl, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(outer, time.Until(dl)/2)
+		defer cancel()
+	}
 	var gdel uint64
 	gset := false
 	filtered := g.forFilter != nil
@@ -339,7 +346,9 @@ func (b *Bus) pendingTiersFor(ctx context.Context, counted bool) (tierCounts, er
 		}
 	})
 	if err != nil {
-		return tierCounts{}, err
+		// The local count is good and is returned with the error, so the cue
+		// still raises local mail.
+		return c, &globalUnreadError{err}
 	}
 	if !gset {
 		gdel = gi.NumPending + uint64(gi.NumAckPending)

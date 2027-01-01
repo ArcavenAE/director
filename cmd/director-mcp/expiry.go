@@ -468,7 +468,7 @@ func (b *Bus) lookExpiry(ctx context.Context) {
 	b.globalMu.Lock()
 	g := b.global
 	b.globalMu.Unlock()
-	if g == nil {
+	if g == nil || hubSilent(ctx) {
 		return
 	}
 	gctx, gcancel := context.WithTimeout(ctx, streamReadTimeout)

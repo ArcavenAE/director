@@ -547,6 +547,8 @@ type globalTier struct {
 	// time the hub was asked; "" when there is no such reason. It stays across
 	// the polls between two asks, and a pulled message clears it.
 	unheard string
+	// silent is why the last wait could not ask the hub at all (deaf_seat.go).
+	silent string
 
 	// lookup is a test seam for the hub lookup of the durable; nil in
 	// production (lookupConsumer).
@@ -1000,7 +1002,13 @@ func (g *globalTier) restore(ctx context.Context, agentID, instance string) (boo
 	g.mu.Lock()
 	g.checked = time.Now()
 	g.mu.Unlock()
-	pending, err := g.lookupConsumer(ctx, durable)
+	lctx := ctx
+	if h := hubBudgetFrom(ctx); h != nil {
+		var cancel context.CancelFunc
+		lctx, cancel = h.callContext(ctx)
+		defer cancel()
+	}
+	pending, err := g.lookupConsumer(lctx, durable)
 	if err == nil {
 		g.setUnheard(untakenNote(pending))
 		return false, nil
