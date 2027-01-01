@@ -11,7 +11,7 @@
 #     "- PROPOSAL <path>"; anything it could not read is a "- GAP ..." line
 #   - what was proposed is kept under $DIRECTOR_STATE/swap-back/, so a reset is proposed once
 #     in said.json there; a state file it cannot read or write is named, exits nonzero, proposes nothing
-#   - a proposal lists seats under "Move back:" and "Also off their preferred login:", and names a
+#   - a proposal lists seats under "Seats that could move back:" and "Also off their preferred login:", and names a
 #     swap record as "before record: <path>"
 #   - a "now resets T" line says the window BEFORE T reset; the later "reset at T" line is another reset
 #   - a reset counts as proposed only once its file is written, and not while the only seats it
@@ -47,6 +47,7 @@ cat >"$bin/marvel" <<'EOF'
 echo "$*" >>"$FIX/calls"
 c=""; prev=""
 for a in "$@"; do [ "$prev" = --cluster ] && c="$a"; prev="$a"; done
+[ -n "$c" ] && [ -e "$FIX/hang.$c" ] && exec sleep 30
 case "$1 $2" in
   "config list") cat "$FIX/config.list" ;;
   events\ *) [ -e "$FIX/events.$c.fail" ] && { { [ -s "$FIX/events.$c.fail" ] && cat "$FIX/events.$c.fail" || echo "Error: dial: refused"; } >&2; exit 1; }; cat "$FIX/events.$c" 2>/dev/null; exit 0 ;;
@@ -100,7 +101,7 @@ add_south() { printf '     south  mrvl://x  /x/key\n' >>"$FIX/config.list"; }
 run() { # run swap-back; stdout and stderr in $root/out, status in rc
   rc=0
   env -i HOME="$H" PATH="$bin:/usr/bin:/bin:$(dirname "$PY")" TMPDIR="$root" FIX="$FIX" DIRECTOR_STATE="$DIRECTOR" \
-    PYTHONDONTWRITEBYTECODE=1 "$SWAP" "$@" >"$root/out" 2>&1 || rc=$?
+    PYTHONDONTWRITEBYTECODE=1 ${LIMITS_ENV:-} "$SWAP" "$@" >"$root/out" 2>&1 || rc=$?
   cat "$FIX/calls" >>"$root/allcalls"
 }
 count() { grep -c '^- PROPOSAL ' "$root/out" || true; }
@@ -132,7 +133,7 @@ check "1 no event: no proposal" eval '[[ $rc == 0 && "$(count)" == 0 ]]'
 swapped
 ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
 run
-text="$(proposal)"; back="$(section "Move back:" "$text")"
+text="$(proposal)"; back="$(section "Seats that could move back:" "$text")"
 check "2 one proposal" eval '[[ $rc == 0 && "$(count)" == 1 ]]'
 check "2 names the seat and the pair" has "north w1/red-1 (red builder): on ~/.claude-acct/beta, preferred ~/.claude-acct/alpha" "$back"
 check "2 names the newest record of that team" has "before record: $DIRECTOR/team-swaps/team-swap-north-w1-red-20260102-0000-before.md" "$text"
@@ -176,7 +177,7 @@ seat north blue-1 blue builder claude -
 seat north grey-1 grey builder claude -
 ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
 run
-text="$(proposal)"; back="$(section "Move back:" "$text")"; rest="$(section "Also off their preferred login:" "$text")"
+text="$(proposal)"; back="$(section "Seats that could move back:" "$text")"; rest="$(section "Also off their preferred login:" "$text")"
 check "4 moved-in-place seat listed with current and preferred" has "w1/green-1 (green builder): on ~/.claude-acct/beta, preferred ~/.claude-acct/alpha" "$back"
 check "4 an unset login reads as default" has "w1/grey-1 (grey builder): on default, preferred ~/.claude-acct/alpha" "$back"
 check "4 a seat belonging elsewhere is in the second list only" eval 'has "w1/blue-1 " "$rest" && lacks "w1/blue-1 " "$back"'
@@ -216,7 +217,7 @@ seat north new-1 new builder claude "$BETA"
 ev north "account codex default - /Users/u1/.codex-acct/gamma: five_hour window reset at 2026-01-05T11:00:00Z"
 run
 text="$(proposal)"
-check "7 codex login comes from account_home" has "w1/cx-1 (cx builder): on ~/.codex-acct/delta, preferred ~/.codex-acct/gamma" "$(section "Move back:" "$text")"
+check "7 codex login comes from account_home" has "w1/cx-1 (cx builder): on ~/.codex-acct/delta, preferred ~/.codex-acct/gamma" "$(section "Seats that could move back:" "$text")"
 check "7 a role with no row is named" has "w1/new-1 (new builder): no preferred login recorded" "$text"
 
 # 8. nothing else from a seat's environment is kept
@@ -235,11 +236,11 @@ row south red builder claude default
 seat north red-1 red builder claude "$BETA"
 seat south red-2 red builder claude "$BETA"
 ev north "$(by_time default-home 2026-01-05T11:00:00Z)"
-run; text="$(proposal)"; back="$(section "Move back:" "$text")"
+run; text="$(proposal)"; back="$(section "Seats that could move back:" "$text")"
 check "10b a default-folder reset moves only that cluster's seats" eval 'has "north w1/red-1 " "$back" && lacks "south w1/red-2" "$back"'
 ev south "$(by_time default-home 2026-01-05T11:00:00Z)"
 run
-check "10b the other cluster's default folder gets its own proposal" eval '[[ "$(count)" == 1 ]] && has "south w1/red-2 " "$(section "Move back:" "$(proposal)")"'
+check "10b the other cluster's default folder gets its own proposal" eval '[[ "$(count)" == 1 ]] && has "south w1/red-2 " "$(section "Seats that could move back:" "$(proposal)")"'
 
 # 11. a state file that cannot be read or written: say so, exit nonzero, propose nothing
 swapped
@@ -334,7 +335,7 @@ row north blue builder claude default
 seat north blue-1 blue builder claude /Users/u1/.claude
 ev north "account codex default - default-home: five_hour window reset at 2026-01-05T11:00:00Z"
 run
-text="$(proposal)"; back="$(section "Move back:" "$text")"
+text="$(proposal)"; back="$(section "Seats that could move back:" "$text")"
 check "20 a codex default reset moves the codex seat only" eval 'has "w1/cx-1 " "$back" && lacks "w1/red-1 " "$back"'
 check "20b a seat naming the default folder is on it" eval '[[ -n "$text" ]] && lacks "w1/blue-1 " "$text"'
 
@@ -382,7 +383,7 @@ ended north red-3 crashed
 ended north blue-2 succeeded
 ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
 run
-text="$(proposal)"; back="$(section "Move back:" "$text")"
+text="$(proposal)"; back="$(section "Seats that could move back:" "$text")"
 check "24 a succeeded seat is in neither list, a crashed one stays" eval 'has "w1/red-1 " "$back" && has "w1/red-3 " "$back" && lacks "w1/red-2 " "$text" && lacks "w1/blue-2 " "$text"'
 swapped
 ended north red-1 succeeded
@@ -451,6 +452,55 @@ check "28b control characters in an error line are shown escaped" eval 'grep -qF
 world
 run --help
 check "29 help does not claim nothing was proposed" eval 'grep -q "may already be there" "$root/out" && ! grep -q "proposes nothing" "$root/out"'
+
+# 31. a record folder that cannot be listed is one GAP, and the proposal is still written
+swapped; mv "$DIRECTOR/team-swaps" "$DIRECTOR/swaps.was"; : >"$DIRECTOR/team-swaps"
+row north red reader claude "~/.claude-acct/alpha"; seat north red-9 red reader claude "$BETA"
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+run; text="$(proposal)"
+check "31 unlistable records: proposal written, one GAP in it and in the output" eval '[[ $rc == 0 && "$(count)" == 1 && "$(grep -c "^- GAP.*team-swaps" "$root/out")" == 1 && "$(grep -c "GAP.*team-swaps" <<<"$text")" == 1 ]]'
+
+# 32. a reset that names no known folder is a GAP and is not recorded
+swapped
+ev north "$(by_time unknown 2026-01-05T11:00:00Z)"
+run
+check "32 unknown folder reset: GAP, not recorded" eval '[[ $rc == 0 && "$(count)" == 0 ]] && grep -q "^- GAP cluster north" "$root/out" && ! grep -qs unknown "$DIRECTOR/swap-back/said.json"'
+
+# 33. a cluster that hangs is given up on, is not asked twice, and the others still count
+swapped; add_south; : >"$FIX/hang.south"
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+began=$SECONDS; LIMITS_ENV="SWAP_BACK_CALL_TIMEOUT=1"; run; LIMITS_ENV=""
+check "33 hung cluster: GAP, asked once, proposal made" eval '[[ $rc == 0 && "$(count)" == 1 && $((SECONDS - began)) -lt 15 && "$(grep -c -- "--cluster south" "$FIX/calls")" == 1 ]] && grep -q "^- GAP cluster south" "$root/out"'
+text="$(proposal)"
+check "33b the proposal says the unread cluster gets no later one" has "get no later proposal" "$text"
+swapped; add_south; printf '     east   mrvl://y  /y/key\n' >>"$FIX/config.list"; : >"$FIX/hang.south"
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+began=$SECONDS; LIMITS_ENV="SWAP_BACK_CALL_TIMEOUT=20 SWAP_BACK_BUDGET=3"; run; LIMITS_ENV=""
+check "33c past the budget each cluster left is a GAP and is not asked" eval '[[ $rc == 0 && "$(count)" == 1 && $((SECONDS - began)) -lt 15 ]] && grep -q "^- GAP cluster east" "$root/out" && ! grep -q -- "--cluster east" "$FIX/calls"'
+
+# 34. what the proposal says
+swapped
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+run; text="$(proposal)"
+check "34 says how old the reset is and that a moved seat may be listed" eval 'has "old when this was written" "$text" && has "moved on purpose since" "$text"'
+check "34b reads as a proposal, not a command" eval 'has "Proposal to swap back:" "$text" && has "The supervisor decides" "$text" && lacks "Move back:" "$text"'
+check "34c proposals/sent exists beside them" eval '[[ -n "$text" && -d "$DIRECTOR/swap-back/proposals/sent" ]]'
+
+# 35. seats that cannot be judged are named
+swapped
+seat north red-7 red builder claude "<value>"
+row north red cx claude "~/.claude-acct/alpha"; seat north cx-9 red cx codex /Users/u1/.claude-acct/alpha
+run
+check "35 an unknown login is a GAP" grep -q "^- GAP.*north/w1/red-7" "$root/out"
+check "35b a row for another harness is a GAP" grep -q "^- GAP.*north/w1/cx-9" "$root/out"
+
+# 36. said.json that is not a list is unreadable, not a traceback
+for bad in '{}' '7'; do
+  swapped; ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+  mkdir -p "$DIRECTOR/swap-back"; printf '%s' "$bad" >"$DIRECTOR/swap-back/said.json"
+  run
+  check "36 said.json $bad cannot be read" eval '[[ $rc == 2 && "$(count)" == 0 ]] && grep -q "cannot read" "$root/out" && ! grep -q Traceback "$root/out"'
+done
 
 # 12. the help says what a proposal cannot know
 world
