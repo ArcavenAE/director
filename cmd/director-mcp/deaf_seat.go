@@ -266,6 +266,7 @@ type globalOutage struct {
 // answer then clears a later failure, or an outage that a later answer ended is
 // kept. Until the cue's next good read, a notice can then give a wrong start, or
 // one can be missing or extra.
+// A notice already sent still counts toward the hourly limit after that read.
 func (c *cue) hubHeard(at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
