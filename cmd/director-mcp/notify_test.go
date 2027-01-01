@@ -507,9 +507,8 @@ func TestNotifyTwoAtOnceSendOnce(t *testing.T) {
 	}
 }
 
-// Two ticks overlap and the set changes between them. Both passes wait on the
-// record, and each must send what the status holds once it has the record, so
-// the older set is never sent and recorded over the newer one.
+// The status file changes while passes wait on the record. Each must send what
+// the file holds once it has the lock, not what it held before the wait.
 func TestNotifyTwoAtOnceWithDifferentSetsSendsTheNewer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -618,6 +617,32 @@ func TestNotifyAnUnreadableRecordIsReported(t *testing.T) {
 	}
 	if n := len(inboxBodies(t, ctx, js, supInbox)); n != 1 {
 		t.Fatalf("sent %d messages, want 1", n)
+	}
+}
+
+// A record that cannot be read for a reason other than its content stops the
+// send: sending without knowing what was last sent would repeat at every pass.
+func TestNotifyARecordThatCannotBeOpenedSendsNothing(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := startScratchServer(t)
+	_, js := provision(t, ctx, url)
+	holder(t, ctx, js, "ops", "ops-supervisor-g1-0", "supervisor")
+	dir := notifySeat(t)
+	record := filepath.Join(dir, "notify-last.json")
+	if err := os.Mkdir(record, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := status(t, dir, allStepsOK, map[string]any{"intakes": intake("I-1")})
+	code, errs := notify(t, url, path, "role://ops/supervisor")
+	if code == 0 || !strings.Contains(errs, "nothing sent") {
+		t.Errorf("exit %d, stderr %q, want a failure saying nothing was sent", code, errs)
+	}
+	if n := len(inboxBodies(t, ctx, js, supInbox)); n != 0 {
+		t.Errorf("sent %d messages, want none", n)
+	}
+	if entries, err := os.ReadDir(record); err != nil || len(entries) != 0 {
+		t.Errorf("the record changed: %v, %d entries", err, len(entries))
 	}
 }
 
