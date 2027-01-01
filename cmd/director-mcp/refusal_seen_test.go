@@ -31,19 +31,19 @@ func TestWrongClusterRefusalSaysWhatTheLedgerSaw(t *testing.T) {
 	}{
 		{"cluster not in the ledger lists the known clusters", &seenView{state: seenLedger, entries: map[string]globalEntry{
 			"cluster-b/supervisor": ledger["cluster-b/supervisor"], "cluster-a/supervisor": ledger["cluster-a/supervisor"]}, now: now},
-			[]string{"not seen by this director since 2026-10-18T12:00:00Z", "clusters seen by this director: cluster-a, cluster-b", "nothing was sent", "R-92"},
+			[]string{absentClusterWords, "not seen by this director since 2026-10-18T12:00:00Z", "clusters seen by this director: cluster-a, cluster-b", "nothing was sent", "R-92"},
 			[]string{"never"}},
 		{"cluster in the ledger gives last seen and age", &seenView{state: seenLedger, entries: ledger, now: now},
 			[]string{"last saw cluster \"mokuzai\" at 2026-10-20T10:30:00Z (1h30m ago)", "name is probably right", "nothing was sent", "R-92"},
 			[]string{"likely wrong", "never"}},
 		{"no ledger points at marvel config", &seenView{state: seenNoLedger, now: now},
-			[]string{"keeps no record of the clusters it has seen", "marvel config", "nothing was sent", "R-92"},
-			[]string{"never", "clusters seen by this director"}},
+			[]string{absentClusterWords, "keeps no record of the clusters it has seen", "marvel config", "nothing was sent", "R-92"},
+			[]string{"may be wrong", "never", "clusters seen by this director"}},
 		{"an empty ledger reads as no record", &seenView{state: seenLedger, entries: map[string]globalEntry{}, now: now},
-			[]string{"keeps no record of the clusters it has seen", "marvel config"},
+			[]string{absentClusterWords, "keeps no record of the clusters it has seen", "marvel config"},
 			[]string{"since 0001"}},
 		{"an unreadable ledger says so", &seenView{err: errors.New("bucket gone"), now: now},
-			[]string{"ask ledger could not be read (bucket gone)", "NOT established", "marvel config", "R-92"},
+			[]string{absentClusterWords, "ask ledger could not be read (bucket gone)", "NOT established", "marvel config", "R-92"},
 			[]string{"probably right", "clusters seen by this director"}},
 	}
 	for _, tt := range tests {
@@ -114,9 +114,12 @@ func TestPublishToUnknownClusterListsKnownClusters(t *testing.T) {
 	if err == nil {
 		t.Fatal("a send to an unregistered cluster must refuse")
 	}
-	for _, w := range []string{"not seen by this director since", "clusters seen by this director: cluster-b", "nothing was sent"} {
+	for _, w := range []string{absentClusterWords, "not seen by this director since", "clusters seen by this director: cluster-b", "nothing was sent"} {
 		if !strings.Contains(err.Error(), w) {
 			t.Errorf("want %q in:\n%s", w, err)
 		}
 	}
 }
+
+// The sentence every sender to an absent, unseen cluster gets (aae-orc-j5nco).
+const absentClusterWords = "there is no presence for that cluster, and the link to it may be down"
