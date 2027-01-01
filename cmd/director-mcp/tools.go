@@ -38,6 +38,8 @@ func toolCatalog(gcfg *globalConfig, cueOn bool) []toolDef {
 	if gcfg != nil {
 		toDesc += ", or across hosts global://director (also written role://director) and global://{cluster}/supervisor. A global send is refused before publish when nobody is live at that address."
 		sendDesc += " This session is " + gcfg.selfAddress() + " at the global tier: reply to a global message with global://director, and name a cluster (list_roster shows them) to reach its supervisor."
+		// The global sentence on batch order says more, so it replaces the local one.
+		waitDesc = strings.Replace(waitDesc, " A batch is listed oldest first within a tier, local before global; the list order is not a delivery priority.", "", 1)
 		waitDesc += " It polls the local inbox and this session's global inbox, and the result names the tier the message came from. A batch is listed local first, then global, each tier oldest first, and its budget is split by turn between the tiers, so the list order is not a delivery priority; sequence numbers order messages within a tier only."
 		summaryDesc += " Covers both the local inbox and this session's global inbox."
 		rosterDesc += " Rows from both tiers are merged: a global supervisor or director row is addressed global://, and with full: true every row carries a tier column and global rows the cluster and role."
@@ -511,6 +513,15 @@ func (p polledTiers) list() []string {
 	return out
 }
 
+// emptyNote is the note on a wait that returned nothing. Beside a global
+// warning it must not call the result silence.
+func emptyNote(globalWarn string) string {
+	if globalWarn != "" {
+		return "no message within the window; not a clean silence, see global_warning"
+	}
+	return "no message within the window; this is silence, not failure"
+}
+
 func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (result any, err error) {
 	release, since, ok := bus.openWait()
 	if !ok {
@@ -596,7 +607,7 @@ func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (result any, e
 		out["local_warning"] = localWarn
 	}
 	if res.Env == nil {
-		out["note"] = "no message within the window; this is silence, not failure"
+		out["note"] = emptyNote(res.GlobalWarn)
 		if e := bus.expiredUnread(ctx); e != "" {
 			out["expired_unread"] = e
 		}
@@ -705,7 +716,7 @@ func batchResultOf(ctx context.Context, bus *Bus, res batchResult) (any, error) 
 	}
 	bus.addHeld(out, items)
 	if len(items) == 0 {
-		out["note"] = "no message within the window; this is silence, not failure"
+		out["note"] = emptyNote(res.GlobalWarn)
 		if e := bus.expiredUnread(ctx); e != "" {
 			out["expired_unread"] = e
 		}

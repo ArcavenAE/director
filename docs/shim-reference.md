@@ -442,7 +442,11 @@ the global inbox: global mode is off, or no read of it succeeded, and
 only, because that call stops at the first message. Returned mail (below) lists
 none. A listed tier means a read of it returned mail or came back empty without
 an error, not that the hub answered: across a leaf link an unanswered pull also
-looks empty.
+looks empty. So after an empty global pull the shim asks the hub about the
+session's durable, at most once per 30 seconds. When the hub does not answer,
+cannot recreate a lost durable, or counts mail waiting that the pull did not
+get, `global_warning` says so, and `note` reads "no message within the window;
+not a clean silence, see global_warning".
 
 An empty poll also carries `expired_unread` when the local inbox stream has aged
 past this seat's position: mail for the seat inside that gap may have expired
@@ -693,6 +697,11 @@ these that applies. A row that is not fresh reads `stale` in place of its state.
 | `id=<agent>` | on a global supervisor or director row, the seat behind the address |
 | `cluster=<name>` | on any other global row, its cluster |
 | `ws=<name>` | another workspace; with no `ws=` the row is in the reader's own |
+
+These words apply to local and global rows alike. On a row that reads
+`durable-unknown`, a missing `unread` proves nothing, because no count was read.
+A global row of another cluster reads that way when the credential may not read
+that cluster's consumers.
 
 ```json
 { "count": 2, "present": [
