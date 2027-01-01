@@ -57,8 +57,10 @@ package main
 // before.
 //
 // A FOR line after the leading block is read for one thing only: whether it names
-// this seat by its own full name, by the same rule as the cut prose. If it does,
-// the message delivers (aae-orc-luhl3). A later FOR line naming anyone else
+// this seat by its own full name, by the same rule as the cut prose, or by the id
+// of a predecessor (ownLineage, which for a stand-in seat covers the stood-in
+// team's ids in its role). If it does, the message delivers (aae-orc-luhl3). A
+// role or team name there does not count. A later FOR line naming anyone else
 // changes nothing. Delivering on any later FOR line was rejected, because quoted
 // mail carries FOR lines and would then reach every seat.
 
@@ -82,6 +84,9 @@ import (
 // It is AGENT_STATE's TTL (presenceTTL): an older row may belong to a seat
 // that has since moved or gone, which is the stale-roster case that delivers.
 const forRowFresh = presenceTTL
+
+// forPunct is trimmed from a word before it is read as a name in prose.
+const forPunct = ".,;:!?()[]\"'`"
 
 var (
 	forLine   = regexp.MustCompile(`(?i)^FOR[ \t]+(.+)$`)
@@ -241,7 +246,7 @@ func forList(text string) (names, prose []string) {
 func (f *forFilter) forProseNamesSelf(prose []string) bool {
 	own := []string{f.agentID, forGenSfx.ReplaceAllString(f.agentID, "")}
 	for _, w := range prose {
-		w = strings.Trim(w, ".,;:!?()[]\"'`")
+		w = strings.Trim(w, forPunct)
 		if i := strings.LastIndex(w, "@"); i >= 0 {
 			if c := w[i+1:]; c != "" && c != f.cluster {
 				continue // name@other-cluster is not this seat
@@ -258,7 +263,7 @@ func (f *forFilter) forProseNamesSelf(prose []string) bool {
 }
 
 // laterForNamesSelf reports whether a FOR line after the first leading ones names
-// this seat by its own full name. leading is the number of lines forTexts read,
+// this seat by its own full name or a predecessor's id. leading is the number of lines forTexts read,
 // which are the first FOR lines of data and are judged by the names rule.
 func (f *forFilter) laterForNamesSelf(data string, leading int) bool {
 	sep := func(r rune) bool { return r == ',' || unicode.IsSpace(r) }
@@ -271,8 +276,15 @@ func (f *forFilter) laterForNamesSelf(data string, leading int) bool {
 			leading--
 			continue
 		}
-		if f.forProseNamesSelf(strings.FieldsFunc(m[1], sep)) {
+		words := strings.FieldsFunc(m[1], sep)
+		if f.forProseNamesSelf(words) {
 			return true
+		}
+		for _, w := range words {
+			name, cluster := forSplit(strings.Trim(w, forPunct))
+			if (cluster == "" || cluster == f.cluster) && f.ownLineage(name) {
+				return true
+			}
 		}
 	}
 	return false
