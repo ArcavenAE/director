@@ -632,7 +632,7 @@ counts live in memory since the shim started, and the field is absent with no
 global tier. The presence beat's and the drain's reads are not counted, except
 that the reason a beat's count was stored for is counted once, by the first poll
 that reads it. A read of a stored count moves at most one key; one peek can move
-`maybe_consumed` and a roster key together. It always carries six keys:
+`maybe_consumed`, `saved_roster` and a roster key together. It always carries seven keys:
 
 | Key | Counts |
 |---|---|
@@ -642,8 +642,26 @@ that reads it. A read of a stored count moves at most one key; one peek can move
 | `roster_unread` | the same before the deadline: the roster could not be read, or did not place the name |
 | `maybe_consumed` | a peek where listed messages the durable no longer counts cancelled drops |
 | `cached_doubt` | a later read of a stored full-limit count, answered with no peek |
+| `saved_roster` | a peek where the roster read was late and the saved roster left a message out |
 
 A failed off-roster notice keeps its message counted and moves no key.
+
+When the roster read behind the cue runs past its deadline, the cue decides from
+the last complete roster the shim read, if that read began no more than 90 s
+ago (the age at which a presence row stops proving a seat). It leaves a message
+out only when every name on its FOR lines is another seat in that roster. A new,
+missing, stale or shared name still wakes the seat, as does a read that fails
+without being late. The 90 s are wall time. They limit how long the saved
+roster is trusted, not how late mail can be: mail that a newer roster would hand
+this seat can be announced 90 s later, plus the wait for the next successful
+sample (one is tried every 2 s). The same count feeds the seat's
+presence row (`unread_deliverable_global`), its pending age and the heartbeat,
+so they change with the cue. The drain, `inbox_summary` and the heartbeat sweep
+always read the roster live. A count decided this way is reused for up to 5 s
+while nothing arrives or leaves. Behind a late cue read, and not while a saved
+roster is under 30 s old, one read with a 5 s deadline runs so that it keeps up. A
+presence row that cannot be read means no read counts as complete, so nothing new
+is saved while it stays.
 
 ```json
 {
