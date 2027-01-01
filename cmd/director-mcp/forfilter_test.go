@@ -98,6 +98,47 @@ func TestForFilterDecisions(t *testing.T) {
 	}
 }
 
+// A FOR line after the leading block that names this seat by its own full name
+// delivers (aae-orc-luhl3). Dropping acks the message, so a miss is silent loss.
+func TestForFilterLaterForLineNamingSelfDelivers(t *testing.T) {
+	cases := []struct{ name, data string }{
+		{"base id after a body line", "FOR alpha-supervisor\nbody\n\nFOR operator\nmore"},
+		{"base id after a blank line", "FOR alpha-supervisor\n\nFOR operator\nmore"},
+		{"full agent id", "FOR alpha-supervisor\nbody\nFOR operator-g3-0: more"},
+		{"among other names", "FOR alpha-supervisor\nbody\nfor ops-builder,operator and more"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := forTestFilter(forTestRows(), nil)
+			e := &Envelope{Content: Content{Data: c.data}}
+			if drop, _ := f.drops(context.Background(), e); drop {
+				t.Fatalf("%q: dropped mail that a later FOR line addresses to this seat", c.data)
+			}
+		})
+	}
+}
+
+// Any other later FOR line changes nothing: quoted mail must not reach every seat.
+func TestForFilterLaterForLineNamingOthersStillDrops(t *testing.T) {
+	cases := []struct{ name, data string }{
+		{"another seat", "FOR alpha-supervisor\nbody\nFOR ops-builder"},
+		{"team-role is not a full own name", "FOR alpha-supervisor\nbody\nFOR ops-supervisor"},
+		{"quoted line", "FOR alpha-supervisor\n> FOR operator"},
+		{"indented line", "FOR alpha-supervisor\nbody\n  FOR operator"},
+		{"own name on another cluster", "FOR alpha-supervisor\nbody\nFOR operator@c2"},
+		{"own name outside a FOR line", "FOR alpha-supervisor\nask operator about it"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := forTestFilter(forTestRows(), nil)
+			e := &Envelope{Content: Content{Data: c.data}}
+			if drop, _ := f.drops(context.Background(), e); !drop {
+				t.Fatalf("%q: delivered, want drop", c.data)
+			}
+		})
+	}
+}
+
 // A row on this team that answers to the same name keeps the mail.
 func TestForFilterSameNameOnThisTeamDelivers(t *testing.T) {
 	rows := append(forTestRows(), forRow("shared-g1-0", "ops", "shared", "c1", time.Second),
