@@ -66,7 +66,6 @@ type Server struct {
 	cueOut      chan map[string]any
 	cueOutOnce  sync.Once
 	cueDropNote atomic.Int64
-	orderShown  atomic.Bool // the batch order note has been sent once (lean.go)
 	tools       []toolDef
 	log         func(string, ...any)
 	// cue is the P1 channel cue, nil unless the seat opted in (cue.go).

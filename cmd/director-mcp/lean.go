@@ -44,17 +44,14 @@ func (s *Server) leanResult(name string, args json.RawMessage, res any) any {
 		leanRoster(m, b.self.Workspace, time.Now())
 		return m
 	}
-	l := leanWait{self: b.self.Workspace, handled: b.handled != nil}
+	l := leanWait{self: b.self.Workspace, own: "agent://" + b.self.Team + "/" + b.self.AgentID, handled: b.handled != nil}
 	l.result(m)
-	// The order note never changes, so a session is told it once.
-	if _, ok := m["order"]; ok && s.orderShown.Swap(true) {
-		delete(m, "order")
-	}
 	return m
 }
 
 type leanWait struct {
 	self string // the reader's workspace
+	own  string // the reader's own agent:// address
 	// handled keeps tier on every item: mark_handled takes it.
 	handled bool
 }
@@ -67,6 +64,8 @@ func (l leanWait) result(m map[string]any) {
 			}
 		}
 		delete(m, "count")
+		// The same on every batch, so the tool description says it instead.
+		delete(m, "order")
 	} else if _, ok := m["message"]; ok {
 		l.item(m)
 	}
@@ -106,7 +105,11 @@ func pick(from map[string]any, keys ...string) map[string]any {
 func (l leanWait) envelope(env map[string]any) map[string]any {
 	out := pick(env, "message_id", "in_reply_to", "performative", "wake", "reply_by", "sent_at")
 	if c, ok := env["content"].(map[string]any); ok {
-		out["content"] = pick(c, "data", "refs")
+		content := pick(c, "data", "refs")
+		if t, ok := c["type"]; ok && t != "text" {
+			content["type"] = t
+		}
+		out["content"] = content
 	}
 	if s, ok := env["sender"].(map[string]any); ok {
 		sender := pick(s, "agent_id", "role", "workspace")
@@ -115,10 +118,11 @@ func (l leanWait) envelope(env map[string]any) map[string]any {
 		}
 		out["sender"] = sender
 	}
-	// A seat's own address says nothing to that seat. A role, broadcast or
-	// global address says which of its inboxes the message came to.
+	// A seat's own address says nothing to that seat. Any other one says which
+	// inbox the message came to: a role, broadcast or global one, or a
+	// predecessor's on inherited mail.
 	if r, ok := env["recipient"].(map[string]any); ok {
-		if addr, _ := r["address"].(string); addr != "" && !strings.HasPrefix(addr, "agent://") {
+		if addr, _ := r["address"].(string); addr != "" && addr != l.own {
 			out["recipient"] = map[string]any{"address": addr}
 		}
 	}
@@ -126,7 +130,8 @@ func (l leanWait) envelope(env map[string]any) map[string]any {
 }
 
 // nothingRemains is true only when every inbox this call polled reports zero. A
-// tier left out of remaining could not be read, and that is not zero.
+// tier left out of remaining could not be read, and that is not zero. Returned
+// mail polls no inbox, so there is nothing to check its counts against.
 func nothingRemains(m map[string]any) bool {
 	rem, ok := m["remaining"].(map[string]any)
 	if !ok || len(rem) == 0 {
@@ -138,7 +143,7 @@ func nothingRemains(m map[string]any) bool {
 		}
 	}
 	polled, _ := m["polled"].([]any)
-	return !slices.ContainsFunc(polled, func(tier any) bool {
+	return len(polled) > 0 && !slices.ContainsFunc(polled, func(tier any) bool {
 		name, _ := tier.(string)
 		_, read := rem[name]
 		return !read
@@ -197,6 +202,19 @@ func rosterLine(row map[string]any, self string, now time.Time) string {
 	}
 	if n, ok := row["unread"].(json.Number); ok && n != "0" {
 		line = append(line, "unread")
+	}
+	// A seat the cue will not wake, or whose mail is not being read, says so.
+	if cue := str("cue"); cueStatesThatDoNotWake[cue] {
+		line = append(line, "cue="+cue)
+	}
+	flags, _ := row["flags"].([]any)
+	for _, f := range flags {
+		switch f {
+		case flagNoCue, flagPendingAgeOver:
+			line = append(line, f.(string))
+		case flagPendingAgeUnreported:
+			line = append(line, "age-unreported")
+		}
 	}
 	if ws := str("workspace"); ws != "" && ws != self {
 		line = append(line, "ws="+ws)
