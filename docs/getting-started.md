@@ -584,7 +584,7 @@ cron = "*/30 * * * *"     # match [loop] tick_interval
 timezone = "UTC"
 concurrency = "forbid"
 active_deadline = "15m"
-stale_after = "2h"
+stale_after = "2h"        # longer than tick_interval
 ```
 
 The command needs `director-mcp` on its `PATH`. Under a sandbox profile, a plain
@@ -592,12 +592,15 @@ command needs a marvel that includes marvel#1907, and the profile decides what t
 tick can reach: `gh` needs the network, and the `marvel` reads need marvel's socket.
 A step that cannot run is a gap. Four are skipped instead when their tool is
 missing: `presence` and `notify` without `director-mcp`, and `swap_back` and
-`digest` without their scripts. Neither a gap nor a skip is ever shown as an empty
-list. `PATH` also needs `python3` 3.11 or newer, and `gh` and `marvel` for their
-steps. Under a sandbox profile that names `DIRECTOR_MCP_BIN`, marvel sets
-`DIRECTOR_STATE` to a folder in the seat's own tree, so the tick reads and writes
-there and not in `~/.director/state`. A `tick_interval` of 60 or more needs another
-cron form than `*/N`, such as `0 * * * *` for 60.
+`digest` without their scripts. `reviewed_unmerged` is skipped until the profile
+sets `watch_authors` and `watch_repos`, and `open_intakes` until it sets
+`intakes_since`. A gap or a skip is named in `steps`. A list can be empty then too:
+`seats` always is when `presence` is a gap or skipped. Read the step before you take
+an empty list as none. `PATH` also needs `python3` 3.11 or newer, and `gh` and
+`marvel` for their steps. Under a sandbox profile that names `DIRECTOR_MCP_BIN`,
+marvel sets `DIRECTOR_STATE` to a folder in the seat's own tree, so the tick reads
+and writes there and not in `~/.director/state`. A `tick_interval` of 60 or more
+needs another cron form than `*/N`, such as `0 * * * *` for 60.
 
 **Without marvel.** Any scheduler the host's owner allows can run one
 `director-tick` every `tick_interval` minutes, with `director-mcp` on `PATH` and
@@ -611,8 +614,9 @@ running. marvel's built-in services cannot hold it. Until it has run, the tick's
 some other change, so a tick that cannot read a source and has nothing else overdue
 sends nothing. A tick that stops running sends nothing either: watch marvel's
 missed-run and stale signals for the scheduled role, or your scheduler's equivalent.
-The tick exits 0 whatever its steps found, so a run that could not send still counts
-as succeeded: after setting it up, read `steps.notify` in `loop-status.json`.
+The tick exits 0 whatever its steps found, as long as it can write its state folder,
+so a run that could not send still counts as succeeded: after setting it up, read
+`steps.notify` in `loop-status.json`.
 
 ## 10. Join the global tier
 
