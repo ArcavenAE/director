@@ -345,17 +345,22 @@ func clusterOf(addr string) string {
 // seenClusterListCap bounds the list in a refusal, so one text stays readable.
 const seenClusterListCap = 20
 
+// absentClusterClause is what is known about a cluster with no presence row.
+const absentClusterClause = "there is no presence for that cluster, and the link to it may be down"
+
 // unknownClusterClause says, for a cluster nothing is registered under, only
 // what this director's ask ledger saw (cluster-address rulings O3, K6): never
 // "never", always "not seen ... since the record start", and always that
-// nothing was sent. With no view it keeps the older wording.
+// nothing was sent. Except where the record shows the cluster was seen, it says
+// there is no presence and that the link may be down, because an absent cluster
+// can be a moved host or a dropped link and not a wrong name (aae-orc-j5nco).
 func unknownClusterClause(cluster string, seen *seenView) string {
 	if seen == nil {
-		return "the cluster name is likely wrong"
+		return absentClusterClause
 	}
 	const sent = "nothing was sent"
 	if seen.err != nil {
-		return fmt.Sprintf("the ask ledger could not be read (%v), so whether this director has seen the cluster is NOT established; `marvel config` lists the cluster names; %s", seen.err, sent)
+		return fmt.Sprintf("%s; the ask ledger could not be read (%v), so whether this director has seen the cluster is NOT established; `marvel config` lists the cluster names; %s", absentClusterClause, seen.err, sent)
 	}
 	var start, last time.Time
 	known := map[string]bool{}
@@ -372,7 +377,7 @@ func unknownClusterClause(cluster string, seen *seenView) string {
 		}
 	}
 	if seen.state != seenLedger || len(known) == 0 {
-		return "this director keeps no record of the clusters it has seen, so the name may be wrong; `marvel config` lists the cluster names; " + sent
+		return absentClusterClause + "; this director keeps no record of the clusters it has seen; `marvel config` lists the cluster names; " + sent
 	}
 	if !last.IsZero() {
 		return fmt.Sprintf("this director last saw cluster %q at %s (%s ago), so the name is probably right and the cluster may be down; %s",
@@ -387,8 +392,8 @@ func unknownClusterClause(cluster string, seen *seenView) string {
 	if len(names) > seenClusterListCap {
 		list = strings.Join(names[:seenClusterListCap], ", ") + fmt.Sprintf(" and %d more", len(names)-seenClusterListCap)
 	}
-	return fmt.Sprintf("not seen by this director since %s (the start of its record); clusters seen by this director: %s; %s",
-		start.UTC().Format(time.RFC3339), list, sent)
+	return fmt.Sprintf("%s; not seen by this director since %s (the start of its record); clusters seen by this director: %s; %s",
+		absentClusterClause, start.UTC().Format(time.RFC3339), list, sent)
 }
 
 // readSeen reads the ask ledger's hub principals for the refusal text. It only

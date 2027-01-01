@@ -417,7 +417,7 @@ func (s *Server) callTool(ctx context.Context, req *rpcRequest) {
 		})
 		return
 	}
-	blob, _ := json.MarshalIndent(res, "", "  ")
+	blob, _ := json.MarshalIndent(s.leanResult(p.Name, p.Args, res), "", "  ")
 	werr := s.reply(req.ID, map[string]any{
 		"content": []map[string]any{{"type": "text", "text": string(blob)}},
 	})

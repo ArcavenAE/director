@@ -31,21 +31,27 @@ type violation struct {
 type violationRing struct {
 	mu    sync.Mutex
 	items []violation // oldest first, at most violationRingSize
+	// all also records a violation that names no publish subject, a denied
+	// subscription for one. The preflight sets it: any denial explains a
+	// request that got no answer. A send keeps publish denials only.
+	all bool
 }
 
-// note records err if it is a publish permissions violation. Anything else is
-// ignored. A nil ring is a no-op, so callers that do not keep one stay valid.
+// note records err if it is a publish permissions violation, or any permissions
+// violation when all is set. Anything else is ignored. A nil ring is a no-op, so callers that do not keep one stay valid.
 func (r *violationRing) note(err error) {
 	if r == nil || err == nil || !errors.Is(err, nats.ErrPermissionViolation) {
 		return
 	}
-	m := publishViolationRe.FindStringSubmatch(err.Error())
-	if m == nil {
+	subject := ""
+	if m := publishViolationRe.FindStringSubmatch(err.Error()); m != nil {
+		subject = m[1]
+	} else if !r.all {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.items = append(r.items, violation{subject: m[1], text: err.Error(), at: time.Now()})
+	r.items = append(r.items, violation{subject: subject, text: err.Error(), at: time.Now()})
 	if len(r.items) > violationRingSize {
 		r.items = r.items[len(r.items)-violationRingSize:]
 	}
@@ -68,8 +74,8 @@ func (r *violationRing) since(subject string, start time.Time) (string, bool) {
 	return "", false
 }
 
-// any reports whether a publish violation was noted at or after start, on any
-// subject.
+// any reports whether a violation the ring records was noted at or after start,
+// on any subject.
 func (r *violationRing) any(start time.Time) bool {
 	if r == nil {
 		return false

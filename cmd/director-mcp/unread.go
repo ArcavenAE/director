@@ -95,6 +95,7 @@ type cliArgs struct {
 
 	mode        string // serve, preflight, version, unread, ask-reader, asks, marry
 	json        bool
+	ownLogin    bool          // preflight: check this seat's own login only
 	all         bool          // unread: one row per durable, dead ones included (M1)
 	global      bool          // unread: the hub streams; roster: the hub presence rows
 	byRole      bool          // unread: one line per team and role (M5)
@@ -124,6 +125,12 @@ const dossierUsage = "director-mcp dossier --role TEAM/ROLE [--predecessor AGENT
 
 const lookUsage = "director-mcp look [--state DIR] [--seat AGENT-ID]"
 
+// preflightUsage is the only help text the preflight's flags have.
+const preflightUsage = "director-mcp [--preflight [--own-login]] (a preflight exits 75 when the bus or the hub cannot be reached or does not answer, a wrong hub domain name or a credential without this cluster's stream included; --own-login checks the seat's own login only, and exits 2 with \"login not checked\" when it has none)"
+
+// isFlag reports arg as the flag name, with one dash or two.
+func isFlag(arg, name string) bool { return arg == "--"+name || arg == "-"+name }
+
 const unreadUsage = "director-mcp unread [--json] [--all] [--global] [--by-role] [--older-than <duration>] [--durable NAME]..."
 
 func parseArgs(args []string) (cliArgs, error) {
@@ -132,6 +139,9 @@ func parseArgs(args []string) (cliArgs, error) {
 		return cliArgs{mode: "serve"}, nil
 	case len(args) == 1 && (args[0] == "--preflight" || args[0] == "-preflight"):
 		return cliArgs{mode: "preflight"}, nil
+	case len(args) == 2 && (isFlag(args[0], "preflight") && isFlag(args[1], "own-login") ||
+		isFlag(args[0], "own-login") && isFlag(args[1], "preflight")):
+		return cliArgs{mode: "preflight", ownLogin: true}, nil
 	case len(args) == 1 && (args[0] == "--version" || args[0] == "version"):
 		return cliArgs{mode: "version"}, nil
 	case args[0] == "questions":
@@ -303,7 +313,7 @@ func parseArgs(args []string) (cliArgs, error) {
 		}
 		return out, nil
 	}
-	return cliArgs{}, fmt.Errorf("unknown arguments %q (usage: director-mcp [--preflight] | %s | %s | %s | %s | %s | %s); refused rather than ignored, so a typo does not start a live shim (director#75)", strings.Join(args, " "), unreadUsage, asksUsage, askReaderUsage, dossierUsage, marryUsage, rosterUsage)
+	return cliArgs{}, fmt.Errorf("unknown arguments %q (usage: %s | %s | %s | %s | %s | %s | %s); refused rather than ignored, so a typo does not start a live shim (director#75)", strings.Join(args, " "), preflightUsage, unreadUsage, asksUsage, askReaderUsage, dossierUsage, marryUsage, rosterUsage)
 }
 
 type unreadPresence struct {

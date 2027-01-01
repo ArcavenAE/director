@@ -92,6 +92,8 @@ with open(a.path, "w") as f:
     for spec in a.formail:  # "message_id|tier|data": a delivery with an id and a tier
         mid, tier, data = spec.split("|", 2)
         body = {"count": 1, "messages": [{"message": {"message_id": mid, "content": {"type": "text", "data": data}}, "tier": tier}]}
+        if tier == "-":  # the lean form leaves tier out of local mail
+            del body["messages"][0]["tier"]
         pair(f, "mcp__director__wait_for_message", json.dumps(body))
     for body in a.rawwait:  # a wait result given as its JSON text
         pair(f, "mcp__director__wait_for_message", body)
@@ -950,6 +952,7 @@ ffcase "a predecessor named with a bare generation" --forline 'FOR arc-superviso
 ffcase "a line that also names this seat's role address" --forline 'FOR role://arc/supervisor, north-supervisor-g1-0: x'
 ffcase "a seat id in prose after a comma" --forline 'FOR everyone, the handoff from north-supervisor-g1-0 is done'
 ffcase "a line on local mail" --formail 'm1|local|FOR north-supervisor-g1-0: x'
+ffcase "a line on local mail with no tier, as the lean result has it" --formail 'm1|-|FOR north-supervisor-g1-0: x'
 ffnew; mk "$ffp/b.jsonl" --agent arc-supervisor-g2-0 --ff on:0 --formail 'm1|global|FOR north-supervisor-g1-0: x' --formail 'm1|global|FOR north-supervisor-g1-0: x'
 run --since today --config "$conf" --no-append >"$root/o" 2>/dev/null
 ffline | grep -q 'other-seat deliveries 1;' && ok "for-filter: one message read twice counts once" || bad "for-filter read twice" "$(ffline)"

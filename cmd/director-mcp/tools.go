@@ -29,7 +29,7 @@ func toolCatalog(gcfg *globalConfig, cueOn bool) []toolDef {
 	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 	toDesc := "recipient address: agent://{team}/{id}, role://{team}/{role}, or broadcast://{workspace}[/{team}]"
 	sendDesc := "Send a director envelope to another session or role. Returns accepted-for-delivery with a message_id; this is a send acknowledgement, not a delivery or read receipt."
-	waitDesc := "Block up to timeout_seconds for the next message addressed to this session, then return it. This is a poll: the model must call it. The server cannot push a message into context on its own. One wait at a time per session: a second open wait is refused and reads nothing. With max greater than 1 it returns every waiting message up to max in one call, oldest first, and consumes them as the single form does; run inbox_summary first to see what is waiting without consuming it."
+	waitDesc := "Block up to timeout_seconds for the next message addressed to this session, then return it. This is a poll: the model must call it. The server cannot push a message into context on its own. One wait at a time per session: a second open wait is refused and reads nothing. With max greater than 1 it returns every waiting message up to max in one call, oldest first, and consumes them as the single form does; run inbox_summary first to see what is waiting without consuming it. A batch is listed oldest first within a tier, local before global; the list order is not a delivery priority."
 	summaryDesc := "Summarize the messages waiting for this session without consuming any: counts by sender and by performative, the REQUEST, FAILURE and QUERY messages and any that set reply_by, say they hold custody, or await a reply, and the waiting sequence numbers oldest first. Acks nothing; drain in order afterwards with wait_for_message max=N."
 	if cueOn {
 		waitDesc = strings.Replace(waitDesc, "This is a poll: the model must call it. The server cannot push a message into context on its own.", "This server pushes: once the cue is live, a director cue notice wakes this session when mail arrives, and a wait returns at once with what is waiting instead of blocking. Call it after a cue notice, and otherwise end the turn idle. Until the cue is live it blocks as a poll.", 1)
@@ -40,7 +40,7 @@ func toolCatalog(gcfg *globalConfig, cueOn bool) []toolDef {
 		sendDesc += " This session is " + gcfg.selfAddress() + " at the global tier: reply to a global message with global://director, and name a cluster (list_roster shows them) to reach its supervisor."
 		waitDesc += " It polls the local inbox and this session's global inbox, and the result names the tier the message came from. A batch is listed local first, then global, each tier oldest first, and its budget is split by turn between the tiers, so the list order is not a delivery priority; sequence numbers order messages within a tier only."
 		summaryDesc += " Covers both the local inbox and this session's global inbox."
-		rosterDesc += " Rows from both tiers are merged and carry a tier column; global rows carry the cluster and role that address them."
+		rosterDesc += " Rows from both tiers are merged: a global supervisor or director row is addressed global://, and with full: true every row carries a tier column and global rows the cluster and role."
 	}
 	// readOnlyHint (MCP 2025-06-18 tool annotations) on every tool, so a
 	// harness that lets read-only tools through plan mode lets a plan-mode cast
@@ -64,7 +64,7 @@ func toolCatalog(gcfg *globalConfig, cueOn bool) []toolDef {
 					"refs":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "pointers: bd:, finding:, file:, url:, pr:"},
 					"in_reply_to":  str("optional message_id being answered"),
 					"reply_by":     str("optional RFC3339 deadline"),
-					"wake":         str("optional: the only value is now. It makes the receiving seat treat this message as one to act on at once, and it never lowers a message. Send it on a gate or an order that must be read at once, so the raise rides on the envelope and not on the body text; a body that starts with GATE and carries no wake gets a wake_warning on the result."),
+					"wake":         str("optional: the only value is now. It makes the receiving seat treat this message as one to act on at once, and it never lowers a message. Send it on a gate, a stop or an order that must be read at once, so the raise rides on the envelope and not on the body text; a body that starts with GATE and carries no wake gets a wake_warning on the result."),
 					"ask":          str("optional: the intake id (I-<n>) of the operator ask this send answers. When the send is accepted, the shim writes the relay-log entry for it (ask, recipient, text, message id). An id that is not in asks.jsonl refuses the send. One recipient only; not for broadcast addresses."),
 					"kind":         str("optional, with ask: relay, ruling, build, research, question or answer. Defaults to relay when ask is set."),
 					"workspace":    str("optional recipient workspace. Omit and it is resolved from the recipient's live presence; a send to a recipient with no live presence is then refused, not silently misdelivered. Set it to address a known mailbox (no live presence) verbatim; the send is then refused unless a durable consumer filters that subject with that exact filter, or cold is true. Ignored for a global:// address, whose subject carries no workspace."),
@@ -82,6 +82,7 @@ func toolCatalog(gcfg *globalConfig, cueOn bool) []toolDef {
 				"properties": map[string]any{
 					"timeout_seconds": map[string]any{"type": "integer", "description": "how long to wait when nothing is already waiting (default 30, max 120)"},
 					"older":           map[string]any{"type": "boolean", "description": "read, oldest first, the unread mail a capped start did not deliver"},
+					"full":            map[string]any{"type": "boolean", "description": "return every envelope field; ask on the first read, because a wait consumes the mail. By default a message carries only what a reader acts on. An absent tier means local. With max above 1, when messages are returned, an absent remaining means every polled inbox is at zero; a single wait never reports it."},
 					"max":             map[string]any{"type": "integer", "description": "most messages to return in one call (default 1, max 50). Above 1, waiting messages return at once, oldest first. On a seat with the strict hold (DIRECTOR_CUE_STRICT=1), a call with no max returns everything waiting that fits, and remaining says what is left."},
 				},
 			},
@@ -100,8 +101,10 @@ func toolCatalog(gcfg *globalConfig, cueOn bool) []toolDef {
 		{
 			Name:        "list_roster",
 			Annotations: readOnly(true),
-			Description: rosterDesc,
-			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+			Description: rosterDesc + " By default each row is one line: address, role, state (stale when the row is not fresh), then when they apply: no-durable, durable-unknown, unread, no-cue, cue=<state> (the cue will not wake the seat), pending-age-over, age-unreported. A global row adds id= or cluster=, and ws= names another workspace; with no ws= the seat is in yours.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"full": map[string]any{"type": "boolean", "description": "return every field of every row"},
+			}},
 		},
 		{
 			Name:        "set_presence",
@@ -616,7 +619,8 @@ func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (result any, e
 		res.Polled.note(res.Tier)
 		bus.addHeld(out, []drained{{Env: res.Env, Tier: res.Tier, Seq: res.Seq}})
 		if bus.handled != nil {
-			// The handled mode needs the sequence to record the message.
+			// The full form carries the sequence; mark_handled takes the
+			// message_id and tier.
 			out["sequence"] = res.Seq
 			out["handled_note"] = "not acked: record it with mark_handled (the message_id and tier above)"
 		}

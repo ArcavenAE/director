@@ -161,6 +161,14 @@ func main() {
 		stop()
 		os.Exit(code)
 	}
+	// --own-login is checked before the chain below, which would otherwise
+	// read the cluster's shared password file for a seat with no login.
+	if cli.ownLogin {
+		if why := loginNotChecked(os.Getenv); why != "" {
+			fmt.Fprintf(os.Stderr, "director-mcp preflight: login not checked: %s\n", why)
+			os.Exit(2)
+		}
+	}
 	se, err := resolveSeatEnv()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "director-mcp: %v\n", err)
@@ -206,7 +214,7 @@ func main() {
 	if preflightMode {
 		if err := preflight(context.Background(), url, self, gcfg); err != nil {
 			fmt.Fprintf(os.Stderr, "director-mcp preflight: %v\n", err)
-			os.Exit(1)
+			os.Exit(preflightExitCode(err))
 		}
 		fmt.Fprintf(os.Stderr, "director-mcp preflight: ok (rev %s)\n", shimRevision())
 		return
