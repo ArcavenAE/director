@@ -1,0 +1,399 @@
+package main
+
+// A seat whose global side cannot be read must still hear its local mail, must
+// be told once that the global side is unread, and must not spend a wait's
+// budget many times over on hub calls (aae-orc-rahpc).
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+)
+
+type deafSeat struct {
+	rig  *leafRig
+	bus  *Bus
+	ljs  jetstream.JetStream
+	gjs  jetstream.JetStream
+	c    *cue
+	now  time.Time
+	cues []map[string]any
+}
+
+func newDeafSeat(t *testing.T, ctx context.Context, global bool) *deafSeat {
+	t.Helper()
+	rig := startLeafRig(t)
+	ljs, gjs := rig.provision(ctx)
+	var gcfg *globalConfig
+	if global {
+		gcfg = &globalConfig{Domain: "global", Cluster: "c1", Role: roleDirector}
+	}
+	bus, err := connect(ctx, rig.leafURL, Sender{AgentID: "operator", Workspace: "aae-orc", Team: "ops"}, gcfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(bus.close)
+	s := &deafSeat{rig: rig, bus: bus, ljs: ljs, gjs: gjs, now: time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)}
+	cfg := defaultCueConfig()
+	cfg.Enabled = true
+	s.c = newCue(cfg, busCueSource{bus},
+		func(p map[string]any) { s.cues = append(s.cues, p) },
+		func([]string, string) {},
+		func() time.Time { return s.now },
+		func() string { return "nonce" },
+	)
+	if v, ch := s.c.handshake("2025-11-25"); v != "2025-11-25" || !ch {
+		t.Fatalf("handshake: got %q channel=%v", v, ch)
+	}
+	s.c.initialized()
+	return s
+}
+
+func (s *deafSeat) step(d time.Duration) {
+	s.now = s.now.Add(d)
+	s.c.tick(context.Background())
+}
+
+func (s *deafSeat) local(t *testing.T, ctx context.Context, id string) {
+	t.Helper()
+	pubEnv(t, ctx, s.ljs, s.bus.inboxSubject("aae-orc", "ops", "operator"), id, "REQUEST", "local mail")
+}
+
+// cuesOfKind returns the cues of one kind; "" is the ordinary mail cue.
+func (s *deafSeat) cuesOfKind(kind string) []map[string]any {
+	var out []map[string]any
+	for _, p := range s.cues {
+		m, _ := p["meta"].(map[string]any)
+		k, _ := m["kind"].(string)
+		if k == kind {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+const unreadKind = "global-unread"
+
+func TestCueLocalMailWhenTheGlobalReadFails(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	s := newDeafSeat(t, ctx, true)
+	if _, err := s.bus.globalReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.step(time.Second)
+	s.rig.stopHub()
+	s.local(t, ctx, "l1")
+	s.step(time.Minute)
+	if got := s.cuesOfKind(""); len(got) != 1 {
+		t.Fatalf("local mail waits and the global read fails: want one mail cue, got %d (%v)", len(got), s.cues)
+	}
+}
+
+func TestCueSaysOnceThatTheGlobalSideIsUnread(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	s := newDeafSeat(t, ctx, true)
+	if _, err := s.bus.globalReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.step(time.Second)
+	want := func(n int, when string) {
+		t.Helper()
+		if got := s.cuesOfKind(unreadKind); len(got) != n {
+			t.Fatalf("%s: want %d global-unread notice(s) in all, got %d", when, n, len(got))
+		}
+	}
+
+	s.rig.stopHub()
+	s.step(time.Second)
+	since := s.now
+	s.step(4 * time.Minute)
+	want(0, "4 minutes unread")
+	s.step(time.Minute)
+	want(1, "5 minutes unread")
+	text, _ := s.cuesOfKind(unreadKind)[0]["content"].(string)
+	for _, part := range []string{since.Format(time.RFC3339), "may be waiting"} {
+		if !strings.Contains(text, part) {
+			t.Errorf("the notice must say %q; got %q", part, text)
+		}
+	}
+	s.step(2 * time.Hour)
+	want(1, "the same outage, 2 hours later")
+
+	s.rig.startHub()
+	s.step(time.Second) // a good read re-arms
+	s.rig.stopHub()
+	s.step(time.Second)
+	s.step(6 * time.Minute)
+	want(2, "a second outage more than an hour after the first notice")
+
+	s.rig.startHub()
+	s.step(time.Second)
+	s.rig.stopHub()
+	s.step(time.Second)
+	s.step(6 * time.Minute)
+	want(2, "a third outage inside the hour")
+	s.step(time.Hour)
+	want(3, "the third outage, once an hour has passed")
+}
+
+// The hub is down when the seat starts, so the global tier never attaches. The
+// seat has a global tier all the same.
+func TestCueSaysTheGlobalSideIsUnreadWhenTheAttachFailed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	s := newDeafSeat(t, ctx, true)
+	s.rig.stopHub()
+	if _, err := s.bus.globalReady(ctx); err == nil {
+		t.Fatal("setup: the attach succeeded with the hub down")
+	}
+	s.step(time.Second)
+	s.step(6 * time.Minute)
+	if got := s.cuesOfKind(unreadKind); len(got) != 1 {
+		t.Fatalf("want one global-unread notice, got %d", len(got))
+	}
+}
+
+// A seat with no global tier is never told about one.
+func TestCueSaysNothingGlobalWithoutAGlobalTier(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	s := newDeafSeat(t, ctx, false)
+	s.rig.stopHub()
+	s.step(time.Second)
+	s.step(2 * time.Hour)
+	if got := s.cuesOfKind(unreadKind); len(got) != 0 {
+		t.Fatalf("no global tier, yet %d notice(s)", len(got))
+	}
+}
+
+// linkProxy sits on the leaf link. While stalled it forwards nothing and
+// keeps every socket open, as a link that drops packets does.
+type linkProxy struct {
+	mu      sync.Mutex
+	cond    *sync.Cond
+	stalled bool
+	l       net.Listener
+}
+
+func (p *linkProxy) stall(v bool) {
+	p.mu.Lock()
+	p.stalled = v
+	p.cond.Broadcast()
+	p.mu.Unlock()
+}
+
+func (p *linkProxy) pipe(dst, src net.Conn) {
+	defer func() { _, _ = dst.Close(), src.Close() }()
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := src.Read(buf)
+		p.mu.Lock()
+		for p.stalled {
+			p.cond.Wait()
+		}
+		p.mu.Unlock()
+		if n > 0 {
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// proxiedSeat is a seat on a leaf whose link to the hub runs through a
+// linkProxy. The returned JetStream publishes on the hub directly.
+func proxiedSeat(t *testing.T, ctx context.Context) (*Bus, jetstream.JetStream, *linkProxy) {
+	t.Helper()
+	bin, err := exec.LookPath("nats-server")
+	if err != nil {
+		t.Skip("nats-server not on PATH")
+	}
+	dir := t.TempDir()
+	hp, hl, lp := freePort(t), freePort(t), freePort(t)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &linkProxy{l: l}
+	p.cond = sync.NewCond(&p.mu)
+	t.Cleanup(func() { p.stall(false); _ = l.Close() })
+	go func() {
+		for {
+			a, err := l.Accept()
+			if err != nil {
+				return
+			}
+			b, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", hl))
+			if err != nil {
+				_ = a.Close()
+				continue
+			}
+			go p.pipe(b, a)
+			go p.pipe(a, b)
+		}
+	}()
+	rig := &leafRig{t: t, bin: bin,
+		hubConf: filepath.Join(dir, "hub.conf"),
+		hubURL:  fmt.Sprintf("nats://127.0.0.1:%d", hp),
+		leafURL: fmt.Sprintf("nats://127.0.0.1:%d", lp)}
+	leafConf := filepath.Join(dir, "leaf.conf")
+	for path, body := range map[string]string{
+		rig.hubConf: fmt.Sprintf("listen: 127.0.0.1:%d\njetstream { store_dir: %q, domain: global }\nleafnodes { listen: 127.0.0.1:%d }\n", hp, filepath.Join(dir, "hubjs"), hl),
+		leafConf:    fmt.Sprintf("listen: 127.0.0.1:%d\njetstream { store_dir: %q, domain: leaf }\nleafnodes { remotes: [ { url: \"nats-leaf://%s\" } ] }\n", lp, filepath.Join(dir, "leafjs"), l.Addr()),
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rig.hub = rig.run(rig.hubConf)
+	rig.leaf = rig.run(leafConf)
+	t.Cleanup(func() {
+		for _, c := range []*exec.Cmd{rig.leaf, rig.hub} {
+			_ = c.Process.Kill()
+			_, _ = c.Process.Wait()
+		}
+	})
+	rig.waitUp(rig.hubURL)
+	rig.waitUp(rig.leafURL)
+	rig.waitLink()
+	rig.provision(ctx)
+	bus, err := connect(ctx, rig.leafURL, Sender{AgentID: "operator", Workspace: "aae-orc", Team: "ops"},
+		&globalConfig{Domain: "global", Cluster: "c1", Role: roleDirector})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(bus.close)
+	if _, err := bus.globalReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return bus, directJS(t, rig.hubURL), p
+}
+
+// waitOnce is one tool wait, with the context a real tool call has: no
+// deadline.
+func waitOnce(t *testing.T, bus *Bus, secs int) (id, warn string, took time.Duration) {
+	t.Helper()
+	start := time.Now()
+	res, err := toolWait(context.Background(), bus, json.RawMessage(fmt.Sprintf(`{"timeout_seconds":%d}`, secs)))
+	took = time.Since(start)
+	if err != nil {
+		t.Fatalf("wait: %v", err)
+	}
+	out := res.(map[string]any)
+	warn, _ = out["global_warning"].(string)
+	if e, _ := out["message"].(*Envelope); e != nil {
+		id = e.MessageID
+	} else if b, _ := json.Marshal(out["message"]); string(b) != "null" {
+		var m struct {
+			ID string `json:"message_id"`
+		}
+		_ = json.Unmarshal(b, &m)
+		id = m.ID
+	}
+	return id, warn, took
+}
+
+func TestWaitKeepsItsBudgetOnAStalledLink(t *testing.T) {
+	old := durableCheckEvery
+	durableCheckEvery = time.Hour
+	defer func() { durableCheckEvery = old }()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	bus, hjs, link := proxiedSeat(t, ctx)
+
+	link.stall(true)
+	pubEnv(t, ctx, hjs, "global.director.inbox", "g1", "INFORM", "sent while the link is stalled")
+	for _, secs := range []int{1, 8} {
+		id, warn, took := waitOnce(t, bus, secs)
+		if id != "" {
+			t.Fatalf("setup: %s came through a stalled link", id)
+		}
+		if limit := time.Duration(secs)*time.Second + 2*time.Second; took > limit {
+			t.Errorf("a %d s wait took %s, over %s", secs, took.Round(time.Millisecond), limit)
+		}
+		if warn == "" {
+			t.Errorf("a %d s wait could not read the global side and said nothing", secs)
+		}
+	}
+
+	link.stall(false)
+	for i := 0; i < 5; i++ {
+		if id, _, _ := waitOnce(t, bus, 5); id == "g1" {
+			return
+		}
+	}
+	t.Fatal("the message waiting behind the stalled link was not delivered by a later wait")
+}
+
+func TestShortWaitOnAHealthyLinkGivesNoWarning(t *testing.T) {
+	old := durableCheckEvery
+	durableCheckEvery = time.Millisecond
+	defer func() { durableCheckEvery = old }()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	bus, _, _ := proxiedSeat(t, ctx)
+	for i := 0; i < 10; i++ {
+		if _, warn, _ := waitOnce(t, bus, 1); warn != "" {
+			t.Fatalf("wait %d: false warning on a healthy link: %q", i, warn)
+		}
+	}
+}
+
+// A wait that hands back local mail still says that the global side is unread.
+func TestWaitWithLocalMailCarriesTheGlobalWarning(t *testing.T) {
+	old := durableCheckEvery
+	durableCheckEvery = time.Millisecond
+	defer func() { durableCheckEvery = old }()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	s := newDeafSeat(t, ctx, true)
+	if _, err := s.bus.globalReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.rig.stopHub()
+	if _, warn, _ := waitOnce(t, s.bus, 8); warn == "" {
+		t.Fatal("setup: the empty wait with the hub down gave no warning")
+	}
+	for _, id := range []string{"l1", "l2"} {
+		s.local(t, ctx, id)
+		got, warn, _ := waitOnce(t, s.bus, 8)
+		if got != id {
+			t.Fatalf("setup: want %s, got %q", id, got)
+		}
+		if warn == "" {
+			t.Errorf("%s was returned with the global side unread and no warning", id)
+		}
+	}
+}
+
+// directJS is a JetStream handle on the hub itself, not through the link under
+// test.
+func directJS(t *testing.T, url string) jetstream.JetStream {
+	t.Helper()
+	nc, err := nats.Connect(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(nc.Close)
+	js, err := jetstream.NewWithDomain(nc, "global")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return js
+}
