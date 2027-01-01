@@ -66,6 +66,15 @@ EOF
 cat >"$bin/director-mcp" <<'EOF'
 #!/bin/sh
 printf 'director-mcp %s\n' "$*" >>"$CALLS_LOG"
+if [ "$1" = notify ]; then
+  # keep the status file as notify saw it, so the test can tell what ran before it
+  cp "$3" "$DIRECTOR_STATE/seen-by-notify.json"
+  # the status as a reader finds it while the send is in flight
+  if [ -f "$DIRECTOR_STATE/loop-status.json" ]; then cp "$DIRECTOR_STATE/loop-status.json" "$DIRECTOR_STATE/standing-during-send.json"; fi
+  if [ "$4" != --to ]; then echo "director-mcp notify: no address configured; nothing sent" >&2; exit 1; fi
+  if [ "${FAKE_NOTIFY:-ok}" = refused ]; then echo "director-mcp notify: not sent: no live presence for role://t/supervisor" >&2; exit 1; fi
+  exit 0
+fi
 if [ "$1" = asks ]; then
   case "${FAKE_ASKS:-none}" in
     one) cat <<'JSON'
@@ -161,8 +170,8 @@ s="$(status "$d")"
 [[ "$(cat "$d/rc" 2>/dev/null || echo none)" == 0 ]] && okay "tick exits 0" || miss "tick exits 0 (rc $(cat "$d/rc" 2>/dev/null || echo none): $(head -c 200 "$d/err" 2>/dev/null))"
 [[ "$(pyq "$s" 'd["schema"]')" == 1 ]] && okay "schema is 1" || miss "status-written-and-valid-json: schema 1 in $s"
 [[ "$(pyq "$s" 'd["ran_at"]')" == "$NOW" ]] && okay "ran_at is the tick clock" || miss "ran_at equals TICK_NOW"
-[[ "$(pyq "$s" 'sorted(d["steps"])')" == "['ask_alarms', 'decided_not_built', 'desk_refresh', 'digest', 'open_intakes', 'presence', 'reviewed_unmerged', 'stalled_ideas', 'swap_back', 'unjoined_seats', 'waiting_write']" ]] \
-  && okay "the eleven steps are named" || miss "steps should be ask_alarms, decided_not_built, desk_refresh, digest, open_intakes, presence, reviewed_unmerged, stalled_ideas, swap_back, unjoined_seats, waiting_write"
+[[ "$(pyq "$s" 'sorted(d["steps"])')" == "['ask_alarms', 'decided_not_built', 'desk_refresh', 'digest', 'notify', 'open_intakes', 'presence', 'reviewed_unmerged', 'stalled_ideas', 'swap_back', 'unjoined_seats', 'waiting_write']" ]] \
+  && okay "the twelve steps are named" || miss "steps should be ask_alarms, decided_not_built, desk_refresh, digest, notify, open_intakes, presence, reviewed_unmerged, stalled_ideas, swap_back, unjoined_seats, waiting_write"
 [[ "$(pyq "$s" 'all(v["status"] in ("ok","skipped","gap") for v in d["steps"].values())')" == True ]] \
   && okay "every step is ok, skipped or gap" || miss "step statuses are ok, skipped or gap"
 [[ "$(pyq "$s" 'sorted(d["due"])')" == "['dashboard', 'desk_read', 'drain']" && "$(pyq "$s" 'all(isinstance(v,bool) for v in d["due"].values())')" == True ]] \
@@ -190,12 +199,31 @@ d="$(fresh_state badread)"; tick "$d" FAKE_ROSTER=badread; s="$(status "$d")"
 want_bound never unknown
 
 # --- no-tmux-or-nats-call ----------------------------------------------------------------------------
-if [[ -f "$s" ]] && ! grep -Eq '^(tmux|nats|nats-server) ' "$calls" && ! grep -E '^director-mcp ' "$calls" | grep -Evqx 'director-mcp (roster --json|asks --json --all)' ; then
-  grep -q '^director-mcp roster --json$' "$calls" && okay "no tmux or nats call; director-mcp is called only to read the roster and the asks" \
+if [[ -f "$s" ]] && ! grep -Eq '^(tmux|nats|nats-server) ' "$calls" && ! grep -E '^director-mcp ' "$calls" | grep -Evqx 'director-mcp (roster --json|asks --json --all|notify --status [^ ]*/notify-input\.json( --to [^ ]+)?)' ; then
+  grep -q '^director-mcp roster --json$' "$calls" && okay "no tmux or nats call; director-mcp is called only to read the roster and the asks, and to notify" \
     || miss "no-tmux-or-nats-call: presence was not read through director-mcp roster --json"
 else
   miss "no-tmux-or-nats-call: a pane, bus or non-roster call was logged, or no status was written ($(tr '\n' ';' <"$calls"))"
 fi
+
+# --- notify_step_last: the tick ends by handing the finished status to director-mcp notify (aae-orc-52bji) -----------
+d="$(fresh_state notify)"; : >"$calls"
+printf 'schema_version = 1\n[loop]\nnotify_to = "role://t/supervisor"\n' >"$d/profile.toml"
+tick "$d" DIRECTOR_PROFILE="$d/profile.toml"; s="$(status "$d")"
+[[ "$(grep '^director-mcp ' "$calls" | tail -1)" == "director-mcp notify --status $d/state/notify-input.json --to role://t/supervisor" ]] \
+  && okay "notify_step_last: notify is the last director-mcp call, with the profile's address" || miss "notify_step_last: the last director-mcp call should be notify with the profile's address"
+[[ "$(pyq "$d/state/seen-by-notify.json" '"digest" in d["steps"] and "overdue" in d')" == True ]] \
+  && okay "notify_step_last: the status notify reads holds every earlier step" || miss "notify_step_last: notify should read a status file written after every other step"
+[[ "$(pyq "$s" 'd["steps"]["notify"]')" == "{'status': 'ok'}" ]] \
+  && okay "notify_step_last: the step is ok" || miss "notify_step_last: there should be an ok notify step"
+tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_NOTIFY=refused
+[[ "$(pyq "$d/state/standing-during-send.json" '"notify" in d["steps"]')" == True ]] \
+  && okay "status_whole_during_send: a reader never finds a status without the notify step" || miss "status_whole_during_send: loop-status.json should not be rewritten before the send returns"
+[[ "$(cat "$d/rc" 2>/dev/null || echo none)" == 0 && "$(pyq "$s" 'd["steps"]["notify"]["status"] + "|" + d["steps"]["notify"]["reason"]')" == gap\|*"no live presence"* ]] \
+  && okay "notify_refused_is_gap: the refusal's words are the gap's reason" || miss "notify_refused_is_gap: a refused send should be a gap carrying the refusal, and the tick should exit 0"
+d="$(fresh_state notify_none)"; tick "$d"; s="$(status "$d")"
+[[ "$(pyq "$s" 'd["steps"]["notify"]["status"] + "|" + d["steps"]["notify"]["reason"]')" == gap\|*"no address configured"* ]] \
+  && okay "notify_no_address_is_gap" || miss "notify_no_address_is_gap: with no [loop] notify_to the step should be a gap"
 
 # --- dashboard-untouched --------------------------------------------------------------------------------
 d="$(fresh_state dash)"; printf '{"last_run":"2026-11-18T01:00:00Z"}\n' >"$d/state/dash-writer.json"
@@ -274,8 +302,8 @@ d="$(fresh_state asks_downpartial)"; tick "$d" FAKE_ASKS=downpartial
   && okay "ask_alarms_outage_and_unread_both_named: a finished outage does not hide an unread stream" || miss "ask_alarms_outage_and_unread_both_named: the reason should carry the outage and the unread stream"
 
 d="$(fresh_state asks_nobin)"; tick "$d" PATH="$pydir:/usr/bin:/bin"; s="$(status "$d")"
-[[ "$(pyq "$s" 'd["steps"]["ask_alarms"]["status"]')" == skipped && "$(pyq "$s" '"requests" in d.get("overdue", {})')" == False ]] \
-  && okay "ask_alarms_missing_binary_is_skipped: no director-mcp is a skipped step" || miss "ask_alarms_missing_binary_is_skipped: with no director-mcp on PATH the step should be skipped"
+[[ "$(pyq "$s" 'd["steps"]["ask_alarms"]["status"]')" == gap && "$(pyq "$s" '"requests" in d.get("overdue", {})')" == False ]] \
+  && okay "ask_alarms_missing_binary_is_gap: no director-mcp is a gap" || miss "ask_alarms_missing_binary_is_gap: with no director-mcp on PATH the step should be a gap"
 
 # --- reviewed_unmerged: passed review, still not merged (aae-orc-qdxp9) ---------------------------------------
 # NOW is 2026-11-18T12:00Z, so 2026-11-17T11:00Z is 25 hours old. One fixture, nine PRs:
@@ -331,6 +359,27 @@ d="$(fresh_state ru_gap)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.to
 { [[ "$(pyq "$s" 'd["steps"]["reviewed_unmerged"]["status"]')" == gap && "$(pyq "$s" '"HTTP 502" in d["steps"]["reviewed_unmerged"]["reason"]')" == True \
   && "$(pyq "$s" '"reviewed_unmerged" in d.get("overdue", {})')" == False ]]; } \
   && okay "reviewed_unmerged_gh_failure_is_gap: a failing gh is a gap and not an empty list" || miss "reviewed_unmerged_gh_failure_is_gap: a failing gh should be a gap with its error line and no list"
+
+# A PATH that holds what the tick and its fakes run, and no gh and no marvel, wherever the host keeps its own.
+nogh="$work/nogh"; mkdir -p "$nogh"
+ln -s "$("$PY" -c 'import sys; print(sys.executable)')" "$nogh/python3"
+ln -s "$bin/director-mcp" "$nogh/director-mcp"
+for t in cat cp; do ln -s "$(command -v "$t")" "$nogh/$t"; done
+d="$(fresh_state ru_nobin)"; watch "$d"; tick "$d" DIRECTOR_PROFILE="$d/profile.toml" PATH="$nogh"; s="$(status "$d")"
+[[ "$(pyq "$s" 'd["steps"]["reviewed_unmerged"]["status"] + "|" + d["steps"]["reviewed_unmerged"]["reason"]')" == "gap|gh is not on PATH" ]] \
+  && okay "reviewed_unmerged_missing_gh_is_gap: no gh is a gap" || miss "reviewed_unmerged_missing_gh_is_gap: with no gh on PATH the step should be a gap"
+d="$(fresh_state us_nobin)"; tick "$d" PATH="$nogh"; s="$(status "$d")"
+[[ "$(pyq "$s" 'd["steps"]["unjoined_seats"]["status"] + "|" + d["steps"]["unjoined_seats"]["reason"]')" == "gap|marvel is not on PATH" ]] \
+  && okay "unjoined_seats_missing_marvel_is_gap: no marvel is a gap" || miss "unjoined_seats_missing_marvel_is_gap: with no marvel on PATH the step should be a gap"
+
+# no dbi, then no roster-gap, beside the tick
+for case_ in "dbi|stalled_ideas" "roster-gap|unjoined_seats"; do
+  tool="${case_%%|*}"; name="${case_#*|}"; d="$(fresh_state "no_$tool")"; mkdir -p "$d/beside"
+  for f in "$here"/*; do case "$(basename "$f")" in director-tick|"$tool") ;; *) ln -s "$f" "$d/beside/" ;; esac; done
+  cp "$TICK" "$d/beside/director-tick"; saved="$TICK"; TICK="$d/beside/director-tick"; tick "$d"; TICK="$saved"; s="$(status "$d")"
+  [[ "$(pyq "$s" "d['steps']['$name']['status'] + '|' + d['steps']['$name']['reason']")" == "gap|$tool is not installed beside director-tick" ]] \
+    && okay "missing_tool_is_gap: no $tool makes $name a gap" || miss "missing_tool_is_gap: with no $tool beside the tick, $name should be a gap"
+done
 
 # --- open_intakes: asks with no close event a day after their last relay (aae-orc-dppgo) ----------------------
 # NOW is 2026-11-18T12:00Z and intakes_since is 2026-11-10. I-1 relayed twice, last 25h old: listed. I-2 last relay
@@ -401,6 +450,14 @@ for f in "$here"/*; do [[ "$(basename "$f")" == director-tick ]] || ln -s "$f" "
 chmod +x "$d/beside/director-tick"; saved="$TICK"; TICK="$d/beside/director-tick"; itick "$d"; TICK="$saved"
 [[ "$(ost "$d")" == gap\|*"not written"* && "$(due_ids "$d")" == "['I-1', 'I-5']" ]] \
   && okay "open_intakes_unwritable_triage_is_gap" || miss "open_intakes_unwritable_triage_is_gap: a failed triage write should be a gap with the rows kept"
+
+# no dws beside the tick: a copy of the tick among every other tool
+d="$(fresh_state oi_nodws)"; intakes "$d"; mkdir -p "$d/beside"
+for f in "$here"/*; do case "$(basename "$f")" in director-tick|dws) ;; *) ln -s "$f" "$d/beside/" ;; esac; done
+cp "$TICK" "$d/beside/director-tick"; saved="$TICK"; TICK="$d/beside/director-tick"; itick "$d"; TICK="$saved"; s="$(status "$d")"
+[[ "$(ost "$d")" == gap\|*"dws is not installed"* \
+  && "$(pyq "$s" 'd["steps"]["desk_refresh"]["status"] + "|" + d["steps"]["waiting_write"]["status"]')" == "gap|gap" ]] \
+  && okay "missing_dws_is_gap: the steps that need it are gaps" || miss "missing_dws_is_gap: with no dws beside the tick, open_intakes, desk_refresh and waiting_write should be gaps"
 
 d="$(fresh_state oi_nokey)"; intakes "$d" 'tick_interval = 30'; itick "$d"; s="$(status "$d")"
 [[ "$(pyq "$s" 'd["steps"]["open_intakes"]["status"]')" == skipped && "$(pyq "$s" '"intakes_since" in d["steps"]["open_intakes"]["reason"]')" == True \

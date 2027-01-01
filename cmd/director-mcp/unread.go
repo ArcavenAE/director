@@ -93,6 +93,9 @@ func versionLine() string {
 type cliArgs struct {
 	questionsArgs []string // questions: the verb and its arguments
 
+	statusPath string // notify: the loop-status.json to read
+	notifyTo   string // notify: the address to send to; "" is none configured
+
 	mode        string // serve, preflight, version, unread, ask-reader, asks, marry
 	json        bool
 	ownLogin    bool          // preflight: check this seat's own login only
@@ -171,6 +174,8 @@ func parseArgs(args []string) (cliArgs, error) {
 			return cliArgs{}, fmt.Errorf("asks: --id needs a message id (usage: %s)", asksUsage)
 		}
 		return out, nil
+	case args[0] == "notify":
+		return parseNotifyArgs(args[1:])
 	case args[0] == "roster":
 		global := len(args) == 3 && args[1] == "--global" && args[2] == "--json"
 		if !global && (len(args) != 2 || args[1] != "--json") {

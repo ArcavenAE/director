@@ -88,8 +88,11 @@ step a gap with one `line <n>: <why>` entry per bad line, and the good lines are
 still carried. The `digest` step (slice 17, ruled by the operator on
 card i652r-1) runs `dws digest` when `digest.md` is absent or older than
 `digest_max_age` hours, and is skipped as current otherwise. A step that fails is a
-gap carrying the first line of its error, and never fails the tick. A step whose
-tool is not installed is skipped, with that reason. A `profile` step
+gap carrying the first line of its error, and never fails the tick. A missing tool
+is a gap too for `desk_refresh`, `waiting_write`, `stalled_ideas`, `ask_alarms`,
+`reviewed_unmerged`, `open_intakes` and `unjoined_seats`, so that `notify` keeps
+what it last sent; `presence`, `swap_back`, `digest` and `notify` are skipped. A
+step that is not configured is skipped. A `profile` step
 appears only when the profile is refused. When `director-profile check` refuses
 it, the step is a gap carrying the first error line, both defaults apply, and
 the tick exits 0. When the tick itself refuses a `[loop]` value that is not a
@@ -141,7 +144,15 @@ and must be positive integers.
 It never:
 
 - types into any pane;
-- sends or acks anything on the bus;
+- sends or acks anything on the bus, except the one INFORM a pass that
+  `director-mcp notify` sends to `[loop] notify_to` when the overdue set changed
+  (ruling R1, stall-without-prompt.md). Delivery is at least once. A changed
+  `notify_to` hears nothing until the set changes. Gaps are named only in a
+  message sent for another change, so a tick that cannot read a source and has
+  nothing else overdue sends nothing. A record of the last send that does not
+  parse means the current set is sent and a gap shows. A record that cannot be
+  read for another reason means nothing is sent and every pass shows a gap,
+  since sending then would repeat the message at every pass. When two ticks overlap and the slower one writes its input last, its older set can be sent; a later successful tick that does not overlap corrects it.
 - writes the Desk;
 - merges, relays, answers a card, files a ticket, or starts a session.
 
@@ -198,7 +209,8 @@ the profile today and no hook wiring). This design adds to it:
   `reviewer_identities` are lists of one-line strings for the tick's
   `reviewed_unmerged` step, and a `watch_repos` entry needs a `/` or a wildcard.
   `intakes_since` and `roster_since` are UTC times, such as
-  `2026-01-31T00:00:00Z`.
+  `2026-01-31T00:00:00Z`. `notify_to` is one local `agent://` or `role://`
+  address, where the tick's `notify` step sends. A global address is refused.
   An unknown key is refused as `loop.<key>`.
 
 Five defaults today fit only the first install: the shipped idea roots, the

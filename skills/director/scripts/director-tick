@@ -19,11 +19,14 @@ $DIRECTOR_STATE/loop-status.json (default $HOME/.director/state):
 
 Steps, in order: desk_refresh (dws refresh --local), waiting_write (dws waiting write),
 stalled_ideas (dbi --json), presence (director-mcp roster --json), ask_alarms (below),
-reviewed_unmerged (below), open_intakes (below), unjoined_seats (below), decided_not_built (below), swap_back, digest (below).
+reviewed_unmerged (below), open_intakes (below), unjoined_seats (below), decided_not_built (below), swap_back,
+digest (below), notify (below).
 A step that fails is a gap
-carrying the first line of its error and never fails the tick; a step whose tool is not
-installed beside this script, or not on PATH, is skipped with that reason. A "profile" step
-appears only when a [loop] value is refused.
+carrying the first line of its error and never fails the tick. A missing tool (not installed
+beside this script, or not on PATH) is a gap too for desk_refresh, waiting_write, stalled_ideas,
+ask_alarms, reviewed_unmerged, open_intakes and unjoined_seats, so that notify keeps what it last
+sent; presence, swap_back, digest and notify are skipped. A step that is not configured is
+skipped. A "profile" step appears only when a [loop] value is refused.
 
 ask_alarms reads `director-mcp asks --json --all` and carries each alarm of the ask ledger into
 overdue.requests; "why" is the ledger's own alarm text. --all is needed so that a request with no message
@@ -99,8 +102,13 @@ tick_interval and digest_max_age come from the profile's [loop] table (director-
 check); each must be a positive integer, otherwise the default applies and the profile step
 is a gap. Both fall back to the defaults when the profile has no [loop].
 
-It never types into a pane, sends or acks anything on the bus, writes the Desk, runs the
-dashboard writer, merges, relays, answers a card, files a ticket or starts a session. The
+notify runs `director-mcp notify` over a snapshot of what the other steps found, notify-input.json,
+with [loop] notify_to, a local address, as its address. It sends at most one INFORM a pass, only when the overdue set changed (director ruling
+R1, sim/design/stall-without-prompt.md). A refused send, or no address, is a gap with the reason.
+
+Apart from that one INFORM it never sends or acks anything on the bus. It never types into a pane,
+writes the Desk, runs the dashboard writer, merges, relays, answers a card, files a ticket or
+starts a session. The
 roster, asks and GitHub reads are reads. TICK_NOW (RFC 3339 UTC) replaces the clock, for the verifier.
 """
 import datetime
@@ -174,7 +182,7 @@ def sibling(name):
 def run_step(steps, name, tool, args):
     exe = sibling(tool)
     if exe is None:
-        steps[name] = {"status": "skipped", "reason": "%s is not installed beside director-tick" % tool}
+        steps[name] = {"status": "gap", "reason": "%s is not installed beside director-tick" % tool}
         return None
     rc, out, err = run([exe] + args)
     if rc == 0:
@@ -188,7 +196,7 @@ def read_loop_values(steps):
     """tick_interval minutes, digest_max_age hours and the watch lists from [loop], else the defaults.
     A refused value is recorded by record_profile_gap and its default applies."""
     minutes, hours = DEFAULT_TICK_MINUTES, DEFAULT_DIGEST_HOURS
-    lists = {key: [] for key in ("watch_authors", "watch_repos", "reviewer_identities", "intakes_since", "roster_since")}
+    lists = {key: [] for key in ("watch_authors", "watch_repos", "reviewer_identities", "intakes_since", "roster_since", "notify_to")}
     exe = sibling("director-profile")
     if exe is None:
         return minutes, hours, lists
@@ -303,7 +311,7 @@ def read_ask_alarms(steps):
     """The ask ledger's alarms as overdue.requests rows, or None when nothing can be said."""
     exe = shutil.which("director-mcp")
     if exe is None:
-        steps["ask_alarms"] = {"status": "skipped", "reason": "director-mcp is not on PATH"}
+        steps["ask_alarms"] = {"status": "gap", "reason": "director-mcp is not on PATH"}
         return None
     rc, out, err = run([exe, "asks", "--json", "--all"])
     if rc != 0 or not out.strip():
@@ -418,7 +426,7 @@ def read_reviewed_unmerged(steps, lists, now):
         steps[name] = {"status": "skipped", "reason": why}
         return None
     if shutil.which("gh") is None:
-        steps[name] = {"status": "skipped", "reason": "gh is not on PATH"}
+        steps[name] = {"status": "gap", "reason": "gh is not on PATH"}
         return None
     identities = {who.lower() for who in lists["reviewer_identities"]}
     authors = {who.lower() for who in lists["watch_authors"]}
@@ -478,7 +486,7 @@ def read_open_intakes(state, steps, since_values, now):
     since = parse_utc(since_values[0])
     exe = sibling("dws")
     if exe is None:
-        steps[name] = {"status": "skipped", "reason": "dws is not installed beside director-tick"}
+        steps[name] = {"status": "gap", "reason": "dws is not installed beside director-tick"}
         return None
     try:
         with open(os.path.join(state, "asks.jsonl"), "rb") as f:
@@ -546,7 +554,7 @@ def read_unjoined_seats(state, steps, roster, since_values, now):
     exe, marvel = sibling("roster-gap"), shutil.which("marvel")
     if exe is None or marvel is None:
         missing = "roster-gap is not installed beside director-tick" if exe is None else "marvel is not on PATH"
-        steps[name] = {"status": "skipped", "reason": missing}
+        steps[name] = {"status": "gap", "reason": missing}
         return None
     if roster is None:
         steps[name] = {"status": "gap", "reason": "the roster was not read (see the presence step)"}
@@ -679,6 +687,24 @@ def run_digest(state, now, hours, steps):
         steps["digest"] = {"status": "gap", "reason": first_line(err) or first_line(out) or "dws digest failed (exit %s)" % rc}
 
 
+def run_notify(state, steps, to_values, doc):
+    """director-mcp notify over its own snapshot of the status: one INFORM when the overdue set changed.
+    loop-status.json is written once, after this, so a reader never finds it without the notify step."""
+    exe = shutil.which("director-mcp")
+    if exe is None:
+        steps["notify"] = {"status": "skipped", "reason": "director-mcp is not on PATH"}
+        return
+    write_json(state, "notify-input.json", doc)
+    args = [exe, "notify", "--status", os.path.join(state, "notify-input.json")]
+    if to_values:
+        args += ["--to", to_values[0]]
+    rc, out, err = run(args)
+    if rc == 0:
+        steps["notify"] = {"status": "ok"}
+    else:
+        steps["notify"] = {"status": "gap", "reason": first_line(err) or first_line(out) or "director-mcp notify failed (exit %s)" % rc}
+
+
 def write_json(state, name, doc):
     """Write one JSON file in the state directory by rename, so it is never read half-written."""
     os.makedirs(state, exist_ok=True)
@@ -769,6 +795,7 @@ def main():
         doc["decided_not_built"] = seed
     if swaps is not None:
         doc["swap_back"] = swaps
+    run_notify(state, steps, lists["notify_to"], doc)  # last: it reads what the other steps found
     write_json(state, "loop-status.json", doc)
     gaps = sum(1 for s in steps.values() if s["status"] == "gap")
     print("director-tick: %d steps, %d gaps, due: %s -> %s" % (
