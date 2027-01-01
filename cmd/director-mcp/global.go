@@ -961,7 +961,7 @@ func untakenNote(pending uint64) string {
 	if pending == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%d message(s) waiting on the global inbox and this pull received none; wait again, and if it repeats, pulls are not reaching the hub or are refused", pending)
+	return fmt.Sprintf("%d message(s) waiting on the global inbox and this pull received none; wait again, and if it repeats, pulls are not reaching the hub or are refused, or this seat holds too many unacked messages", pending)
 }
 
 // lookupConsumer is the hub lookup of this session's durable. pending is what
@@ -1018,6 +1018,9 @@ func (g *globalTier) restore(ctx context.Context, agentID, instance string) (boo
 	if err != nil {
 		ferr := fmt.Errorf("the hub has lost this session's global durable %s and recreating it failed: %w (%s)", durable, err, hubHint(g.cfg))
 		g.dh.rebuildFailed(ferr)
+		if ctx.Err() == nil {
+			g.setUnheard(fmt.Sprintf("%v, so this empty result does not show the global inbox is empty", ferr))
+		}
 		return false, ferr
 	}
 	g.dh.rebuilt()
@@ -1077,7 +1080,6 @@ func (g *globalTier) receive(ctx context.Context, timeout time.Duration, agentID
 		// the caller even when the call was cancelled meanwhile; the context
 		// ends only an empty or failed pull, as in the local receive.
 		if e != nil {
-			g.setUnheard("")
 			return e, s, discarded, nil
 		}
 		if ctx.Err() != nil {
@@ -1138,6 +1140,7 @@ func (g *globalTier) fetchOne(ctx context.Context, timeout time.Duration) (env *
 		}
 		skipped := false
 		for m := range msgs.Messages() {
+			g.setUnheard("") // whatever becomes of it, the pull worked
 			if ctx.Err() != nil {
 				_ = m.Nak()
 				return nil, 0, false, ctx.Err()

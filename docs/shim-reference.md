@@ -423,7 +423,11 @@ the global inbox: global mode is off, or no read of it succeeded, and
 only, because that call stops at the first message. Returned mail (below) lists
 none. A listed tier means a read of it returned mail or came back empty without
 an error, not that the hub answered: across a leaf link an unanswered pull also
-looks empty.
+looks empty. So after an empty global pull the shim asks the hub about the
+session's durable, at most once per 30 seconds. When the hub does not answer,
+cannot recreate a lost durable, or counts mail waiting that the pull did not
+get, `global_warning` says so, and `note` reads "no message within the window;
+not a clean silence, see global_warning".
 
 An empty poll also carries `expired_unread` when the local inbox stream has aged
 past this seat's position: mail for the seat inside that gap may have expired

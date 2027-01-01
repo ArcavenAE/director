@@ -508,6 +508,15 @@ func (p polledTiers) list() []string {
 	return out
 }
 
+// emptyNote is the note on a wait that returned nothing. Beside a global
+// warning it must not call the result silence.
+func emptyNote(globalWarn string) string {
+	if globalWarn != "" {
+		return "no message within the window; not a clean silence, see global_warning"
+	}
+	return "no message within the window; this is silence, not failure"
+}
+
 func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (result any, err error) {
 	release, since, ok := bus.openWait()
 	if !ok {
@@ -593,7 +602,7 @@ func toolWait(ctx context.Context, bus *Bus, raw json.RawMessage) (result any, e
 		out["local_warning"] = localWarn
 	}
 	if res.Env == nil {
-		out["note"] = "no message within the window; this is silence, not failure"
+		out["note"] = emptyNote(res.GlobalWarn)
 		if e := bus.expiredUnread(ctx); e != "" {
 			out["expired_unread"] = e
 		}
@@ -701,7 +710,7 @@ func batchResultOf(ctx context.Context, bus *Bus, res batchResult) (any, error) 
 	}
 	bus.addHeld(out, items)
 	if len(items) == 0 {
-		out["note"] = "no message within the window; this is silence, not failure"
+		out["note"] = emptyNote(res.GlobalWarn)
 		if e := bus.expiredUnread(ctx); e != "" {
 			out["expired_unread"] = e
 		}

@@ -1997,6 +1997,16 @@ func (b *Bus) receiveTiered(ctx context.Context, timeout time.Duration) (pollRes
 	var notices string
 	done := func() pollResult {
 		res.GlobalWarn = joinWarn(res.GlobalWarn, notices)
+		// Said once, here, whichever read asked the hub: a return with no
+		// message that the shim cannot vouch for is not silence.
+		if res.Env == nil {
+			b.globalMu.Lock()
+			g := b.global
+			b.globalMu.Unlock()
+			if g != nil {
+				res.GlobalWarn = joinWarn(res.GlobalWarn, g.unheardNote())
+			}
+		}
 		return res
 	}
 	// Mail already waiting is taken in alternating tier order first, so a
@@ -2053,8 +2063,6 @@ func (b *Bus) receiveTiered(ctx context.Context, timeout time.Duration) (pollRes
 			res.Env, res.Tier, res.Seq = e, "global", gseq
 			return done(), nil
 		}
-		// An empty global pull that the shim cannot vouch for is not silence.
-		res.GlobalWarn = joinWarn(res.GlobalWarn, g.unheardNote())
 	}
 }
 
