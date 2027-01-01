@@ -452,9 +452,12 @@ A wait also asks the hub about the durable before it pulls, once, inside the
 wait's own time (at least 1 s, at most 5 s). A hub that does not answer is not
 pulled from, so nothing there is acked or dropped, and the result carries
 `global_warning`, whether or not it returns local mail. An answer that comes
-after the wait gave up is kept, and the next wait pulls. On a hub that takes
-over 0.5 s to answer, a drain waits up to 5 s for its reply instead of the
-no-wait pull's 1 s, so such a wait can run past its own time.
+after the wait gave up is kept for 5 s, and a wait that starts in that time
+pulls without asking again. On a hub that takes over 0.5 s to answer, a drain
+waits up to 5 s for its reply instead of the no-wait pull's 1 s, so such a wait
+can run past its own time. A link that dies in the middle of a wait, or just
+after a kept answer, can add up to about 6 s for each pull, and several can
+follow.
 
 With the channel cue on, a global side that cannot be read does not stop the cue
 for local mail. After 5 minutes of failed global reads the cue sends one notice

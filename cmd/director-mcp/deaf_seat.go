@@ -21,6 +21,9 @@ const (
 	// comes after the wait gave up is kept for the next one (askHub).
 	hubCallFloor = time.Second
 	hubCallCap   = 5 * time.Second
+	// hubLateLimit is how long a kept answer may stand for the hub. Older, it
+	// says nothing about the link now and the next wait asks again.
+	hubLateLimit = 5 * time.Second
 
 	// globalUnreadAfter is how long the cue fails to read the global side
 	// before it says so, and globalUnreadEvery the least time between two such
@@ -79,9 +82,9 @@ type hubAsk struct {
 // hubPending is the question in flight and an answer that came too late for the
 // wait that asked. Under globalTier.mu.
 type hubPending struct {
-	ask  *hubAsk
-	late bool
-	took time.Duration // how long the last answer took
+	ask    *hubAsk
+	lateAt time.Time     // when the kept answer came in; zero when none is kept
+	took   time.Duration // how long the last answer took
 }
 
 // askHub puts the question, or joins the one in flight. The request only reads
@@ -111,63 +114,91 @@ func (g *globalTier) askHub(durable string) *hubAsk {
 		if err == nil {
 			g.hub.took = took
 		}
-		g.hub.late = a.abandoned && err == nil
-		g.mu.Unlock()
+		g.hub.lateAt = time.Time{}
+		if a.abandoned && err == nil {
+			g.hub.lateAt = time.Now()
+		}
+		// Closed under the lock, so settle sees the question answered or not.
 		close(a.done)
+		g.mu.Unlock()
 	}()
 	return a
 }
 
-// takeLate consumes an answer no wait has used. One wait gets it.
+// settle ends one wait's interest in a question, under the lock the answer is
+// recorded under. With the answer in, it returns it: a wait that uses it leaves
+// nothing kept, and one that will not use it keeps a good answer for another.
+// With no answer yet the question is given up, and its answer will be kept.
+func (g *globalTier) settle(a *hubAsk, use bool) (answered bool, err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	select {
+	case <-a.done:
+	default:
+		a.abandoned = true
+		return false, nil
+	}
+	switch {
+	case use:
+		g.hub.lateAt = time.Time{}
+	case a.err == nil:
+		g.hub.lateAt = time.Now()
+	}
+	return true, a.err
+}
+
+// takeLate consumes an answer no wait has used, if it is still young enough to
+// stand for the hub. One wait gets it.
 func (g *globalTier) takeLate() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	late := g.hub.late
-	g.hub.late = false
-	return late
+	at := g.hub.lateAt
+	g.hub.lateAt = time.Time{}
+	return !at.IsZero() && time.Since(at) <= hubLateLimit
 }
 
 // check asks the hub about this session's durable before a wait pulls from it.
 // Nothing is pulled from a hub that has not answered, so nothing is acked or
 // dropped: the result is unknown and the wait says so. A late answer lets this
-// wait, or the next one, pull.
-func (h *hubBudget) check(ctx context.Context, g *globalTier, durable string) error {
+// wait, or the next one, pull. heard is true only when this call has something
+// new from the hub, not when it repeats what the wait already knew.
+func (h *hubBudget) check(ctx context.Context, g *globalTier, durable string) (heard bool, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.asked && h.err == nil {
-		return nil
+		return false, nil
 	}
 	if g.takeLate() {
 		h.asked, h.err = true, nil
 		g.setSilent("")
-		return nil
+		return true, nil
 	}
 	if h.asked {
-		return h.err
+		return false, h.err
 	}
 	a := g.askHub(durable)
 	t := time.NewTimer(h.patience())
 	defer t.Stop()
-	var err error
 	select {
 	case <-a.done:
-		err = a.err
+		_, err = g.settle(a, true)
 	case <-ctx.Done():
-		return ctx.Err() // a cancelled call says nothing about the hub
+		g.settle(a, false)
+		return false, ctx.Err() // a cancelled call says nothing about the hub
 	case <-t.C:
-		g.mu.Lock()
-		a.abandoned = true
-		g.mu.Unlock()
-		err = context.DeadlineExceeded
+		answered, aerr := g.settle(a, true)
+		if err = aerr; !answered {
+			err = context.DeadlineExceeded
+		}
 	}
 	h.asked = true
 	if err != nil {
 		h.err = fmt.Errorf("the hub did not answer about this session's global durable within this wait (%v), so this result does not show the global inbox is empty: %s", err, hubHint(g.cfg))
 		g.setSilent(h.err.Error())
-		return h.err
+		return false, h.err
 	}
 	g.setSilent("")
-	return nil
+	return true, nil
 }
 
 // addHubNotes adds to a wait's warning what the hub reads could not see. with

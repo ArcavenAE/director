@@ -1941,10 +1941,11 @@ func (b *Bus) globalReady(ctx context.Context) (*globalTier, error) {
 	}
 	// A wait asks whether the hub answers before it pulls (deaf_seat.go).
 	if h := hubBudgetFrom(ctx); h != nil {
-		if err := h.check(ctx, g, globalDurable(b.self.AgentID, b.instance)); err != nil {
+		heard, err := h.check(ctx, g, globalDurable(b.self.AgentID, b.instance))
+		if err != nil {
 			return nil, err
 		}
-		if b.cueHeard != nil {
+		if heard && b.cueHeard != nil {
 			b.cueHeard()
 		}
 	}
