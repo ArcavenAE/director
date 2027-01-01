@@ -52,9 +52,14 @@ TOML
 schema = 1
 adapter = "claude"
 args = ["-n", "{session}"]
+prompt = ["template:cast", "definition"]
 
 [params.cue]
 type = "bool"
+
+[params.scope]
+type = "string"
+required = true
 
 [env]
 DIRECTOR_ROLE = "{role}"
@@ -231,6 +236,49 @@ done
 echo "dirty" > "$S/recipes/extra.txt"
 rc=0; "$STAMP" "$S/recipes" "$tmp/stamped2" >/dev/null 2>&1 || rc=$?
 [[ "$rc" != 0 && ! -e "$tmp/stamped2/company.toml" ]] && ok "stamp: refuses a library with uncommitted changes and writes nothing" || bad "stamp: refuses a library with uncommitted changes and writes nothing (rc $rc)"
+
+# 10. the library start: the recipe puts the cast template ahead of the role
+# text, and declares the scope the template expands. marvel refuses a parameter a
+# role did not set, so scope is required.
+# recipe_says DIR WHAT: 0 when the library at DIR says WHAT, 3 when it does not
+floor=0.1.0-alpha.20270101.063424.a2c45cc
+recipe_says() { "$PY" - "$1" "$2" "$floor" <<'CHECK'
+import sys, tomllib
+lib, what, floor = sys.argv[1:4]
+r = tomllib.load(open(lib + "/recipes/bus-seat.toml", "rb"))
+c = tomllib.load(open(lib + "/company.toml", "rb"))
+got, want = {
+    "prompt": (r.get("prompt"), ["template:cast", "definition"]),
+    "scope": (r.get("params", {}).get("scope"), {"type": "string", "required": True}),
+    "preflight": (r.get("preflight", {}).get("command"), ["tool:director-mcp", "--preflight", "--own-login"]),
+    "floor": (c.get("requires_marvel"), floor),
+}[what]
+sys.exit(0 if got == want else 3)
+CHECK
+}
+# says WHAT TITLE: the shipped library says it
+says() { recipe_says "$LIB" "$1" && ok "$2" || bad "$2"; }
+# refuses WHAT FILE OLD NEW TITLE: a copy of the shipped library, broken in one
+# place, does not
+refuses() {
+  local d="$tmp/broken-$1" rc=0
+  cp -R "$LIB" "$d"
+  edit "$d" "$2" "$3" "$4"
+  recipe_says "$d" "$1" || rc=$?
+  [[ "$rc" == 3 ]] && ok "$5" || bad "$5" "rc $rc"
+}
+says prompt "the shipped recipe's prompt is the cast template, then the definition"
+refuses prompt recipes/bus-seat.toml 'prompt = ["template:cast", "definition"]' 'prompt = ["definition"]' "control: a prompt with no cast template is refused"
+says scope "the shipped recipe declares scope, a required string"
+refuses scope recipes/bus-seat.toml 'required = true' 'required = false' "control: an optional scope is refused"
+
+# 11. the pre-flight checks the seat's own login, and the floor is the first
+# marvel build that runs a recipe's check (marvel#1920). An older marvel refuses
+# any recipe with [preflight].
+says preflight "the shipped recipe's preflight checks the seat's own login"
+refuses preflight recipes/bus-seat.toml ', "--own-login"]' ']' "control: a preflight without --own-login is refused"
+says floor "the shipped requires_marvel is the recorded floor"
+refuses floor company.toml "requires_marvel = \"$floor\"" 'requires_marvel = "0.9.0"' "control: a floor other than the recorded one is refused"
 
 echo
 echo "$pass passed, $fail failed"

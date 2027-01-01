@@ -5,7 +5,9 @@
 # cast-launch until marvel resolves the director global role and admits a
 # research-supervisor as a holder by default. The supervisor is unlisted: it stays on
 # cast-launch until the supervisor cue default is decided (aae-orc-no9i4.4), then it
-# returns here as its own change. Every other listed bus role is switchable.
+# returns here as its own change. Every other listed bus role is switchable. A
+# switchable role also sets scope, and its seat needs what README.md lists under
+# "What a host needs for the pre-flight", a bus login of its own among it.
 [roles]
 director = "not until marvel admits"
 research-supervisor = "not until marvel admits"

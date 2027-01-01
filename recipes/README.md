@@ -35,16 +35,34 @@ there. The switch list and the parity table sit beside `company.toml`.
 ## What the bus-seat recipe carries, and does not
 
 It carries the seat's role (`DIRECTOR_ROLE`), the session name (`-n {session}`), the
-director MCP server with `strict = true`, the pre-flight (`director-mcp --preflight`,
+director MCP server with `strict = true`, the pre-flight (`director-mcp --preflight --own-login`,
 no timeout: marvel's default and ceiling apply), a `cue` parameter, and a
 `when.global.non_holder` block that unsets `DIRECTOR_GLOBAL_DOMAIN` and
 `DIRECTOR_GLOBAL_ROLE`. `DIRECTOR_CLUSTER` is not unset: marvel constructs it and the
 shim ignores it when no domain is set.
 
+Its one system prompt is the definitions library's `templates/cast.txt`, then the role
+text (`prompt = ["template:cast", "definition"]`), and it declares `scope`, which every
+role using it sets. cast-launch's clean-room line and its startup note have no
+equivalent here.
+
 It carries no `when.global.holder` block and no env that names `DIRECTOR_GLOBAL_DOMAIN`,
 so a holder's domain has one source, its role environment. It carries no
 `DIRECTOR_BUS_REQUIRED`, no Bedrock command, no bus credential name and no
 `DIRECTOR_NATS_*` or `MARVEL_BUS_STATE` entry.
+
+## What a host needs for the pre-flight
+
+- marvel at or after the floor in `company.toml`. An older stamped build refuses the
+  library; an unstamped (dev) build is not compared.
+- The `director-mcp` path set with `marvel config tools set director-mcp <path>` and
+  that path on the host's list of allowed checks.
+- A `director-mcp` that knows `--own-login` (director#958). An older one exits 2 and
+  the role is held.
+- A bus login of the seat's own, which marvel passes to the check. A seat with none
+  exits 2, "login not checked", and the role is held.
+- The host values the cast template names, `wardrobe.spawn_log` today, set with
+  `marvel config vars set`.
 
 ## Checks
 
