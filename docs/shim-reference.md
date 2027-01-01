@@ -454,10 +454,12 @@ pulled from, so nothing there is acked or dropped, and the result carries
 `global_warning`, whether or not it returns local mail. An answer that comes
 after the wait gave up is kept for 5 s, and a wait that starts in that time
 pulls without asking again. On a hub that takes over 0.5 s to answer, a drain
-waits up to 5 s for its reply instead of the no-wait pull's 1 s, so such a wait
-can run past its own time. A link that dies in the middle of a wait, or just
+waits up to about 6 s for its reply instead of the no-wait pull's 1 s, so such a
+wait can run past its own time. A link that dies in the middle of a wait, or just
 after a kept answer, can add up to about 6 s for each pull, and several can
-follow.
+follow. If the link dies within 5 s of a kept answer, or in the middle of a
+wait, that wait can also end with no message and no `global_warning`; the next
+wait asks again.
 
 With the channel cue on, a global side that cannot be read does not stop the cue
 for local mail. After 5 minutes of failed global reads the cue sends one notice

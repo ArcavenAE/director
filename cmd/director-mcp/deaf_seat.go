@@ -75,8 +75,9 @@ func (h *hubBudget) patience() time.Duration {
 // answered.
 type hubAsk struct {
 	done      chan struct{}
-	err       error // read after done
-	abandoned bool  // a wait gave up on it; under globalTier.mu
+	err       error     // read after done
+	at        time.Time // when the answer came in, wall clock; read after done
+	abandoned bool      // a wait gave up on it; under globalTier.mu
 }
 
 // hubPending is the question in flight and an answer that came too late for the
@@ -109,14 +110,15 @@ func (g *globalTier) askHub(durable string) *hubAsk {
 			err = nil
 		}
 		g.mu.Lock()
-		a.err = err
+		// Wall clock: the monotonic one stops while a laptop sleeps.
+		a.err, a.at = err, time.Now().Round(0)
 		g.hub.ask = nil
 		if err == nil {
 			g.hub.took = took
 		}
 		g.hub.lateAt = time.Time{}
 		if a.abandoned && err == nil {
-			g.hub.lateAt = time.Now()
+			g.hub.lateAt = a.at
 		}
 		// Closed under the lock, so settle sees the question answered or not.
 		close(a.done)
@@ -142,39 +144,42 @@ func (g *globalTier) settle(a *hubAsk, use bool) (answered bool, err error) {
 	case use:
 		g.hub.lateAt = time.Time{}
 	case a.err == nil:
-		g.hub.lateAt = time.Now()
+		g.hub.lateAt = a.at
 	}
 	return true, a.err
 }
 
 // takeLate consumes an answer no wait has used, if it is still young enough to
-// stand for the hub. One wait gets it.
-func (g *globalTier) takeLate() bool {
+// stand for the hub. One wait gets it, with the time the answer came in.
+func (g *globalTier) takeLate() (time.Time, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	at := g.hub.lateAt
 	g.hub.lateAt = time.Time{}
-	return !at.IsZero() && time.Since(at) <= hubLateLimit
+	if at.IsZero() || time.Since(at) > hubLateLimit {
+		return time.Time{}, false
+	}
+	return at, true
 }
 
 // check asks the hub about this session's durable before a wait pulls from it.
 // Nothing is pulled from a hub that has not answered, so nothing is acked or
 // dropped: the result is unknown and the wait says so. A late answer lets this
-// wait, or the next one, pull. heard is true only when this call has something
-// new from the hub, not when it repeats what the wait already knew.
-func (h *hubBudget) check(ctx context.Context, g *globalTier, durable string) (heard bool, err error) {
+// wait, or the next one, pull. heard is when the hub gave the answer this call
+// has something new from, and zero when it repeats what the wait already knew.
+func (h *hubBudget) check(ctx context.Context, g *globalTier, durable string) (heard time.Time, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.asked && h.err == nil {
-		return false, nil
+		return time.Time{}, nil
 	}
-	if g.takeLate() {
+	if at, ok := g.takeLate(); ok {
 		h.asked, h.err = true, nil
 		g.setSilent("")
-		return true, nil
+		return at, nil
 	}
 	if h.asked {
-		return false, h.err
+		return time.Time{}, h.err
 	}
 	a := g.askHub(durable)
 	t := time.NewTimer(h.patience())
@@ -184,7 +189,7 @@ func (h *hubBudget) check(ctx context.Context, g *globalTier, durable string) (h
 		_, err = g.settle(a, true)
 	case <-ctx.Done():
 		g.settle(a, false)
-		return false, ctx.Err() // a cancelled call says nothing about the hub
+		return time.Time{}, ctx.Err() // a cancelled call says nothing about the hub
 	case <-t.C:
 		answered, aerr := g.settle(a, true)
 		if err = aerr; !answered {
@@ -195,10 +200,10 @@ func (h *hubBudget) check(ctx context.Context, g *globalTier, durable string) (h
 	if err != nil {
 		h.err = fmt.Errorf("the hub did not answer about this session's global durable within this wait (%v), so this result does not show the global inbox is empty: %s", err, hubHint(g.cfg))
 		g.setSilent(h.err.Error())
-		return false, h.err
+		return time.Time{}, h.err
 	}
 	g.setSilent("")
-	return true, nil
+	return a.at, nil
 }
 
 // addHubNotes adds to a wait's warning what the hub reads could not see. with
@@ -248,14 +253,19 @@ type globalOutage struct {
 	since    time.Time // the first failed read of this outage; zero when reads work
 	said     bool      // this outage has had its notice
 	lastSaid time.Time
+	failed   time.Time // the last failed read, wall clock like a hub answer's time
 }
 
-// hubHeard ends the outage: a wait reached the hub, so a later notice must not
-// date from before it.
-func (c *cue) hubHeard() {
+// hubHeard ends the outage: a wait heard the hub at the given time, so a later
+// notice must not date from before it. An answer older than the last failed read
+// says nothing about the outage that read saw.
+func (c *cue) hubHeard(at time.Time) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.outage.failed.After(at) {
+		return
+	}
 	c.outage.since, c.outage.said = time.Time{}, false
-	c.mu.Unlock()
 }
 
 // noteGlobalRead records one tick's global read and returns the notice to send,
@@ -267,6 +277,7 @@ func (c *cue) noteGlobalRead(failed *globalUnreadError, now time.Time) map[strin
 		o.since, o.said = time.Time{}, false
 		return nil
 	}
+	o.failed = time.Now().Round(0)
 	if o.since.IsZero() {
 		o.since = now
 		c.logOnce("channel cue watcher: %v", failed)

@@ -670,10 +670,10 @@ func TestLateHubAnswerIsKeptForOneWait(t *testing.T) {
 	}
 	link.stall(false)
 	questionClosed(t, g)
-	if !g.takeLate() {
+	if _, ok := g.takeLate(); !ok {
 		t.Fatal("the late answer was not kept")
 	}
-	if g.takeLate() {
+	if _, ok := g.takeLate(); ok {
 		t.Error("the late answer was handed out twice")
 	}
 }
@@ -704,7 +704,7 @@ func TestHubAnswerTakenByAJoiningWaitIsNotKept(t *testing.T) {
 	if err := <-joined; err != nil {
 		t.Fatalf("setup: the joining wait: %v", err)
 	}
-	if g.takeLate() {
+	if _, ok := g.takeLate(); ok {
 		t.Error("the joining wait used the answer and it is still kept for another")
 	}
 }
@@ -721,8 +721,28 @@ func TestHubAnswerOfACancelledWaitIsKept(t *testing.T) {
 	}
 	link.stall(false)
 	questionClosed(t, g)
-	if !g.takeLate() {
+	if _, ok := g.takeLate(); !ok {
 		t.Error("the answer to a cancelled wait's question was lost")
+	}
+}
+
+// A cancelled wait that finds the answer already in keeps it with the time it
+// came in, not the time of the cancelling.
+func TestCancelledWaitDoesNotMakeAnOldAnswerYoung(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	s := newDeafSeat(t, ctx, true)
+	g, err := s.bus.globalReady(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &hubAsk{done: make(chan struct{}), at: time.Now().Add(-10 * time.Second)}
+	close(a.done)
+	if answered, err := g.settle(a, false); !answered || err != nil {
+		t.Fatalf("setup: answered=%v err=%v", answered, err)
+	}
+	if at, ok := g.takeLate(); ok {
+		t.Errorf("an answer 10 s old was used, dated %s", at)
 	}
 }
 
@@ -772,7 +792,7 @@ func TestHubAnswerThatLandsAsAWaitGivesUpIsNotLost(t *testing.T) {
 	stop()
 	lost := 0
 	for i := 0; i < 100; i++ {
-		a := &hubAsk{done: make(chan struct{})}
+		a := &hubAsk{done: make(chan struct{}), at: time.Now()}
 		close(a.done)
 		g.mu.Lock()
 		g.hub.ask = a
@@ -781,7 +801,7 @@ func TestHubAnswerThatLandsAsAWaitGivesUpIsNotLost(t *testing.T) {
 		g.mu.Lock()
 		g.hub.ask = nil
 		g.mu.Unlock()
-		if kept := g.takeLate(); err != nil && !kept {
+		if _, kept := g.takeLate(); err != nil && !kept {
 			lost++
 		}
 	}

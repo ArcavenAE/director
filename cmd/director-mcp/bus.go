@@ -75,7 +75,7 @@ type Bus struct {
 	// globalErr is why the last attach failed, under globalMu.
 	globalErr error
 	// cueHeard tells the cue a wait reached the hub; set by attachCue.
-	cueHeard func()
+	cueHeard func(time.Time)
 	// cueGlobal is the global count of the cue's last good read.
 	cueGlobal  atomic.Uint64
 	globalWarn string
@@ -1945,8 +1945,8 @@ func (b *Bus) globalReady(ctx context.Context) (*globalTier, error) {
 		if err != nil {
 			return nil, err
 		}
-		if heard && b.cueHeard != nil {
-			b.cueHeard()
+		if !heard.IsZero() && b.cueHeard != nil {
+			b.cueHeard(heard)
 		}
 	}
 	return g, nil
