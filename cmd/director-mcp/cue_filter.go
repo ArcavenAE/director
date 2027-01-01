@@ -271,10 +271,7 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 				continue // in the caller's reply: taken off once, by the caller's hold
 			}
 			drop, text, doubt, off, saved := decide(pctx, it.Env)
-			if saved {
-				// Not stored: the next poll asks the roster again.
-				usedSaved, doubted = true, true
-			}
+			usedSaved = usedSaved || saved
 			if drop && off {
 				// The cue leaves this message out, so no seat may drain it and send the
 				// notice. Send it here (once per message); a notice that cannot be
@@ -326,7 +323,16 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 			if lowered {
 				reason = reasonMaybeConsumed
 			}
-			slot.putReason(key, now, drops, reason, isCue)
+			at := now
+			if usedSaved {
+				// Kept briefly, and never past the saved roster's own age limit.
+				keep := savedCountReuse
+				if age, ok := g.saved.age(g.forFilter.now()); ok && savedRosterMaxAge-age < keep {
+					keep = savedRosterMaxAge - age
+				}
+				at = now.Add(keep - cueFilterReuse)
+			}
+			slot.putReason(key, at, drops, reason, isCue)
 		}
 	}
 	if drops >= c.global {

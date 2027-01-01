@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -10,10 +11,14 @@ import (
 // The FOR filter's roster read for the cue shares one short deadline with the
 // peek (streamReadTimeout). When it runs past that, the message is delivered on
 // a doubt, the cue wakes the seat, and the drain, which waits longer, drops the
-// mail: a turn that reads nothing. So a late read lets the cue, and only the
-// cue, decide from the last complete roster. That answer can only leave a
-// message out of the cue. It acks nothing, sends no notice, and is not stored,
-// so the next poll reads the roster again.
+// mail: a turn that reads nothing. So a late read lets the cue's count decide
+// from the last complete roster. That answer can only leave a message out. The
+// count it changes is the cue's, and the same count feeds the seat's presence
+// row (unread_deliverable_global), its pending age and the heartbeat. It acks
+// nothing and sends no notice, and it is kept for savedCountReuse at most.
+//
+// A drop that a cut-short read gives and the saved roster does not confirm is a
+// doubt: a partial roster may lack the very row that would name the seat.
 //
 // A message is left out only when every name on its FOR lines resolves, in the
 // saved roster, to another seat. A name that is new, missing, stale or shared
@@ -28,6 +33,15 @@ import (
 // announced at most this much later.
 var savedRosterMaxAge = forRowFresh
 
+// savedRosterRefreshAfter is the age under which the saved roster is not read
+// again behind a late cue read, so a slow hub is not asked on every poll.
+var savedRosterRefreshAfter = 30 * time.Second
+
+// savedCountReuse bounds how long a count decided by the saved roster is reused
+// for an unchanged durable position. New mail changes the position, so it is
+// counted at once.
+var savedCountReuse = 5 * time.Second
+
 // savedRosterRefreshTimeout bounds the one read made behind a late cue read.
 // Without it a seat whose reads are always late for the cue would save nothing.
 var savedRosterRefreshTimeout = 5 * time.Second
@@ -37,6 +51,36 @@ type savedRoster struct {
 	rows       []map[string]any
 	at         time.Time // when the read that gave rows began; zero: nothing saved
 	refreshing atomic.Bool
+	life       context.Context // ends when the bus closes; made on first use
+	end        context.CancelFunc
+}
+
+// lifetime is the parent of the reads this slot starts.
+func (s *savedRoster) lifetime() context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.life == nil {
+		s.life, s.end = context.WithCancel(context.Background())
+	}
+	return s.life
+}
+
+// stop ends a read in flight and any later one.
+func (s *savedRoster) stop() {
+	s.lifetime()
+	s.end()
+}
+
+// age is how long ago, on the filter's clock, the saved roster was read. It is
+// wall time: the monotonic clock stops while a Mac sleeps. ok is false with
+// nothing saved, and for a roster read after the time the clock now gives.
+func (s *savedRoster) age(now time.Time) (time.Duration, bool) {
+	_, at := s.get()
+	if at.IsZero() {
+		return 0, false
+	}
+	d := now.Round(0).Sub(at.Round(0))
+	return d, d >= 0
 }
 
 func (s *savedRoster) put(rows []map[string]any, at time.Time) {
@@ -78,22 +122,29 @@ func (g *globalTier) keepRoster(read func(context.Context) ([]map[string]any, pr
 func (g *globalTier) cueDecide() func(ctx context.Context, e *Envelope) (drop bool, text string, doubt, off, saved bool) {
 	live := g.forFilter.roster
 	late := false
+	cut := false // the read did not run to its end: late, or the caller gave up
 	roster := rosterOnce(func(ctx context.Context) ([]map[string]any, error) {
 		rows, err := live(ctx)
 		if ctx.Err() != nil {
-			late = true
+			cut = true
+			late = late || errors.Is(ctx.Err(), context.DeadlineExceeded)
 		}
 		return rows, err
 	})
 	return func(ctx context.Context, e *Envelope) (bool, string, bool, bool, bool) {
 		drop, text, doubt, off := g.forFilter.decideOff(ctx, e, roster)
-		if late && (doubt || drop) {
-			g.refreshRoster()
+		if !cut || !(doubt || drop) {
+			return drop, text, doubt, off, false
+		}
+		if late {
+			if age, ok := g.saved.age(g.forFilter.now()); !ok || age >= savedRosterRefreshAfter {
+				g.refreshRoster()
+			}
 			if g.placedBySaved(ctx, e) {
 				return true, text, false, false, true
 			}
 		}
-		return drop, text, doubt, off, false
+		return false, text, true, false, false
 	}
 }
 
@@ -103,7 +154,7 @@ func (g *globalTier) cueDecide() func(ctx context.Context, e *Envelope) (drop bo
 func (g *globalTier) placedBySaved(ctx context.Context, e *Envelope) bool {
 	rows, at := g.saved.get()
 	f := g.forFilter
-	if at.IsZero() || f.now().Sub(at) > savedRosterMaxAge {
+	if age, ok := g.saved.age(f.now()); !ok || age > savedRosterMaxAge {
 		return false
 	}
 	view := &forFilter{
@@ -138,9 +189,10 @@ func (g *globalTier) refreshRoster() {
 		return
 	}
 	read := g.forFilter.roster
+	parent := g.saved.lifetime()
 	go func() {
 		defer g.saved.refreshing.Store(false)
-		ctx, cancel := context.WithTimeout(context.Background(), savedRosterRefreshTimeout)
+		ctx, cancel := context.WithTimeout(parent, savedRosterRefreshTimeout)
 		defer cancel()
 		_, _ = read(ctx) // keepRoster saves a complete answer
 	}()

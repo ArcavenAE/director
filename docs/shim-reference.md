@@ -632,7 +632,7 @@ counts live in memory since the shim started, and the field is absent with no
 global tier. The presence beat's and the drain's reads are not counted, except
 that the reason a beat's count was stored for is counted once, by the first poll
 that reads it. A read of a stored count moves at most one key; one peek can move
-`maybe_consumed` and a roster key together. It always carries seven keys:
+`maybe_consumed`, `saved_roster` and a roster key together. It always carries seven keys:
 
 | Key | Counts |
 |---|---|
@@ -651,9 +651,14 @@ the last complete roster the shim read, if that read began no more than 90 s
 ago (the age at which a presence row stops proving a seat). It leaves a message
 out only when every name on its FOR lines is another seat in that roster. A new,
 missing, stale or shared name still wakes the seat, as does a read that fails
-without being late. The drain, `inbox_summary` and the heartbeat sweep always
-read the roster live. One read with a 5 s deadline runs behind a late cue read
-so that the saved roster keeps up.
+without being late. The 90 s are wall time. The same count feeds the seat's
+presence row (`unread_deliverable_global`), its pending age and the heartbeat,
+so they change with the cue. The drain, `inbox_summary` and the heartbeat sweep
+always read the roster live. A count decided this way is reused for up to 5 s
+while nothing arrives or leaves. Behind a late cue read, and only once the saved
+roster is 30 s old, one read with a 5 s deadline runs so that it keeps up. A
+presence row that cannot be read means no read counts as complete, so nothing new
+is saved while it stays.
 
 ```json
 {
