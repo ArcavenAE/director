@@ -10,7 +10,8 @@
 #   - each proposal is a file under $DIRECTOR_STATE/swap-back/proposals/, named on stdout as
 #     "- PROPOSAL <path>"; anything it could not read is a "- GAP ..." line
 #   - what was proposed is kept under $DIRECTOR_STATE/swap-back/, so a reset is proposed once
-#     in said.json there; a state file it cannot read or write is named, exits nonzero, proposes nothing
+#     in said.json there; a state file it cannot read or write is named, stops the run with a nonzero exit; proposals
+#     written earlier in that run may already be there
 #   - a proposal lists seats under "Seats that could move back:" and "Also off their preferred login:", and names a
 #     swap record as "before record: <path>"
 #   - a "now resets T" line says the window BEFORE T reset; the later "reset at T" line is another reset

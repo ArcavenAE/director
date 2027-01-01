@@ -35,6 +35,9 @@ What a proposal cannot know:
     different forms on two clusters can be proposed twice. So can one whose run was killed between
     writing the proposal and recording it.
 
+SWAP_BACK_CALL_TIMEOUT (10) and SWAP_BACK_BUDGET (60) set the seconds for one marvel call and for
+all of them; a cluster that cannot be read inside them is a GAP.
+
 Usage: swap-back [--help]
 """
 import datetime
@@ -45,8 +48,12 @@ import os
 import re
 import subprocess
 import sys
+import time
 
-TIMEOUT = 30
+# Seconds for one marvel call, and for all of a run's calls, short of director-tick's 120 s for a step.
+CALL_TIMEOUT = 10
+BUDGET = 60
+TIMED_OUT = "timed out"
 # marvel's own rule for two times naming one window (internal/daemon/account_warn.go).
 SAME_RESET = 60
 DEFAULT_DIRS = {"claude": "~/.claude", "codex": "~/.codex"}
@@ -73,14 +80,33 @@ def shown(value):
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(value))
 
 
-def marvel(args):
+def seconds(name, default):
+    try:
+        value = float(os.environ.get(name) or default)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+class Budget:
+    def __init__(self):
+        self.call = seconds("SWAP_BACK_CALL_TIMEOUT", CALL_TIMEOUT)
+        self.end = time.monotonic() + seconds("SWAP_BACK_BUDGET", BUDGET)
+
+
+def marvel(args, budget):
     """(stdout, None) or (None, why)."""
+    left = budget.end - time.monotonic()
+    if left <= 0:
+        return None, "not asked, the run's time for marvel calls is spent"
     try:
         p = subprocess.run(["marvel"] + args, capture_output=True, text=True, errors="replace",
-                           timeout=TIMEOUT, stdin=subprocess.DEVNULL)
+                           timeout=min(budget.call, left), stdin=subprocess.DEVNULL)
     except FileNotFoundError:
         return None, "marvel is not on PATH"
-    except (subprocess.TimeoutExpired, OSError) as e:
+    except subprocess.TimeoutExpired:
+        return None, TIMED_OUT
+    except OSError as e:
         return None, type(e).__name__
     if p.returncode != 0:
         lines = p.stderr.strip().splitlines()
@@ -99,8 +125,8 @@ def folder(harness, home):
     return "default" if home == DEFAULT_DIRS.get(harness) else home
 
 
-def read_clusters(gaps):
-    out, why = marvel(["config", "list"])
+def read_clusters(budget, gaps):
+    out, why = marvel(["config", "list"], budget)
     if out is None:
         gaps.append("- GAP clusters: the cluster list was not read: %s" % why)
         return []
@@ -133,13 +159,13 @@ def read_table(path, gaps):
             continue
         preferred = folder(row.get("harness", "claude"), row["preferred_home"])
         if preferred != "unknown":
-            table[(row["cluster"], row["workspace"], row["team"], row["role"])] = preferred
+            table[(row["cluster"], row["workspace"], row["team"], row["role"])] = (preferred, row.get("harness"))
     return table
 
 
-def read_seats(cluster, gaps):
+def read_seats(cluster, budget, gaps):
     """The cluster's claude and codex seats, or None when its sessions were not read."""
-    out, why = marvel(["get", "sessions", "-o", "json", "--cluster", cluster])
+    out, why = marvel(["get", "sessions", "-o", "json", "--cluster", cluster], budget)
     if out is not None:
         try:
             rows = json.loads(out)
@@ -193,12 +219,13 @@ def parse_reset(line):
     return None
 
 
-def read_resets(cluster, gaps):
-    out, why = marvel(["events", "--kind", "account.window-reset", "-n", "0", "--cluster", cluster])
+def read_resets(cluster, budget, gaps):
+    """(resets, whether the call timed out)."""
+    out, why = marvel(["events", "--kind", "account.window-reset", "-n", "0", "--cluster", cluster], budget)
     if out is None:
         gaps.append("- GAP cluster %s: reset events not read: %s" % (cluster, why))
-        return []
-    resets, unread = [], 0
+        return [], why == TIMED_OUT
+    resets, unread, nameless = [], 0, 0
     for line in out.splitlines():
         if not line.strip() or line.strip() == "no events" or line.split()[:2] == ["TIME", "SEV"]:
             continue
@@ -206,12 +233,17 @@ def read_resets(cluster, gaps):
         if reset is None:
             unread += 1
             continue
+        if reset["home"] == "unknown":
+            nameless += 1  # it matches no seat, so it is not recorded as handled
+            continue
         # The default folder is a different account on each computer.
         reset["cluster"] = cluster if reset["home"] == "default" else ""
         resets.append(reset)
     if unread:
         gaps.append("- GAP cluster %s: %d reset line(s) fit none of the known forms" % (cluster, unread))
-    return resets
+    if nameless:
+        gaps.append("- GAP cluster %s: %d reset line(s) name no known login folder" % (cluster, nameless))
+    return resets, False
 
 
 def same_reset(a, b):
@@ -223,6 +255,8 @@ def load_said(path):
     try:
         with open(path, encoding="utf-8") as f:
             said = json.load(f)
+        if not isinstance(said, list):
+            raise ValueError
         for row in said:
             same_reset(row, row)
         return said
@@ -246,12 +280,28 @@ def save_said(path, said):
         raise StateError("cannot write %s (%s)" % (path, type(e).__name__))
 
 
-def unjudged(seats, table):
-    """One GAP naming the roles that have seats and no preferred login, or None."""
-    roles = sorted({(s["cluster"], s["workspace"], s["team"], s["role"]) for c in seats.values() for s in c or []} - set(table))
-    if not roles:
-        return None
-    return "- GAP roles: no preferred login recorded, so these are not judged: %s" % ", ".join("/".join(r) for r in roles)
+def judge(seats, table):
+    """({seat key: preferred folder}, GAP lines) for the seats read."""
+    preferred, missing, unknown, other = {}, set(), [], []
+    for seat in (s for c in seats.values() for s in c or []):
+        role = (seat["cluster"], seat["workspace"], seat["team"], seat["role"])
+        name = "%s/%s/%s" % (seat["cluster"], seat["workspace"], seat["name"])
+        if role not in table:
+            missing.add("/".join(role))
+        elif table[role][1] not in (None, seat["harness"]):
+            other.append(name)
+        else:
+            preferred[role + (seat["harness"],)] = table[role][0]
+        if seat["current"] == "unknown":
+            unknown.append(name)
+    gaps = []
+    if missing:
+        gaps.append("- GAP roles: no preferred login recorded, so these are not judged: %s" % ", ".join(sorted(missing)))
+    if other:
+        gaps.append("- GAP seats: the table row is for another harness, so these are not judged: %s" % ", ".join(other))
+    if unknown:
+        gaps.append("- GAP seats: the login reads unknown: %s" % ", ".join(unknown))
+    return preferred, gaps
 
 
 def seat_line(seat, preferred):
@@ -263,7 +313,7 @@ def seat_line(seat, preferred):
     return head + "on %s, preferred %s" % (seat["current"], preferred)
 
 
-def newest_record(state, seat):
+def newest_record(state, seat, gaps):
     directory = os.path.join(state, "team-swaps")
     pattern = re.compile(r"^team-swap-%s-(\d{8}-\d{4})-before\.md$" % re.escape(
         "%s-%s-%s" % (seat["cluster"], seat["workspace"], seat["team"])))
@@ -271,28 +321,40 @@ def newest_record(state, seat):
         found = [(m.group(1), m.group(0)) for m in map(pattern.match, os.listdir(directory)) if m]
     except FileNotFoundError:
         return None
+    except OSError as e:
+        gap = "- GAP records: %s cannot be listed (%s)" % (directory, e.strerror or type(e).__name__)
+        if gap not in gaps:
+            gaps.append(gap)
+        return None
     return os.path.join(directory, max(found)[1]) if found else None
 
 
-def proposal_text(state, reset, movers, others, gaps):
+def proposal_text(state, reset, movers, others, unread, gaps):
+    if reset["kind"] == "at":
+        age = "This reset was %d minutes old when this was written." % max(0, (time.time() - reset["stamp"]) // 60)
+    else:
+        age = "How old this reset was when this was written is not known: the line names the next one."
     reset = {k: shown(v) for k, v in reset.items() if k != "stamp"}
     where = " on cluster %s" % reset["cluster"] if reset["cluster"] else ""
     head = "reset at" if reset["kind"] == "at" else "reset, next reset"
     lines = [
-        "Swap back: %s %s%s, %s window %s %s." % (reset["harness"], reset["home"], where, reset["window"], head, reset["when"]),
-        "This proposes the move. Nothing has been moved.",
+        "Proposal to swap back: %s %s%s, %s window %s %s." % (reset["harness"], reset["home"], where, reset["window"], head, reset["when"]),
+        "Nothing has been moved. The supervisor decides.",
+        age + " A seat moved on purpose since then may be listed.",
         "",
-        "Move back:",
+        "Seats that could move back:",
     ]
     lines += [seat_line(s, p) for s, p in movers]
     records = []
     for seat, _ in movers:
-        record = newest_record(state, seat)
+        record = newest_record(state, seat, gaps)
         if record and record not in records:
             records.append(record)
     lines += ["before record: %s" % shown(r) for r in records] or ["No swap record was found for these teams."]
     if others:
         lines += ["", "Also off their preferred login:"] + [seat_line(s, p) for s, p in others]
+    if unread:
+        lines += ["", "Sessions not read on %s: its seats get no later proposal for this reset." % shown(", ".join(unread))]
     if gaps:
         lines += ["", "Not read or not judged:"] + [shown(g) for g in gaps]
     return "\n".join(lines + ["", LIMITS, ""])
@@ -307,6 +369,7 @@ def proposal_name(reset):
 
 
 def propose(state, resets, seats, clusters, table, gaps):
+    """table is {(cluster, workspace, team, role, harness): preferred folder}."""
     work = os.path.join(state, "swap-back")
     said_path = os.path.join(work, "said.json")
     try:
@@ -324,20 +387,21 @@ def propose(state, resets, seats, clusters, table, gaps):
             scope = [reset["cluster"]] if reset["cluster"] else clusters
             movers, others = [], []
             for seat in (s for c in clusters for s in seats.get(c) or []):
-                preferred = table.get((seat["cluster"], seat["workspace"], seat["team"], seat["role"]))
+                preferred = table.get(tuple(seat[k] for k in ("cluster", "workspace", "team", "role", "harness")))
                 if preferred == seat["current"]:
                     continue
                 belongs = (preferred == reset["home"] and seat["harness"] == reset["harness"]
                            and seat["cluster"] in scope)
                 (movers if belongs else others).append((seat, preferred))
+            unread = [c for c in scope if seats.get(c) is None]
             if movers:
                 path = os.path.join(work, "proposals", proposal_name(reset))
                 try:
-                    os.makedirs(os.path.dirname(path), exist_ok=True)
-                    write_file(path, proposal_text(state, reset, movers, others, gaps))
+                    os.makedirs(os.path.join(os.path.dirname(path), "sent"), exist_ok=True)
+                    write_file(path, proposal_text(state, reset, movers, others, unread, gaps))
                 except OSError as e:
                     raise StateError("cannot write the proposal %s (%s); said.json is unchanged for it" % (path, type(e).__name__))
-            elif any(seats.get(c) is None for c in scope):
+            elif unread:
                 continue  # the seats it concerns may be the ones not read: try again next run
             said.append(reset)
             save_said(said_path, said)
@@ -351,19 +415,25 @@ def main(argv):
         return 0 if argv == ["--help"] else 2
     state = os.environ.get("DIRECTOR_STATE") or os.path.join(os.path.expanduser("~"), ".director", "state")
     gaps = []
-    clusters = read_clusters(gaps)
+    budget = Budget()
+    clusters = read_clusters(budget, gaps)
     table = read_table(os.environ.get("SWAP_BACK_TABLE") or os.path.join(state, "preferred-logins.yaml"), gaps)
     resets, seats = [], {}
     for cluster in clusters:
-        resets += read_resets(cluster, gaps)
-        seats[cluster] = read_seats(cluster, gaps)
+        found, hung = read_resets(cluster, budget, gaps)
+        resets += found
+        if hung:
+            seats[cluster] = None
+            gaps.append("- GAP cluster %s: sessions not read, so none of its seats are judged: not asked after that" % cluster)
+        else:
+            seats[cluster] = read_seats(cluster, budget, gaps)
+    preferred = {}
     if table is not None:
-        gap = unjudged(seats, table)
-        if gap:
-            gaps.append(gap)
+        preferred, found = judge(seats, table)
+        gaps += found
     try:
         if table is not None and resets:
-            propose(state, resets, seats, clusters, table, gaps)
+            propose(state, resets, seats, clusters, preferred, gaps)
     except StateError as e:
         print("swap-back: %s" % shown(e), file=sys.stderr)
         return 2
