@@ -61,6 +61,8 @@ so a holder's domain has one source, its role environment. It carries no
   the role is held.
 - A bus login of the seat's own, which marvel passes to the check. A seat with none
   exits 2, "login not checked", and the role is held.
+- The host values the cast template names, `wardrobe.spawn_log` today, set with
+  `marvel config vars set`.
 
 ## Checks
 
