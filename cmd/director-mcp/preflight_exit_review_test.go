@@ -1,8 +1,15 @@
 package main
 
 import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
 )
 
 // A port out of range is a wrong setting: waiting does not mend it.
@@ -52,4 +59,52 @@ func TestPreflightStillNamesAReadableAddress(t *testing.T) {
 			}
 		})
 	}
+}
+
+// pfNoInbox is a scratch server whose "seat" login may publish anything and may
+// not subscribe to its reply inbox.
+func pfNoInbox(t *testing.T) (adminURL, seatURL string) {
+	t.Helper()
+	bin, err := exec.LookPath("nats-server")
+	if err != nil {
+		t.Skip("nats-server not on PATH")
+	}
+	addr := strings.TrimPrefix(pfClosedURL(t), "nats://")
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "s.conf")
+	body := fmt.Sprintf(`listen: %s
+jetstream { store_dir: %q }
+authorization {
+  users = [
+    {user: admin, password: admin}
+    {user: seat, password: seat, permissions: {publish: {allow: [">"]}, subscribe: {allow: [">"], deny: ["_INBOX.>"]}}}
+  ]
+}
+`, addr, filepath.Join(dir, "js"))
+	if err := os.WriteFile(conf, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "-c", conf)
+	if err := startNatsProcess(t, cmd); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })
+	adminURL = "nats://admin:admin@" + addr
+	for i := 0; i < 100; i++ {
+		if nc, err := nats.Connect(adminURL); err == nil {
+			nc.Close()
+			return adminURL, "nats://seat:seat@" + addr
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("scratch nats-server did not come up")
+	return "", ""
+}
+
+// A denied subscription leaves a request unanswered, and is a refusal.
+func TestPreflightDeniedInboxIsNotUnreachable(t *testing.T) {
+	bin := buildShim(t, t.TempDir(), true)
+	admin, seat := pfNoInbox(t)
+	pfProvision(t, admin, true, true)
+	pfWant(t, bin, 1, "preflight", pfEnv(t.TempDir(), seat), "--preflight")
 }
