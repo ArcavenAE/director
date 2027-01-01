@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -121,6 +122,37 @@ func TestPreflightPrintsNoPartOfALoginCutByADelimiter(t *testing.T) {
 				if strings.Contains(out, part) {
 					t.Errorf("part of the password (%s) is in the output:\n%s", part, out)
 				}
+			}
+		})
+	}
+}
+
+// An "@" in a path or a query may be the end of a login that was cut there, so
+// such an address is held back even when it carries no login. The controls are
+// the addresses with no scheme and with an IPv6 host, which are still named.
+func TestUnreadableServersHoldsAnAtSignInAPathOrQuery(t *testing.T) {
+	for name, tc := range map[string]struct {
+		url  string
+		held bool
+	}{
+		"at sign in a path":            {"nats://zqhost:4222/zq@tail", true},
+		"at sign in a query":           {"nats://zqhost:4222?zq=a@tail", true},
+		"at sign in a path, no scheme": {"zqhost:4222/zq@tail", true},
+		"at sign in a path, IPv6":      {"nats://[::1]:4222/zq@tail", true},
+		"no scheme":                    {"zqhost:4222", false},
+		"no scheme with a login":       {"u:url-secret@zqhost:4222", false},
+		"IPv6":                         {"nats://[::1]:4222", false},
+		"IPv6 with a login":            {"nats://u:url-secret@[::1]:4222", false},
+		"IPv6 with a login, no scheme": {"u:url-secret@[::1]:4222", false},
+		"escaped at sign in a path":    {"nats://u:url-secret@zqhost:4222/a%40b", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := unreadableServers(tc.url); got != tc.held {
+				t.Fatalf("unreadableServers(%q) = %v, want %v", tc.url, got, tc.held)
+			}
+			msg := brokerUnreachable(errors.New("no answer"), tc.url).Error()
+			if strings.Contains(msg, "url-secret") || (tc.held && strings.Contains(msg, "tail")) {
+				t.Errorf("the message carries what it must not: %s", msg)
 			}
 		})
 	}

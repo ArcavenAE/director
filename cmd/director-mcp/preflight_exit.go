@@ -152,7 +152,9 @@ func unreadableServers(servers string) bool {
 			s = "nats://" + s
 		}
 		u, err := url.Parse(s)
-		// An "@" that did not parse as a login is in a host, path or query.
+		// An "@" that did not parse as a login is in a host, path or query. One
+		// in a path or query is held back on purpose, login or not: it may be the
+		// end of a login that was cut there.
 		if err != nil || u.Hostname() == "" || (hasLogin && u.User == nil) {
 			return true
 		}
