@@ -596,7 +596,7 @@ func TestNotifyASkippedStepDropsItsItems(t *testing.T) {
 	}
 }
 
-// A record that cannot be read is said on the exit, which the tick shows, and
+// A record that does not parse is said on the exit, which the tick shows, and
 // the current set is sent anew, an empty one too.
 func TestNotifyAnUnreadableRecordIsReported(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

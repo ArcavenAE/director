@@ -22,9 +22,11 @@ stalled_ideas (dbi --json), presence (director-mcp roster --json), ask_alarms (b
 reviewed_unmerged (below), open_intakes (below), unjoined_seats (below), decided_not_built (below), swap_back,
 digest (below), notify (below).
 A step that fails is a gap
-carrying the first line of its error and never fails the tick; a step whose tool is not
-installed beside this script, or not on PATH, is skipped with that reason. A "profile" step
-appears only when a [loop] value is refused.
+carrying the first line of its error and never fails the tick. A missing tool (not installed
+beside this script, or not on PATH) is a gap too for desk_refresh, waiting_write, stalled_ideas,
+ask_alarms, reviewed_unmerged, open_intakes and unjoined_seats, so that notify keeps what it last
+sent; presence, swap_back, digest and notify are skipped. A step that is not configured is
+skipped. A "profile" step appears only when a [loop] value is refused.
 
 ask_alarms reads `director-mcp asks --json --all` and carries each alarm of the ask ledger into
 overdue.requests; "why" is the ledger's own alarm text. --all is needed so that a request with no message
@@ -180,7 +182,7 @@ def sibling(name):
 def run_step(steps, name, tool, args):
     exe = sibling(tool)
     if exe is None:
-        steps[name] = {"status": "skipped", "reason": "%s is not installed beside director-tick" % tool}
+        steps[name] = {"status": "gap", "reason": "%s is not installed beside director-tick" % tool}
         return None
     rc, out, err = run([exe] + args)
     if rc == 0:
@@ -309,7 +311,7 @@ def read_ask_alarms(steps):
     """The ask ledger's alarms as overdue.requests rows, or None when nothing can be said."""
     exe = shutil.which("director-mcp")
     if exe is None:
-        steps["ask_alarms"] = {"status": "skipped", "reason": "director-mcp is not on PATH"}
+        steps["ask_alarms"] = {"status": "gap", "reason": "director-mcp is not on PATH"}
         return None
     rc, out, err = run([exe, "asks", "--json", "--all"])
     if rc != 0 or not out.strip():
@@ -424,7 +426,7 @@ def read_reviewed_unmerged(steps, lists, now):
         steps[name] = {"status": "skipped", "reason": why}
         return None
     if shutil.which("gh") is None:
-        steps[name] = {"status": "skipped", "reason": "gh is not on PATH"}
+        steps[name] = {"status": "gap", "reason": "gh is not on PATH"}
         return None
     identities = {who.lower() for who in lists["reviewer_identities"]}
     authors = {who.lower() for who in lists["watch_authors"]}
@@ -484,7 +486,7 @@ def read_open_intakes(state, steps, since_values, now):
     since = parse_utc(since_values[0])
     exe = sibling("dws")
     if exe is None:
-        steps[name] = {"status": "skipped", "reason": "dws is not installed beside director-tick"}
+        steps[name] = {"status": "gap", "reason": "dws is not installed beside director-tick"}
         return None
     try:
         with open(os.path.join(state, "asks.jsonl"), "rb") as f:
@@ -552,7 +554,7 @@ def read_unjoined_seats(state, steps, roster, since_values, now):
     exe, marvel = sibling("roster-gap"), shutil.which("marvel")
     if exe is None or marvel is None:
         missing = "roster-gap is not installed beside director-tick" if exe is None else "marvel is not on PATH"
-        steps[name] = {"status": "skipped", "reason": missing}
+        steps[name] = {"status": "gap", "reason": missing}
         return None
     if roster is None:
         steps[name] = {"status": "gap", "reason": "the roster was not read (see the presence step)"}

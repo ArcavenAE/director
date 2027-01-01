@@ -18,13 +18,17 @@ import (
 )
 
 // notify is the director tick's reminder (aae-orc-52bji): one INFORM to a
-// configured address when the overdue set in loop-status.json changes, and
-// nothing when it does not. It publishes through the audited send path under
+// configured address when the overdue set in the status file it is given (the
+// tick passes notify-input.json) changes, and nothing when it does not. It publishes through the audited send path under
 // the seat's own identity, to a local address only, and it creates no durable,
 // writes no presence and reads no mail. The receiver judges and acts.
 //
 // Delivery is at least once. One pass at a time holds the record's lock, and a
-// pass stopped between its send and its record sends the set again.
+// pass stopped between its send and its record sends the set again. A record
+// that does not parse means the current set is sent and the exit is nonzero. A
+// record that cannot be read for another reason means nothing is sent and every
+// pass fails until it can be read, since sending then would repeat the message
+// at every pass.
 
 const notifyUsage = "director-mcp notify --status <loop-status.json> [--to <address>]"
 
@@ -36,8 +40,8 @@ const notifyLastName = "notify-last.json"
 // the envelope limit.
 const notifyMaxLines = 40
 
-// notifyLockName guards the read, the comparison, the send and the record, in
-// the state directory.
+// notifyLockName guards the reads of the status and the record, the comparison,
+// the send and the record, in the state directory.
 const notifyLockName = "notify-last.lock"
 
 // notifyBeforeRecord runs between an accepted send and the record of it. It is
@@ -218,8 +222,10 @@ func notifyBody(cluster string, lines map[string][]string, unread []string) stri
 }
 
 // runNotifyCmd reads the status, and sends when the set differs from the one
-// last sent. Every failure is one line on errw and a nonzero exit, with the
-// recorded key untouched, so the next pass tries again.
+// last sent. Every failure is one line on errw and a nonzero exit. A failure to
+// send leaves the recorded key untouched, so the next pass tries again. A
+// record that does not parse is replaced once the set is sent, and that pass
+// still exits nonzero.
 func runNotifyCmd(ctx context.Context, url string, cli cliArgs, out, errw io.Writer) int {
 	fail := func(format string, a ...any) int {
 		_, _ = fmt.Fprintf(errw, "director-mcp notify: "+format+"\n", a...)
@@ -236,14 +242,6 @@ func runNotifyCmd(ctx context.Context, url string, cli cliArgs, out, errw io.Wri
 	if strings.HasPrefix(cli.notifyTo, "broadcast://") {
 		return fail("a broadcast address is not one recipient; nothing sent")
 	}
-	raw, err := os.ReadFile(cli.statusPath)
-	if err != nil {
-		return fail("%v; nothing sent", err)
-	}
-	var status notifyStatus
-	if err := json.Unmarshal(raw, &status); err != nil {
-		return fail("%s is not a status file: %v; nothing sent", cli.statusPath, err)
-	}
 	dir, err := stateDir()
 	if err != nil {
 		return fail("%v; nothing sent", err)
@@ -253,12 +251,24 @@ func runNotifyCmd(ctx context.Context, url string, cli cliArgs, out, errw io.Wri
 		return fail("%v; nothing sent", err)
 	}
 	defer unlock()
+	// Read under the lock: a pass that waited sends what the status holds now,
+	// so an older set is not sent over a newer one.
+	raw, err := os.ReadFile(cli.statusPath)
+	if err != nil {
+		return fail("%v; nothing sent", err)
+	}
+	var status notifyStatus
+	if err := json.Unmarshal(raw, &status); err != nil {
+		return fail("%s is not a status file: %v; nothing sent", cli.statusPath, err)
+	}
 	lastPath := filepath.Join(dir, notifyLastName)
 	var last notifyLast
 	sentBefore, unreadable := false, false
 	switch b, err := os.ReadFile(lastPath); {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
+		// Sending without knowing what was last sent would repeat the message at
+		// every pass for as long as the read fails.
 		return fail("%v; nothing sent", err)
 	case json.Unmarshal(b, &last) != nil:
 		// What was last sent is unknown, so the current set is sent, an empty one
