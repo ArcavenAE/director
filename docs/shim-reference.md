@@ -401,6 +401,25 @@ success. See "Refusal records" below.
 |---|---|---|
 | `timeout_seconds` | 30 (max 120) | how long to block when nothing is already waiting |
 | `max` | 1 (max 50) | most messages to return in one call |
+| `full` | false | return every envelope field |
+
+By default the result is lean. A message carries `message_id`, `performative`,
+`sent_at`, `content.data`, `sender.agent_id` and `sender.role`; `content.refs`,
+`in_reply_to`, `wake` and `reply_by` when set; `content.type` when it is not
+`text`; `sender.workspace` when it differs from the reader's; and
+`recipient.address` when it is not the reader's own, which includes a
+predecessor's on inherited mail.
+
+Beside it, an absent `tier` means local (handled mode always names it), and
+`sequence`, `count` and `order` are left out. With `max` above 1, when messages
+are returned, an absent `remaining` means every polled inbox is at zero; a
+single wait never reports it. In a batch, an absent `proposed_tier` means
+routine or not classified; a single wait never carries it. The other keys are the
+same in both forms. Ask for `full: true` on the first read: a wait consumes the
+mail, so a second call does not return it.
+
+A batch is listed oldest first within a tier, local before global; the list order
+is not a delivery priority.
 
 One wait at a time per session; a second open wait is refused and reads nothing.
 
@@ -655,7 +674,33 @@ sequences may include them. An undecodable message is counted in
 
 ### `list_roster`
 
-No arguments. Result:
+| Argument | Default | Meaning |
+|---|---|---|
+| `full` | false | return every field of every row |
+
+By default each row is one line: address, role, state, then a word for each of
+these that applies. A row that is not fresh reads `stale` in place of its state.
+
+| Word | Meaning |
+|---|---|
+| `no-durable` | mail sent to the seat has no reader |
+| `durable-unknown` | the durable could not be looked up |
+| `unread` | mail is waiting |
+| `no-cue` | the seat polls and publishes no cue, so a message will not wake it |
+| `cue=<state>` | the cue is in a state that will not wake the seat |
+| `pending-age-over` | the oldest waiting message is over the age bound |
+| `age-unreported` | the row does not report that age |
+| `id=<agent>` | on a global supervisor or director row, the seat behind the address |
+| `cluster=<name>` | on any other global row, its cluster |
+| `ws=<name>` | another workspace; with no `ws=` the row is in the reader's own |
+
+```json
+{ "count": 2, "present": [
+  "agent://ops/operator operator busy",
+  "agent://ops/ops-builder-g1-1 builder stale no-durable" ] }
+```
+
+Result with `full: true`:
 
 ```json
 {
