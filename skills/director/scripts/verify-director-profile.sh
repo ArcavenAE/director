@@ -184,7 +184,11 @@ for sch in none launchd cron; do
   run -- check "$work/sch-$sch.toml"
   [[ $rc -eq 0 && "$out" == *"loop.scheduler: $sch"* ]] || miss "P22 scheduler = \"$sch\" is accepted (slice 16): rc=$rc out=$out"
 done
-refuse "P22 scheduler outside none, launchd and cron" 'loop.scheduler must be one of "none", "launchd" or "cron"' 'schema_version = 1' '[loop]' 'scheduler = "systemd"'
+# scheduler-marvel-accepted: a marvel scheduled role holds the schedule (aae-orc-kt2yg)
+wprof "$work/sch-marvel.toml" 'schema_version = 1' '[loop]' 'scheduler = "marvel"'
+run -- check "$work/sch-marvel.toml"
+[[ $rc -eq 0 && "$out" == *"loop.scheduler: marvel"* ]] || miss "scheduler-marvel-accepted: rc=$rc out=$out"
+refuse "P22 scheduler outside none, launchd, cron and marvel" 'loop.scheduler must be one of "none", "launchd", "cron" or "marvel"' 'schema_version = 1' '[loop]' 'scheduler = "systemd"'
 refuse "P22 tick_interval must be an integer" "loop.tick_interval must be an integer" 'schema_version = 1' '[loop]' 'tick_interval = "15m"'
 refuse "P22 tick_interval is not a boolean" "loop.tick_interval must be an integer" 'schema_version = 1' '[loop]' 'tick_interval = true'
 refuse "P22 digest_max_age must be an integer" "loop.digest_max_age must be an integer" 'schema_version = 1' '[loop]' 'digest_max_age = 1.5'
