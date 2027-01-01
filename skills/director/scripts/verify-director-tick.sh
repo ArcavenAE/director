@@ -69,6 +69,8 @@ printf 'director-mcp %s\n' "$*" >>"$CALLS_LOG"
 if [ "$1" = notify ]; then
   # keep the status file as notify saw it, so the test can tell what ran before it
   cp "$3" "$DIRECTOR_STATE/seen-by-notify.json"
+  # the status as a reader finds it while the send is in flight
+  if [ -f "$DIRECTOR_STATE/loop-status.json" ]; then cp "$DIRECTOR_STATE/loop-status.json" "$DIRECTOR_STATE/standing-during-send.json"; fi
   if [ "$4" != --to ]; then echo "director-mcp notify: no address configured; nothing sent" >&2; exit 1; fi
   if [ "${FAKE_NOTIFY:-ok}" = refused ]; then echo "director-mcp notify: not sent: no live presence for role://t/supervisor" >&2; exit 1; fi
   exit 0
@@ -197,7 +199,7 @@ d="$(fresh_state badread)"; tick "$d" FAKE_ROSTER=badread; s="$(status "$d")"
 want_bound never unknown
 
 # --- no-tmux-or-nats-call ----------------------------------------------------------------------------
-if [[ -f "$s" ]] && ! grep -Eq '^(tmux|nats|nats-server) ' "$calls" && ! grep -E '^director-mcp ' "$calls" | grep -Evqx 'director-mcp (roster --json|asks --json --all|notify --status [^ ]*/loop-status\.json( --to [^ ]+)?)' ; then
+if [[ -f "$s" ]] && ! grep -Eq '^(tmux|nats|nats-server) ' "$calls" && ! grep -E '^director-mcp ' "$calls" | grep -Evqx 'director-mcp (roster --json|asks --json --all|notify --status [^ ]*/notify-input\.json( --to [^ ]+)?)' ; then
   grep -q '^director-mcp roster --json$' "$calls" && okay "no tmux or nats call; director-mcp is called only to read the roster and the asks, and to notify" \
     || miss "no-tmux-or-nats-call: presence was not read through director-mcp roster --json"
 else
@@ -208,13 +210,15 @@ fi
 d="$(fresh_state notify)"; : >"$calls"
 printf 'schema_version = 1\n[loop]\nnotify_to = "role://t/supervisor"\n' >"$d/profile.toml"
 tick "$d" DIRECTOR_PROFILE="$d/profile.toml"; s="$(status "$d")"
-[[ "$(grep '^director-mcp ' "$calls" | tail -1)" == "director-mcp notify --status $d/state/loop-status.json --to role://t/supervisor" ]] \
+[[ "$(grep '^director-mcp ' "$calls" | tail -1)" == "director-mcp notify --status $d/state/notify-input.json --to role://t/supervisor" ]] \
   && okay "notify_step_last: notify is the last director-mcp call, with the profile's address" || miss "notify_step_last: the last director-mcp call should be notify with the profile's address"
 [[ "$(pyq "$d/state/seen-by-notify.json" '"digest" in d["steps"] and "overdue" in d')" == True ]] \
   && okay "notify_step_last: the status notify reads holds every earlier step" || miss "notify_step_last: notify should read a status file written after every other step"
 [[ "$(pyq "$s" 'd["steps"]["notify"]')" == "{'status': 'ok'}" ]] \
   && okay "notify_step_last: the step is ok" || miss "notify_step_last: there should be an ok notify step"
 tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_NOTIFY=refused
+[[ "$(pyq "$d/state/standing-during-send.json" '"notify" in d["steps"]')" == True ]] \
+  && okay "status_whole_during_send: a reader never finds a status without the notify step" || miss "status_whole_during_send: loop-status.json should not be rewritten before the send returns"
 [[ "$(cat "$d/rc" 2>/dev/null || echo none)" == 0 && "$(pyq "$s" 'd["steps"]["notify"]["status"] + "|" + d["steps"]["notify"]["reason"]')" == gap\|*"no live presence"* ]] \
   && okay "notify_refused_is_gap: the refusal's words are the gap's reason" || miss "notify_refused_is_gap: a refused send should be a gap carrying the refusal, and the tick should exit 0"
 d="$(fresh_state notify_none)"; tick "$d"; s="$(status "$d")"

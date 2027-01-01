@@ -13,14 +13,18 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
 // notify is the director tick's reminder (aae-orc-52bji): one INFORM to a
 // configured address when the overdue set in loop-status.json changes, and
 // nothing when it does not. It publishes through the audited send path under
-// the seat's own identity, and it creates no durable, writes no presence and
-// reads no mail. The receiver judges and acts.
+// the seat's own identity, to a local address only, and it creates no durable,
+// writes no presence and reads no mail. The receiver judges and acts.
+//
+// Delivery is at least once. One pass at a time holds the record's lock, and a
+// pass stopped between its send and its record sends the set again.
 
 const notifyUsage = "director-mcp notify --status <loop-status.json> [--to <address>]"
 
@@ -31,6 +35,14 @@ const notifyLastName = "notify-last.json"
 // notifyMaxLines bounds each class in the body, so a long list stays far under
 // the envelope limit.
 const notifyMaxLines = 40
+
+// notifyLockName guards the read, the comparison, the send and the record, in
+// the state directory.
+const notifyLockName = "notify-last.lock"
+
+// notifyBeforeRecord runs between an accepted send and the record of it. It is
+// nothing in production; a test holds a pass there, or stops it.
+var notifyBeforeRecord = func() error { return nil }
 
 // notifyItem is one overdue thing: its id (what makes the set), and the line the
 // body shows for it. Neither carries message text.
@@ -45,7 +57,11 @@ type notifyClass struct {
 	item                        func(map[string]any) (notifyItem, bool)
 }
 
-func str(m map[string]any, k string) string { s, _ := m[k].(string); return s }
+// str is a row's field on one line, so no field can add a line to the body.
+func str(m map[string]any, k string) string {
+	s, _ := m[k].(string)
+	return strings.Join(strings.Fields(s), " ")
+}
 
 // requestKind sorts a ledger alarm by the words the ledger closes it with. The
 // text starts with a summary of the request, so only what follows the last
@@ -124,11 +140,14 @@ type notifyLast struct {
 }
 
 // notifySet is what this pass knows is overdue, per class: the ids that make
-// the set and the lines for the body. A class whose step was not read keeps
-// what was last sent, and a step with a gap adds to it, so nothing leaves the
-// set unless a pass read its class. unread names the steps with a gap.
+// the set and the lines for the body. A step with a gap keeps what was last
+// sent in each of its classes, so a gap takes nothing out of the set, unless
+// this pass read the same id in another class of that step. A step that was
+// read, or is switched off, holds only what this pass read. unread names the
+// steps with a gap.
 func notifySet(status notifyStatus, last map[string][]string) (ids map[string][]string, lines map[string][]string, unread []string, err error) {
 	ids, lines = map[string][]string{}, map[string][]string{}
+	read := map[string]bool{} // step and id
 	for _, c := range notifyClasses {
 		var rows []map[string]any
 		raw, present := status.Overdue[c.overdue]
@@ -141,17 +160,19 @@ func notifySet(status notifyStatus, last map[string][]string) (ids map[string][]
 			if it, ok := c.item(row); ok {
 				ids[c.key] = append(ids[c.key], it.id)
 				lines[c.key] = append(lines[c.key], it.line)
+				read[c.step+" "+it.id] = true
 			}
 		}
-		if !present || status.Steps[c.step].Status != "ok" {
+	}
+	for _, c := range notifyClasses {
+		if status.Steps[c.step].Status == "gap" {
 			for _, id := range last[c.key] {
-				if !slices.Contains(ids[c.key], id) {
+				if !read[c.step+" "+id] {
 					ids[c.key] = append(ids[c.key], id)
 					lines[c.key] = append(lines[c.key], id+" (not read this pass)")
 				}
 			}
-			// a step that is only not configured is kept quiet
-			if status.Steps[c.step].Status == "gap" && !slices.Contains(unread, c.step) {
+			if !slices.Contains(unread, c.step) {
 				unread = append(unread, c.step)
 			}
 		}
@@ -207,6 +228,11 @@ func runNotifyCmd(ctx context.Context, url string, cli cliArgs, out, errw io.Wri
 	if cli.notifyTo == "" {
 		return fail("no address configured ([loop] notify_to in the operating profile); nothing sent")
 	}
+	// A global send attaches this run to the hub and leaves a lasting consumer
+	// on the seat's inbox there, sent or refused, at every pass.
+	if isGlobalAddress(cli.notifyTo) {
+		return fail("a global address is not accepted; use a local agent:// or role:// address; nothing sent")
+	}
 	if strings.HasPrefix(cli.notifyTo, "broadcast://") {
 		return fail("a broadcast address is not one recipient; nothing sent")
 	}
@@ -222,15 +248,22 @@ func runNotifyCmd(ctx context.Context, url string, cli cliArgs, out, errw io.Wri
 	if err != nil {
 		return fail("%v; nothing sent", err)
 	}
+	unlock, err := lockNotify(ctx, dir)
+	if err != nil {
+		return fail("%v; nothing sent", err)
+	}
+	defer unlock()
 	lastPath := filepath.Join(dir, notifyLastName)
 	var last notifyLast
-	sentBefore := false
+	sentBefore, unreadable := false, false
 	switch b, err := os.ReadFile(lastPath); {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
 		return fail("%v; nothing sent", err)
 	case json.Unmarshal(b, &last) != nil:
-		_, _ = fmt.Fprintf(errw, "director-mcp notify: %s cannot be read as a record; treating the set as not yet sent\n", lastPath)
+		// What was last sent is unknown, so the current set is sent, an empty one
+		// too, and the exit says why.
+		last, sentBefore, unreadable = notifyLast{}, true, true
 	default:
 		sentBefore = true
 	}
@@ -252,9 +285,15 @@ func runNotifyCmd(ctx context.Context, url string, cli cliArgs, out, errw io.Wri
 	if err != nil {
 		return fail("not sent: %s", strings.Join(strings.Fields(err.Error()), " "))
 	}
+	if err := notifyBeforeRecord(); err != nil {
+		return fail("stopped after sending %s: %v", id, err)
+	}
 	rec := notifyLast{Key: key, Classes: ids, To: cli.notifyTo, MessageID: id, SentAt: time.Now().UTC().Format(time.RFC3339)}
 	if err := writeNotifyLast(lastPath, rec); err != nil {
 		return fail("sent %s, but the key was not recorded, so the next pass sends again: %v", id, err)
+	}
+	if unreadable {
+		return fail("%s cannot be read as a record; sent the current set anew as %s", lastPath, id)
 	}
 	_, _ = fmt.Fprintf(out, "director-mcp notify: sent %s to %s\n", id, cli.notifyTo)
 	return 0
@@ -274,10 +313,6 @@ func notifySend(ctx context.Context, url, to, body string) (string, error) {
 	if err := validateIdentity(se.self); err != nil {
 		return "", err
 	}
-	gcfg, err := loadGlobalConfig()
-	if err != nil {
-		return "", err
-	}
 	ring := &violationRing{}
 	nc, js, err := dialConn(url, se.self, ring, false) // a CLI: it leaves on a refused credential
 	if err != nil {
@@ -288,7 +323,7 @@ func notifySend(ctx context.Context, url, to, body string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("presence KV AGENT_STATE: %w", err)
 	}
-	bus := &Bus{violations: ring, nc: nc, js: js, kv: kv, self: se.self, instance: newInstanceID(), pid: os.Getpid(), globalCfg: gcfg}
+	bus := &Bus{violations: ring, nc: nc, js: js, kv: kv, self: se.self, instance: newInstanceID(), pid: os.Getpid()}
 	bus.self.Instance = bus.instance
 	args, err := json.Marshal(map[string]any{"to": to, "performative": "INFORM", "text": body})
 	if err != nil {
@@ -304,6 +339,34 @@ func notifySend(ctx context.Context, url, to, body string) (string, error) {
 	}
 	id, _ := m["message_id"].(string)
 	return id, nil
+}
+
+// lockNotify takes the exclusive flock on the record, waiting as long as ctx
+// allows.
+func lockNotify(ctx context.Context, dir string) (func(), error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, notifyLockName), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+			_ = f.Close()
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, fmt.Errorf("another notify still holds %s", f.Name())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // writeNotifyLast replaces the record by rename, so it is never read half

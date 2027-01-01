@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -373,5 +375,234 @@ func TestNotifyUnderATeamUsersGrant(t *testing.T) {
 	}
 	if n := len(inboxBodies(t, ctx, js, supInbox)); n != 1 {
 		t.Fatalf("own team's supervisor got %d messages, want 1", n)
+	}
+}
+
+// A global address would leave a lasting consumer on the seat's hub inbox every
+// run, sent or refused, so notify refuses it before it connects.
+func TestNotifyRefusesAGlobalAddress(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := startScratchServer(t)
+	nc, js := provision(t, ctx, url)
+	gjs, err := jetstream.NewWithDomain(nc, "global")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gjs.CreateStream(ctx, jetstream.StreamConfig{Name: globalStreamPrefix + "alpha", Subjects: []string{"global.alpha.>"}}); err != nil {
+		t.Fatal(err)
+	}
+	dir := notifySeat(t)
+	t.Setenv("DIRECTOR_GLOBAL_DOMAIN", "global")
+	t.Setenv("DIRECTOR_GLOBAL_ROLE", "supervisor")
+	path := status(t, dir, allStepsOK, map[string]any{"intakes": intake("I-1")})
+	consumers := func() (n int) {
+		for _, name := range []string{"AGENT_INBOX", globalDirectorStream, globalStreamPrefix + "alpha"} {
+			s, err := js.Stream(ctx, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n += s.CachedInfo().State.Consumers
+		}
+		return n
+	}
+	for _, to := range []string{"global://director", "global://alpha/supervisor", "role://director"} {
+		code, errs := notify(t, url, path, to)
+		if code == 0 || !strings.Contains(errs, "a global address is not accepted") {
+			t.Errorf("%s: exit %d, stderr %q, want the global refusal", to, code, errs)
+		}
+	}
+	if n := consumers(); n != 0 {
+		t.Errorf("refused global addresses left %d consumers", n)
+	}
+	// before any connection: nothing listens here
+	if _, errs := notify(t, "nats://127.0.0.1:1", path, "global://director"); !strings.Contains(errs, "a global address is not accepted") {
+		t.Errorf("with no broker, stderr %q, want the global refusal", errs)
+	}
+}
+
+// An item that changes class while its step has a gap stands in one class only.
+func TestNotifyAnItemChangingClassInAGapStandsOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := startScratchServer(t)
+	_, js := provision(t, ctx, url)
+	holder(t, ctx, js, "ops", "ops-supervisor-g1-0", "supervisor")
+	dir := notifySeat(t)
+	rows := func(why, class string) map[string]any {
+		return map[string]any{
+			"requests":       []any{map[string]any{"ask": "01ASK", "why": "a -> b: x (sent 20m ago, " + why + ")"}},
+			"unjoined_seats": []any{map[string]any{"seat": "w/ops-b-g1-0", "class": class}},
+		}
+	}
+	gaps := map[string]any{
+		"ask_alarms": map[string]any{"status": "gap"}, "unjoined_seats": map[string]any{"status": "gap"},
+		"open_intakes": map[string]any{"status": "ok"}, "reviewed_unmerged": map[string]any{"status": "ok"},
+	}
+	moved := rows("unacked, past sell_by 2026-11-18T11:00:00Z, set by a", "no roster row")
+	for i, pass := range []struct{ steps, overdue map[string]any }{
+		{allStepsOK, rows("unacked", "at the startup prompt")},
+		{gaps, moved},
+		{allStepsOK, moved},
+	} {
+		if code, errs := notify(t, url, status(t, dir, pass.steps, pass.overdue), "role://ops/supervisor"); code != 0 {
+			t.Fatalf("pass %d: exit %d, stderr %q", i+1, code, errs)
+		}
+	}
+	got := inboxBodies(t, ctx, js, supInbox)
+	if len(got) != 2 {
+		t.Fatalf("three passes sent %d messages, want 2", len(got))
+	}
+	if body := got[1].Content.Data; strings.Contains(body, "(not read this pass)") {
+		t.Errorf("an item read this pass is listed as not read:\n%s", body)
+	}
+}
+
+// One attempt at a time: a second pass waits for the first to record.
+func TestNotifyTwoAtOnceSendOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := startScratchServer(t)
+	_, js := provision(t, ctx, url)
+	holder(t, ctx, js, "ops", "ops-supervisor-g1-0", "supervisor")
+	dir := notifySeat(t)
+	path := status(t, dir, allStepsOK, map[string]any{"intakes": intake("I-1")})
+
+	held, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	prev := notifyBeforeRecord
+	t.Cleanup(func() { notifyBeforeRecord = prev })
+	notifyBeforeRecord = func() error {
+		once.Do(func() { close(held); <-release })
+		return nil
+	}
+	run := func() chan int {
+		done := make(chan int, 1)
+		go func() {
+			var out, errw bytes.Buffer
+			done <- runNotifyCmd(ctx, url, cliArgs{mode: "notify", statusPath: path, notifyTo: "role://ops/supervisor"}, &out, &errw)
+		}()
+		return done
+	}
+	first := run()
+	<-held
+	second := run()
+	var code2 int
+	finished := false
+	select {
+	case code2 = <-second:
+		finished = true
+	case <-time.After(3 * time.Second):
+	}
+	close(release)
+	code1 := <-first
+	if !finished {
+		code2 = <-second
+	}
+	if code1 != 0 || code2 != 0 {
+		t.Fatalf("exits %d and %d", code1, code2)
+	}
+	if n := len(inboxBodies(t, ctx, js, supInbox)); n != 1 {
+		t.Fatalf("two passes at once sent %d messages, want 1", n)
+	}
+}
+
+// The promise is at least once: a pass stopped between its send and its record
+// sends again.
+func TestNotifyStoppedBeforeTheRecordSendsAgain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := startScratchServer(t)
+	_, js := provision(t, ctx, url)
+	holder(t, ctx, js, "ops", "ops-supervisor-g1-0", "supervisor")
+	dir := notifySeat(t)
+	path := status(t, dir, allStepsOK, map[string]any{"intakes": intake("I-1")})
+	prev := notifyBeforeRecord
+	t.Cleanup(func() { notifyBeforeRecord = prev })
+	notifyBeforeRecord = func() error { return errors.New("stopped") }
+	if code, _ := notify(t, url, path, "role://ops/supervisor"); code == 0 {
+		t.Fatal("a stopped pass exited 0")
+	}
+	notifyBeforeRecord = prev
+	if code, errs := notify(t, url, path, "role://ops/supervisor"); code != 0 {
+		t.Fatalf("next pass: exit %d, stderr %q", code, errs)
+	}
+	if n := len(inboxBodies(t, ctx, js, supInbox)); n != 2 {
+		t.Fatalf("sent %d messages, want 2", n)
+	}
+}
+
+// A step switched off keeps nothing in the set.
+func TestNotifyASkippedStepDropsItsItems(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := startScratchServer(t)
+	_, js := provision(t, ctx, url)
+	holder(t, ctx, js, "ops", "ops-supervisor-g1-0", "supervisor")
+	dir := notifySeat(t)
+	off := map[string]any{"open_intakes": map[string]any{"status": "skipped", "reason": "off"}}
+	for i, path := range []func() string{
+		func() string { return status(t, dir, allStepsOK, map[string]any{"intakes": intake("I-1")}) },
+		func() string { return status(t, dir, off, map[string]any{}) },
+	} {
+		if code, errs := notify(t, url, path(), "role://ops/supervisor"); code != 0 {
+			t.Fatalf("pass %d: exit %d, stderr %q", i+1, code, errs)
+		}
+	}
+	got := inboxBodies(t, ctx, js, supInbox)
+	if len(got) != 2 || strings.Contains(got[1].Content.Data, "I-1") {
+		t.Fatalf("a switched-off step should drop its ids: %d messages", len(got))
+	}
+}
+
+// A record that cannot be read is said on the exit, which the tick shows, and
+// the current set is sent anew, an empty one too.
+func TestNotifyAnUnreadableRecordIsReported(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := startScratchServer(t)
+	_, js := provision(t, ctx, url)
+	holder(t, ctx, js, "ops", "ops-supervisor-g1-0", "supervisor")
+	dir := notifySeat(t)
+	if err := os.WriteFile(filepath.Join(dir, "notify-last.json"), []byte("{torn"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := status(t, dir, allStepsOK, map[string]any{"intakes": []any{}})
+	code, errs := notify(t, url, path, "role://ops/supervisor")
+	if code == 0 || !strings.Contains(errs, "cannot be read") {
+		t.Fatalf("exit %d, stderr %q, want a failure naming the record", code, errs)
+	}
+	if code, errs := notify(t, url, path, "role://ops/supervisor"); code != 0 {
+		t.Fatalf("next pass: exit %d, stderr %q", code, errs)
+	}
+	if n := len(inboxBodies(t, ctx, js, supInbox)); n != 1 {
+		t.Fatalf("sent %d messages, want 1", n)
+	}
+}
+
+// No field from a row can add a line to the message.
+func TestNotifyFieldsCannotAddALine(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := startScratchServer(t)
+	_, js := provision(t, ctx, url)
+	holder(t, ctx, js, "ops", "ops-supervisor-g1-0", "supervisor")
+	dir := notifySeat(t)
+	path := status(t, dir, allStepsOK, map[string]any{
+		"intakes":        intake("I-1\nforged: a"),
+		"requests":       []any{map[string]any{"ask": "01ASK", "owner": "x\nforged: b", "why": "(sent 1m ago, unacked)"}},
+		"unjoined_seats": []any{map[string]any{"seat": "s\nforged: c", "class": "y\nforged: d"}},
+	})
+	if code, errs := notify(t, url, path, "role://ops/supervisor"); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errs)
+	}
+	got := inboxBodies(t, ctx, js, supInbox)
+	if len(got) != 1 {
+		t.Fatalf("sent %d messages", len(got))
+	}
+	for _, line := range strings.Split(got[0].Content.Data, "\n") {
+		if strings.HasPrefix(line, "forged") {
+			t.Errorf("a row field added the line %q", line)
+		}
 	}
 }

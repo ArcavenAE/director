@@ -561,7 +561,10 @@ director must act on. A team's bus user publishes only under its own team, so
 this works with the tick role declared in that team (checked on a scratch broker
 with those grants), and an address in another team is refused. Give the
 director's address directly only where the tick role can sit in the director's
-own team. With no `notify_to`, nothing is sent and the `notify` step is a gap.
+own team. The address must be local: a `global://` address or `role://director`
+is refused. With no `notify_to`, nothing is sent and the `notify` step is a gap.
+Delivery is at least once, and a changed `notify_to` hears nothing until the set
+changes.
 
 **As a marvel scheduled role.** The tick is a plain command, so it needs no model
 and no prompt. A scheduled role carries no `restart_policy` or `healthcheck`:
