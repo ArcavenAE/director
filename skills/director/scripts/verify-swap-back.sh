@@ -49,7 +49,7 @@ c=""; prev=""
 for a in "$@"; do [ "$prev" = --cluster ] && c="$a"; prev="$a"; done
 case "$1 $2" in
   "config list") cat "$FIX/config.list" ;;
-  events\ *) [ -e "$FIX/events.$c.fail" ] && { echo "Error: dial: refused" >&2; exit 1; }; cat "$FIX/events.$c" 2>/dev/null; exit 0 ;;
+  events\ *) [ -e "$FIX/events.$c.fail" ] && { { [ -s "$FIX/events.$c.fail" ] && cat "$FIX/events.$c.fail" || echo "Error: dial: refused"; } >&2; exit 1; }; cat "$FIX/events.$c" 2>/dev/null; exit 0 ;;
   "get sessions") [ -e "$FIX/sessions.$c.fail" ] && { echo "Error: dial: refused" >&2; exit 1; }; cat "$FIX/sessions.$c" 2>/dev/null || echo '[]' ;;
   *) echo "unexpected marvel call: $*" >&2; exit 9 ;;
 esac
@@ -101,6 +101,7 @@ run() { # run swap-back; stdout and stderr in $root/out, status in rc
   rc=0
   env -i HOME="$H" PATH="$bin:/usr/bin:/bin:$(dirname "$PY")" TMPDIR="$root" FIX="$FIX" DIRECTOR_STATE="$DIRECTOR" \
     PYTHONDONTWRITEBYTECODE=1 "$SWAP" "$@" >"$root/out" 2>&1 || rc=$?
+  cat "$FIX/calls" >>"$root/allcalls"
 }
 count() { grep -c '^- PROPOSAL ' "$root/out" || true; }
 proposal() { local p; p="$(sed -n 's/^- PROPOSAL //p' "$root/out" | head -1)"; [[ -n "$p" && -f "$p" ]] && cat "$p"; return 0; }
@@ -393,27 +394,83 @@ ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
 run
 check "24c the proposal says another window may still be full" has "may still be full" "$(proposal)"
 
+# 25. a role with no row is a GAP that names it, in every run; the reset still counts as handled
+swapped; : >"$FIX/sessions.north"; rm "$FIX/sessions.north"
+seat north new-1 new builder claude "$BETA"
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+run; first="$(grep -c '^- GAP.*north/w1/new/builder' "$root/out" || true)"
+run
+check "25 a missing row alone is named in every run" eval '[[ $rc == 0 && "$first" == 1 && "$(count)" == 0 ]] && grep -q "^- GAP.*north/w1/new/builder" "$root/out"'
+
+# 26. JSON of another shape is not "no seats"
+for shape in '{}' '[{"Name":"x","Runtime":{}}]' '[1]'; do
+  swapped; printf '%s' "$shape" >"$FIX/sessions.north"
+  ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+  run
+  check "26 sessions $shape are a GAP" grep -q "^- GAP cluster north: sessions not read" "$root/out"
+done
+for shape in '[]' 'null'; do
+  swapped; printf '%s' "$shape" >"$FIX/sessions.north"
+  ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+  run
+  check "26b sessions $shape are quiet" eval '[[ $rc == 0 ]] && grep -q "get sessions" "$FIX/calls" && ! grep -q "^- GAP" "$root/out"'
+done
+
+# 27. two folders that differ only in punctuation get two files
+world
+row north red builder claude "~/.claude-acct/a_b"
+row north blue builder claude "~/.claude-acct/a-b"
+seat north red-1 red builder claude "$BETA"
+seat north blue-1 blue builder claude "$BETA"
+ev north "$(by_time /Users/u1/.claude-acct/a_b 2026-01-05T11:00:00Z)"
+ev north "$(by_time /Users/u1/.claude-acct/a-b 2026-01-05T11:00:00Z)"
+run
+check "27 two folders, two files" eval '[[ "$(count)" == 2 && "$(ls "$DIRECTOR/swap-back/proposals" | grep -c md)" == 2 ]]'
+
+# 28. a control character in a value adds no line
+swapped; : >"$FIX/sessions.north"; rm "$FIX/sessions.north"
+seat north red-1 red builder claude "$(printf '/x/odd\n- PROPOSAL /x/forged')"
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+run; text="$(proposal)"
+check "28 a newline in a folder adds no line" eval 'has "w1/red-1 " "$text" && has "odd\\n- PROPOSAL" "$text" && ! grep -q "^- PROPOSAL /x/forged" <<<"$text"'
+swapped; : >"$FIX/events.north.fail"
+printf 'Error: a\tb\033c\n' >"$FIX/events.north.fail"
+run
+check "28b control characters in an error line are shown escaped" eval 'grep -qF "a\\tb\\x1bc" "$root/out"'
+
+# 29. the help says a stopped run may already have written proposals
+world
+run --help
+check "29 help does not claim nothing was proposed" eval 'grep -q "may already be there" "$root/out" && ! grep -q "proposes nothing" "$root/out"'
+
 # 12. the help says what a proposal cannot know
 world
 run --help
 check "12 help names both limits" eval '[[ $rc == 0 ]] && grep -q restarted "$root/out" && grep -q "marvel recorded" "$root/out" && grep -q "may still be full" "$root/out"'
 
 # 9. director-tick runs the step, and a failing step is a gap
-tick() { # STUB_BODY: run a copy of director-tick beside a stub swap-back
-  world; mkdir -p "$root/w$n/tick"
+tick() { # STUB_BODY [SETUP]: run a copy of director-tick beside a stub swap-back
+  world; mkdir -p "$root/w$n/tick"; eval "${2:-}"
   cp "$TICK" "$root/w$n/tick/director-tick"
   printf '#!/bin/sh\necho ran >>"%s/ran"\n%s\n' "$root/w$n" "$1" >"$root/w$n/tick/swap-back"
   chmod +x "$root/w$n/tick/swap-back"
-  env -i HOME="$H" PATH="/usr/bin:/bin:$(dirname "$PY")" TMPDIR="$root" DIRECTOR_STATE="$DIRECTOR" \
-    PYTHONDONTWRITEBYTECODE=1 "$root/w$n/tick/director-tick" >"$root/out" 2>&1 || true
+  tickrc=0
+  env -i HOME="$H" PATH="$bin:/usr/bin:/bin:$(dirname "$PY")" TMPDIR="$root" FIX="$FIX" DIRECTOR_STATE="$DIRECTOR" \
+    PYTHONDONTWRITEBYTECODE=1 "$root/w$n/tick/director-tick" >"$root/out" 2>&1 || tickrc=$?
+  cat "$FIX/calls" >>"$root/allcalls"
   status="$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["steps"].get("swap_back",{}).get("status","absent"))' "$DIRECTOR/loop-status.json" 2>/dev/null || echo unread)"
 }
 tick "exit 0"
-check "9 director-tick runs swap-back" eval '[[ -e "$root/w$n/ran" && "$status" == ok ]]'
+check "9 director-tick runs swap-back" eval '[[ $tickrc == 0 && -e "$root/w$n/ran" && "$status" == ok ]]'
 tick "echo broken >&2; exit 3"
 check "9 a failing swap-back is a gap" eval '[[ "$status" == gap ]]'
 tick "echo '- PROPOSAL /x/made-up-proposal'; echo '- GAP cluster made-up-south: not read'"
 check "9b the step's PROPOSAL and GAP lines are passed on" eval 'grep -rqF "/x/made-up-proposal" "$root/out" "$DIRECTOR/loop-status.json" && grep -rqF "cluster made-up-south" "$root/out" "$DIRECTOR/loop-status.json"'
+tick "echo '- PROPOSAL /x/kept-proposal'; echo '- GAP cluster kept-south'; echo 'cannot write said.json' >&2; exit 2"
+check "9c a failing step keeps its lines and says why" eval '[[ $tickrc == 0 && "$status" == gap ]] && grep -qF /x/kept-proposal "$DIRECTOR/loop-status.json" && grep -qF kept-south "$DIRECTOR/loop-status.json" && grep -qF "cannot write said.json" "$DIRECTOR/loop-status.json"'
+tick "exit 0" 'mkdir -p "$DIRECTOR/swap-back"; : >"$DIRECTOR/swap-back/proposals"'
+check "9d a proposals folder that cannot be listed is a gap" eval '[[ $tickrc == 0 && "$status" == gap ]] && grep -qF "cannot list" "$DIRECTOR/loop-status.json"'
+check "30 no marvel call but the three known" eval '[[ -s "$root/allcalls" ]] && ! grep -Evq "^(config list|events --kind account.window-reset -n 0 --cluster [a-z]+|get sessions -o json --cluster [a-z]+)$" "$root/allcalls"'
 check "9 install.sh installs swap-back" grep -q 'scripts/swap-back"' "$here/../../../install.sh"
 check "9 the sweep mode names swap-back" grep -q 'bin/swap-back' "$here/../SKILL.md"
 
