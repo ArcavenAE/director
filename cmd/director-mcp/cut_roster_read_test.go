@@ -72,3 +72,30 @@ func TestForFilterTakesACutShortRosterReadAsADoubt(t *testing.T) {
 		})
 	}
 }
+
+// A list of messages is decided over one roster read. When that read is cut
+// short it is not kept, and the messages behind it must not each start another
+// read on the context that has already ended.
+func TestForFilterReadsOnceForAListAfterACutShortRead(t *testing.T) {
+	g := &globalTier{}
+	f := cutFilter(g, "operator-g2-0", "builder")
+	var reads int
+	inner := cutRead(forTestRows()[2:3])
+	f.roster = g.keepRoster(func(ctx context.Context) ([]map[string]any, presenceScan, error) {
+		reads++
+		return inner(ctx)
+	})
+	g.forFilter = f
+	e := &Envelope{Content: Content{Data: "FOR alpha-lead\nplease look"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	roster := rosterOnce(f.roster)
+	for i := range 4 {
+		if drop, _, doubt, _ := f.decideOff(ctx, e, roster); drop || !doubt {
+			t.Errorf("message %d: drop=%v doubt=%v, want it delivered on a doubt", i, drop, doubt)
+		}
+	}
+	if reads != 1 {
+		t.Errorf("%d roster reads for the list, want 1", reads)
+	}
+}
