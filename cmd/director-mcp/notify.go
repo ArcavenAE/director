@@ -32,6 +32,10 @@ const notifyLastName = "notify-last.json"
 // the envelope limit.
 const notifyMaxLines = 40
 
+// notifyBeforeRecord runs between an accepted send and the record of it. It is
+// nothing in production; a test holds a pass there, or stops it.
+var notifyBeforeRecord = func() error { return nil }
+
 // notifyItem is one overdue thing: its id (what makes the set), and the line the
 // body shows for it. Neither carries message text.
 type notifyItem struct {
@@ -251,6 +255,9 @@ func runNotifyCmd(ctx context.Context, url string, cli cliArgs, out, errw io.Wri
 	id, err := notifySend(ctx, url, cli.notifyTo, notifyBody(cluster, lines, unread))
 	if err != nil {
 		return fail("not sent: %s", strings.Join(strings.Fields(err.Error()), " "))
+	}
+	if err := notifyBeforeRecord(); err != nil {
+		return fail("stopped after sending %s: %v", id, err)
 	}
 	rec := notifyLast{Key: key, Classes: ids, To: cli.notifyTo, MessageID: id, SentAt: time.Now().UTC().Format(time.RFC3339)}
 	if err := writeNotifyLast(lastPath, rec); err != nil {
