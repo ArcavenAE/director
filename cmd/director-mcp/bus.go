@@ -354,9 +354,9 @@ func busClosedError(last error) error {
 // but no leaf link, or against a hub whose streams were never provisioned,
 // would otherwise come up looking healthy and be unreachable from the director.
 func preflight(ctx context.Context, url string, self Sender, gcfg *globalConfig) error {
-	// The ring keeps a local publish refusal, which the hub wait must not
-	// mistake for a hub that does not answer.
-	ring := &violationRing{}
+	// The ring keeps a local permission refusal, of a publish or a subscription,
+	// which must not be mistaken for a bus or hub that does not answer.
+	ring := &violationRing{all: true}
 	// A failure that is only want of an answer is marked unreachableError
 	// (preflight_exit.go).
 	since := time.Now()
