@@ -10,7 +10,16 @@
 #   - each proposal is a file under $DIRECTOR_STATE/swap-back/proposals/, named on stdout as
 #     "- PROPOSAL <path>"; anything it could not read is a "- GAP ..." line
 #   - what was proposed is kept under $DIRECTOR_STATE/swap-back/, so a reset is proposed once
-#   - director-tick runs it as step swap_back
+#     in said.json there; a state file it cannot read or write is named, exits nonzero, proposes nothing
+#   - a proposal lists seats under "Move back:" and "Also off their preferred login:", and names a
+#     swap record as "before record: <path>"
+#   - a "now resets T" line says the window BEFORE T reset; the later "reset at T" line is another reset
+#   - a reset counts as proposed only once its file is written, and not while the only seats it
+#     could concern are on a cluster that was not read
+#   - each harness has its own default folder; naming it (~/.claude, ~/.codex) is the same as default
+#   - "no events" is what marvel prints for an empty list, and is not a GAP
+#   - director-tick runs it as step swap_back and passes on its PROPOSAL and GAP lines, in its output
+#     or in loop-status.json
 # Run conditions: env -i with a scratch HOME and DIRECTOR_STATE, marvel a fake, no network, no bus.
 # Every account, cluster, team and seat here is made up.
 #
@@ -243,6 +252,113 @@ mkdir -p "$DIRECTOR/swap-back"; chmod 500 "$DIRECTOR/swap-back"
 run
 check "11 unwritable state: nonzero, says so, no proposal" eval '[[ $rc != 0 && "$(count)" == 0 ]] && grep -qF said.json "$root/out"'
 
+# 13. a "now resets T" line and the later "reset at T" line are two resets, not one
+swapped
+ev north "account claude default - $ALPHA: five_hour window reset, now resets 2026-01-05T16:00:00Z"
+run; first="$(count)"
+ev north "$(by_time "$ALPHA" 2026-01-05T16:00:00Z)"
+run
+check "13 the reset a reading line foretold is proposed when it comes" eval '[[ "$first" == 1 && "$(count)" == 1 && $rc == 0 ]]'
+
+# 14. a proposal that could not be written is not marked as said
+swapped
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+mkdir -p "$DIRECTOR/swap-back/proposals"; chmod 500 "$DIRECTOR/swap-back/proposals"
+run; first="$(count)"; firstrc=$rc
+chmod 700 "$DIRECTOR/swap-back/proposals"
+run
+check "14 an unwritten proposal is nonzero and is made on the next run" eval '[[ "$first" == 0 && $firstrc != 0 && "$(count)" == 1 && $rc == 0 ]]'
+
+# 15. table lines: one that cannot be read is a GAP and the others still count; a missing table is a GAP
+swapped
+printf '  - {cluster: north, workspace: w1, team: red, role: reader\n' >>"$DIRECTOR/preferred-logins.yaml"
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+run
+check "15 an unreadable table row prints a GAP and the rest is used" eval '[[ "$(count)" == 1 ]] && grep -q "^- GAP" "$root/out"'
+swapped; mv "$DIRECTOR/preferred-logins.yaml" "$DIRECTOR/elsewhere.yaml"
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+run
+check "15b a missing table prints a GAP" eval '[[ "$(count)" == 0 ]] && grep -q "^- GAP" "$root/out"'
+swapped
+{ printf '# a comment\nversion: 1\nread_at: "2026-01-01T00:00Z"\nclusters_read: [north]\ngaps: []\n'; sed 1d "$DIRECTOR/preferred-logins.yaml"; } >"$DIRECTOR/t"
+mv "$DIRECTOR/t" "$DIRECTOR/preferred-logins.yaml"
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+run
+check "15c the table's own header lines are not GAPs" eval '[[ "$(count)" == 1 && $rc == 0 ]] && ! grep -q "^- GAP" "$root/out"'
+
+# 16. marvel's words for an empty list are not a GAP
+swapped; printf 'no events\n' >"$FIX/events.north"
+run
+check "16 no events is quiet" eval '[[ $rc == 0 && "$(count)" == 0 ]] && grep -q "^events " "$FIX/calls" && ! grep -q "^- GAP" "$root/out"'
+
+# 17. two lines in one pass: the same reset once, two accounts twice, each in its own file
+swapped; add_south
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+ev south "$(by_time /home/u2/.claude-acct/alpha 2026-01-05T11:00:00Z)"
+run
+check "17 one reset seen by two clusters in one pass is one proposal" eval '[[ "$(count)" == 1 && $rc == 0 ]]'
+swapped
+row north pink builder claude "~/.claude-acct/beta"
+seat north pink-1 pink builder claude "$ALPHA"
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+ev north "$(by_time "$BETA" 2026-01-05T11:00:00Z)"
+run
+files="$(sed -n 's/^- PROPOSAL //p' "$root/out" | sort -u)"
+check "17b two accounts in one pass are two files" eval '[[ "$(count)" == 2 && "$(wc -l <<<"$files")" -eq 2 ]] && grep -rlqF "w1/red-1 (red builder): on" "$DIRECTOR/swap-back/proposals" && grep -rlqF "w1/pink-1 (pink builder): on" "$DIRECTOR/swap-back/proposals"'
+
+# 18. two seconds apart across the half minute is one reset
+swapped
+ev north "$(by_time "$ALPHA" 2026-01-05T10:59:29Z)"
+run; first="$(count)"
+ev north "$(by_time "$ALPHA" 2026-01-05T10:59:31Z)"
+run
+check "18 two seconds across a half minute is one reset" eval '[[ "$first" == 1 && "$(count)" == 0 && $rc == 0 ]]'
+
+# 19. the record is the team's own newest before record: no longer team name, no after record
+swapped
+: >"$DIRECTOR/team-swaps/team-swap-north-w1-red-two-20260104-0000-before.md"
+: >"$DIRECTOR/team-swaps/team-swap-north-w1-red-20260104-0000-after.md"
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+run
+records="$(grep -oE 'team-swap-[^ ]*\.md' <<<"$(proposal)" | sort -u || true)"
+check "19 only the team's own before record is named" eval '[[ "$records" == team-swap-north-w1-red-20260102-0000-before.md ]]'
+
+# 20. default folders: one per harness, and its full path is the same folder
+world
+row north red builder claude default
+row north cx builder codex "~/.codex"
+seat north red-1 red builder claude "$BETA"
+seat north cx-1 cx builder codex /Users/u1/.codex-acct/delta
+row north blue builder claude default
+seat north blue-1 blue builder claude /Users/u1/.claude
+ev north "account codex default - default-home: five_hour window reset at 2026-01-05T11:00:00Z"
+run
+text="$(proposal)"; back="$(section "Move back:" "$text")"
+check "20 a codex default reset moves the codex seat only" eval 'has "w1/cx-1 " "$back" && lacks "w1/red-1 " "$back"'
+check "20b a seat naming the default folder is on it" eval '[[ -n "$text" ]] && lacks "w1/blue-1 " "$text"'
+
+# 21. a reset whose seats were on an unread cluster is not lost
+swapped; : >"$FIX/sessions.north.fail"
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+run; first="$(count)"
+mv "$FIX/sessions.north.fail" "$FIX/was-down"
+run
+check "21 a reset met while sessions were unread is proposed once they are read" eval '[[ "$first" == 0 && "$(count)" == 1 ]]'
+
+# 22. other things it could not read
+swapped; printf '{"cut' >"$FIX/sessions.north"
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+run
+check "22 sessions that are not JSON are a GAP" grep -q "^- GAP cluster north" "$root/out"
+swapped; mv "$FIX/config.list" "$FIX/config.was"
+run
+check "22b an unread cluster list is a GAP" grep -q "^- GAP" "$root/out"
+swapped
+ev north "account claude default - $ALPHA: the window rolled over"
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+run
+check "22c a bad line does not hide a good one" eval '[[ "$(count)" == 1 ]] && grep -q "^- GAP cluster north" "$root/out"'
+
 # 12. the help says what a proposal cannot know
 world
 run --help
@@ -262,6 +378,8 @@ tick "exit 0"
 check "9 director-tick runs swap-back" eval '[[ -e "$root/w$n/ran" && "$status" == ok ]]'
 tick "echo broken >&2; exit 3"
 check "9 a failing swap-back is a gap" eval '[[ "$status" == gap ]]'
+tick "echo '- PROPOSAL /x/made-up-proposal'; echo '- GAP cluster made-up-south: not read'"
+check "9b the step's PROPOSAL and GAP lines are passed on" eval 'grep -rqF "/x/made-up-proposal" "$root/out" "$DIRECTOR/loop-status.json" && grep -rqF "cluster made-up-south" "$root/out" "$DIRECTOR/loop-status.json"'
 check "9 install.sh installs swap-back" grep -q 'scripts/swap-back"' "$here/../../../install.sh"
 check "9 the sweep mode names swap-back" grep -q 'bin/swap-back' "$here/../SKILL.md"
 
