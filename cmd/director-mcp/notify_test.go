@@ -188,6 +188,9 @@ func TestNotifySendsOnceOnChangedSet(t *testing.T) {
 		t.Fatalf("a changed set left %d messages, want a second one", len(got))
 	}
 	body := got[1].Content.Data
+	if strings.Contains(body, "not fully read") {
+		t.Errorf("every step was read, yet the body says otherwise:\n%s", body)
+	}
 	for _, want := range []string{"I-1", "01ASK", "o/r#7", "w/ops-builder-g1-0",
 		"no AGREE or status reply in 15 minutes", "open intake", "reviewed-unmerged", "at the startup prompt"} {
 		if !strings.Contains(body, want) {
@@ -277,13 +280,21 @@ func TestNotifyUnreadClassKeepsItsItems(t *testing.T) {
 	if n := len(inboxBodies(t, ctx, js, supInbox)); n != 1 {
 		t.Fatalf("a gap between two equal passes left %d messages, want 1", n)
 	}
-	// Read and empty is a change: the item is gone.
-	if code, errs := notify(t, url, status(t, dir, allStepsOK, map[string]any{"intakes": []any{}}), "role://ops/supervisor"); code != 0 {
+	// A new item beside a step with a gap: the message says which step.
+	withGap := status(t, dir, gap, map[string]any{"reviewed_unmerged": []any{map[string]any{"pr": "o/r#1"}}})
+	if code, errs := notify(t, url, withGap, "role://ops/supervisor"); code != 0 {
+		t.Fatalf("gap with news: exit %d, stderr %q", code, errs)
+	}
+	if got := inboxBodies(t, ctx, js, supInbox); len(got) != 2 || !strings.Contains(got[1].Content.Data, "not fully read this pass: open_intakes") {
+		t.Fatalf("a message beside a gap should name the step: %d messages", len(got))
+	}
+	// Read and empty is a change: the items are gone.
+	if code, errs := notify(t, url, status(t, dir, allStepsOK, map[string]any{"intakes": []any{}, "reviewed_unmerged": []any{}}), "role://ops/supervisor"); code != 0 {
 		t.Fatalf("cleared: exit %d, stderr %q", code, errs)
 	}
 	got := inboxBodies(t, ctx, js, supInbox)
-	if len(got) != 2 || !strings.Contains(got[1].Content.Data, "nothing is overdue") {
-		t.Fatalf("a cleared set left %d messages, want a second saying nothing is overdue", len(got))
+	if len(got) != 3 || !strings.Contains(got[2].Content.Data, "nothing is overdue") {
+		t.Fatalf("a cleared set left %d messages, want a third saying nothing is overdue", len(got))
 	}
 }
 

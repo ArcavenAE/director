@@ -126,7 +126,7 @@ type notifyLast struct {
 // notifySet is what this pass knows is overdue, per class: the ids that make
 // the set and the lines for the body. A class whose step was not read keeps
 // what was last sent, and a step with a gap adds to it, so nothing leaves the
-// set unless a pass read its class. unread names the headings not fully read.
+// set unless a pass read its class. unread names the steps with a gap.
 func notifySet(status notifyStatus, last map[string][]string) (ids map[string][]string, lines map[string][]string, unread []string, err error) {
 	ids, lines = map[string][]string{}, map[string][]string{}
 	for _, c := range notifyClasses {
@@ -150,7 +150,8 @@ func notifySet(status notifyStatus, last map[string][]string) (ids map[string][]
 					lines[c.key] = append(lines[c.key], id+" (not read this pass)")
 				}
 			}
-			if !slices.Contains(unread, c.step) {
+			// a step that is only not configured is kept quiet
+			if status.Steps[c.step].Status == "gap" && !slices.Contains(unread, c.step) {
 				unread = append(unread, c.step)
 			}
 		}
