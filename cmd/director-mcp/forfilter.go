@@ -55,6 +55,12 @@ package main
 // by that rule and the cluster is this seat's cluster; name@other-cluster does
 // not match, and a name with no cluster, or an empty one ("name@"), matches as
 // before.
+//
+// A FOR line after the leading block is read for one thing only: whether it names
+// this seat by its own full name, by the same rule as the cut prose. If it does,
+// the message delivers (aae-orc-luhl3). A later FOR line naming anyone else
+// changes nothing. Delivering on any later FOR line was rejected, because quoted
+// mail carries FOR lines and would then reach every seat.
 
 import (
 	"context"
@@ -66,6 +72,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -146,8 +153,8 @@ func forFilterStatus(env, team, cluster, role string) string {
 
 // forTexts returns the text after FOR on each leading FOR line of data. Blank
 // lines before the first FOR line are skipped; the list ends at the first line
-// that is not a FOR line, blank lines included, so a FOR line after other text
-// is never read. The match is anchored and ignores case. Each line's text ends
+// that is not a FOR line, blank lines included (a later FOR line is read only by
+// laterForNamesSelf). The match is anchored and ignores case. Each line's text ends
 // at the first ".", ";" or ":" that is followed by whitespace or the end of the
 // line, so prose after the names is not read as names, while a role:// name and
 // a dotted seat name stay whole. No FOR line gives nil.
@@ -245,6 +252,27 @@ func (f *forFilter) forProseNamesSelf(prose []string) bool {
 			if n != "" && strings.EqualFold(w, n) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// laterForNamesSelf reports whether a FOR line after the first leading ones names
+// this seat by its own full name. leading is the number of lines forTexts read,
+// which are the first FOR lines of data and are judged by the names rule.
+func (f *forFilter) laterForNamesSelf(data string, leading int) bool {
+	sep := func(r rune) bool { return r == ',' || unicode.IsSpace(r) }
+	for _, line := range strings.Split(data, "\n") {
+		m := forLine.FindStringSubmatch(strings.TrimRight(line, "\r"))
+		if m == nil {
+			continue
+		}
+		if leading > 0 {
+			leading--
+			continue
+		}
+		if f.forProseNamesSelf(strings.FieldsFunc(m[1], sep)) {
+			return true
 		}
 	}
 	return false
@@ -536,6 +564,9 @@ func (f *forFilter) decideOff(ctx context.Context, e *Envelope, roster func(cont
 	}
 	if f.forProseNamesSelf(prose) {
 		return false, "", false, false // this seat is named in the prose: deliver
+	}
+	if f.laterForNamesSelf(e.Content.Data, len(texts)) {
+		return false, "", false, false // a later FOR line names this seat: deliver
 	}
 	rows, err := roster(ctx)
 	if err != nil {
