@@ -245,11 +245,21 @@ import sys, tomllib
 r = tomllib.load(open(sys.argv[1], "rb"))
 if sys.argv[2] == "prompt":
     sys.exit(0 if r.get("prompt") == ["template:cast", "definition"] else 1)
+if sys.argv[2] == "preflight":
+    sys.exit(0 if r.get("preflight", {}).get("command") == ["tool:director-mcp", "--preflight", "--own-login"] else 1)
 sys.exit(0 if r.get("params", {}).get("scope") == {"type": "string", "required": True} else 1)
 CHECK
 }
 shipped_is prompt && ok "the shipped recipe's prompt is the cast template, then the definition" || bad "the shipped recipe's prompt is the cast template, then the definition"
 shipped_is scope && ok "the shipped recipe declares scope, a required string" || bad "the shipped recipe declares scope, a required string"
+
+# 11. the pre-flight checks the seat's own login, and the floor is the first
+# marvel build that runs a recipe's check (marvel#1920). An older marvel refuses
+# any recipe with [preflight].
+shipped_is preflight && ok "the shipped recipe's preflight checks the seat's own login" || bad "the shipped recipe's preflight checks the seat's own login"
+floor=0.1.0-alpha.20270101.063424.a2c45cc
+got_floor="$("$PY" -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb")).get("requires_marvel",""))' "$LIB/company.toml")"
+[[ "$got_floor" == "$floor" ]] && ok "the shipped requires_marvel is the first build that runs a recipe's check" || bad "the shipped requires_marvel is the first build that runs a recipe's check (got '$got_floor', want $floor)"
 
 echo
 echo "$pass passed, $fail failed"
