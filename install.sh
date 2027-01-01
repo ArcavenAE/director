@@ -155,6 +155,8 @@ install_skill_script "$SRC/skills/director/scripts/freebusy" "$DIRECTOR_HOME/bin
 install_skill_script "$SRC/skills/director/scripts/idle-shadow" "$DIRECTOR_HOME/bin/idle-shadow"
 # sweep-firings (ijrm5, H-6): the sweep runs it from the bin home after idle-shadow; it only reads.
 install_skill_script "$SRC/skills/director/scripts/sweep-firings" "$DIRECTOR_HOME/bin/sweep-firings"
+# swap-back (5cgtl): the sweep and director-tick run it from the bin home; it writes proposals and sends nothing.
+install_skill_script "$SRC/skills/director/scripts/swap-back" "$DIRECTOR_HOME/bin/swap-back"
 # dash-writer, the operations dashboard's writer step (ghxv2): the sweep's tick runs it from the bin home.
 install_skill_script "$SRC/skills/director/scripts/dash-writer" "$DIRECTOR_HOME/bin/dash-writer"
 # dws is installed above; dash-writer reads it from beside itself.
