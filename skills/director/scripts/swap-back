@@ -24,6 +24,8 @@ Anything it could not read is a "- GAP" line. A GAP exits 0. A said.json that ca
 written exits 2 and proposes nothing.
 
 What a proposal cannot know:
+  - one window reset. Another window of the same account may still be full (a five-hour reset says
+    nothing about the weekly limit), so look before moving anyone.
   - marvel keeps its events in memory, so a daemon restarted before a run has lost its resets.
   - a seat's login is what marvel recorded. A process can carry a variable marvel does not show,
     and such a seat reads as on its default folder.
@@ -47,7 +49,8 @@ SAME_RESET = 60
 DEFAULT_DIRS = {"claude": "~/.claude", "codex": "~/.codex"}
 LIMITS = (
     "What this cannot know: a daemon restarted before this run has lost its reset events, and each "
-    "seat's login is what marvel recorded, which can differ from what its process carries."
+    "seat's login is what marvel recorded, which can differ from what its process carries. Another "
+    "window of the same account may still be full, so look before moving anyone."
 )
 FORMS = (
     ("at", re.compile(r"^account .+? \((?P<key>.+?)\): (?P<window>.+?) window reset at (?P<when>\S+) by its declared schedule$")),
@@ -134,6 +137,8 @@ def read_seats(cluster, gaps):
             rows = json.loads(out)
             seats = []
             for s in rows if rows is not None else []:
+                if s.get("State") == "succeeded":
+                    continue  # a one-shot seat that ran to the end; any other state can start again
                 runtime = s.get("Runtime") or {}
                 harness = runtime.get("Name")
                 if harness == "claude":
