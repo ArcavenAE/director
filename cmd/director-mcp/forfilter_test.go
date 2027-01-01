@@ -106,6 +106,8 @@ func TestForFilterLaterForLineNamingSelfDelivers(t *testing.T) {
 		{"base id after a blank line", "FOR alpha-supervisor\n\nFOR operator\nmore"},
 		{"full agent id", "FOR alpha-supervisor\nbody\nFOR operator-g3-0: more"},
 		{"among other names", "FOR alpha-supervisor\nbody\nfor ops-builder,operator and more"},
+		{"predecessor's id", "FOR alpha-supervisor\nbody\nFOR operator-g2-0"},
+		{"predecessor's bare generation", "FOR alpha-supervisor\nbody\nFOR operator-g2: more"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -122,6 +124,9 @@ func TestForFilterLaterForLineNamingSelfDelivers(t *testing.T) {
 func TestForFilterLaterForLineNamingOthersStillDrops(t *testing.T) {
 	cases := []struct{ name, data string }{
 		{"another seat", "FOR alpha-supervisor\nbody\nFOR ops-builder"},
+		{"another replica's old id", "FOR alpha-supervisor\nbody\nFOR operator-g2-1"},
+		{"another seat's old id", "FOR alpha-supervisor\nbody\nFOR alpha-supervisor-g0-0"},
+		{"predecessor on another cluster", "FOR alpha-supervisor\nbody\nFOR operator-g2-0@c2"},
 		{"team-role is not a full own name", "FOR alpha-supervisor\nbody\nFOR ops-supervisor"},
 		{"quoted line", "FOR alpha-supervisor\n> FOR operator"},
 		{"indented line", "FOR alpha-supervisor\nbody\n  FOR operator"},
