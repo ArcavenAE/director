@@ -58,9 +58,11 @@ package main
 //
 // A FOR line after the leading block is read for one thing only: whether it names
 // this seat by its own full name, by the same rule as the cut prose, or by the id
-// of a predecessor (ownLineage, which for a stand-in seat covers the stood-in
-// team's ids in its role). If it does, the message delivers (aae-orc-luhl3). A
-// role or team name there does not count. A later FOR line naming anyone else
+// of another generation of the same replica, older or newer (ownLineage). A name
+// with a generation and no replica number (operator-g2) matches every replica.
+// For a stand-in seat the stood-in team's ids in its own role count too, live or
+// gone. A match delivers (aae-orc-luhl3). A role or team name there does not
+// count. A later FOR line naming anyone else
 // changes nothing. Delivering on any later FOR line was rejected, because quoted
 // mail carries FOR lines and would then reach every seat.
 
@@ -263,8 +265,11 @@ func (f *forFilter) forProseNamesSelf(prose []string) bool {
 }
 
 // laterForNamesSelf reports whether a FOR line after the first leading ones names
-// this seat by its own full name or a predecessor's id. leading is the number of lines forTexts read,
-// which are the first FOR lines of data and are judged by the names rule.
+// this seat by its own full name, or by an id ownLineage accepts: another
+// generation of the same replica, older or newer; a generation with no replica
+// number, at any replica; and for a stand-in seat the stood-in team's ids in its
+// own role, live or gone. leading is the number of lines forTexts read, which are
+// the first FOR lines of data and are judged by the names rule.
 func (f *forFilter) laterForNamesSelf(data string, leading int) bool {
 	sep := func(r rune) bool { return r == ',' || unicode.IsSpace(r) }
 	for _, line := range strings.Split(data, "\n") {
@@ -339,10 +344,11 @@ func (f *forFilter) namesSelf(name, cluster string) bool {
 	return name == f.team || forHas(forNames(f.agentID, f.team, f.role), name)
 }
 
-// ownLineage reports whether a name is this seat's own id or a predecessor's: the
-// same id with another generation and, when both name one, the same replica index
-// (a bare generation names any replica of its base). A seat that stands in for a
-// team also owns the seat ids of that team's seats in its own role, at any replica. Mail for a seat
+// ownLineage reports whether a name is this seat's own id or that of another
+// generation of the same replica, older or newer: the same id with another
+// generation and, when both name one, the same replica index (a bare generation
+// names any replica of its base). A seat that stands in for a team also owns the
+// seat ids of that team's seats in its own role, at any replica. Mail for a seat
 // that has shifted reaches its successor even when the old row is gone.
 func (f *forFilter) ownLineage(name string) bool {
 	nb, ni, ok1 := forGenSplit(name)
