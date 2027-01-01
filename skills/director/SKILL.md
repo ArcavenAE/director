@@ -151,8 +151,8 @@ The skill's scripts (`dsi`, `dsx`, `dws`, `merge-guard`, `draft-sweep`, `dbi`, `
    After an account window resets it writes a proposal that the seats belonging on that account move back, and prints
    `- PROPOSAL <path>`. It moves and sends nothing. The same files are listed under `swap_back.unsent` in
    `loop-status.json` until they leave `$DIRECTOR_STATE/swap-back/proposals/`. Read each one, send it to the
-   affected team's supervisor, then move it into `proposals/sent/`. Show its `- GAP` lines. Exit 2 means it could
-   not use its own state and proposed nothing.
+   affected team's supervisor, then move it into `proposals/sent/`. Show its `- GAP` lines. Exit 2 means it
+   stopped on a file of its own that it could not use; proposals written earlier in that run may already be there.
    Then run `${DIRECTOR_HOME:-$HOME/.director}/bin/introspect --since today`. It is a script, not a seat: it reads the
    runtime's own record (classifier denials, bus errors, components merged but not installed, disk, the stalled-streams
    page, undrained asks) and prints a header and at most 7 lines, each a fact with one id and the owner of the fix

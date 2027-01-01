@@ -700,21 +700,32 @@ def run_swap_back(state, steps):
     """swap-back's PROPOSAL and GAP lines, and every proposal not yet moved to proposals/sent/.
     swap-back names a proposal once, and the next tick rewrites the status, so the files are listed too."""
     table = os.environ.get("SWAP_BACK_TABLE") or os.path.join(state, "preferred-logins.yaml")
-    out = None
-    if sibling("swap-back") and not os.path.isfile(table):
+    exe = sibling("swap-back")
+    lines, why = [], []
+    if exe is None:
+        steps["swap_back"] = {"status": "skipped", "reason": "swap-back is not installed beside director-tick"}
+    elif not os.path.isfile(table):
         # Said here, so that an install with no table makes no marvel call for it.
-        steps["swap_back"] = {"status": "gap", "reason": "no preferred-login table at %s" % table}
+        why.append("no preferred-login table at %s" % table)
     else:
-        out = run_step(steps, "swap_back", "swap-back", [])
-    lines = [l for l in (out or "").splitlines() if l.startswith(("- PROPOSAL ", "- GAP"))]
-    gaps = [l[2:] for l in lines if l.startswith("- GAP")]
-    if gaps:
-        steps["swap_back"] = {"status": "gap", "reason": "; ".join(gaps)}
+        # Not run_step: a failing run's lines are kept too.
+        rc, out, err = run([exe])
+        lines = [l for l in out.splitlines() if l.startswith(("- PROPOSAL ", "- GAP"))]
+        if rc != 0:
+            why.append(first_line(err) or "swap-back failed (exit %s)" % rc)
+        why += [l[2:] for l in lines if l.startswith("- GAP")]
     directory = os.path.join(state, "swap-back", "proposals")
+    unsent = []
     try:
         unsent = sorted(os.path.join(directory, n) for n in os.listdir(directory) if n.endswith(".md"))
-    except OSError:
-        unsent = []
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        why.append("cannot list %s: %s" % (directory, e.strerror or type(e).__name__))
+    if why:
+        steps["swap_back"] = {"status": "gap", "reason": "; ".join(why)}
+    elif exe is not None:
+        steps["swap_back"] = {"status": "ok"}
     return {"lines": lines, "unsent": unsent} if lines or unsent else None
 
 

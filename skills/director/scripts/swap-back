@@ -20,8 +20,10 @@ Writes, under $DIRECTOR_STATE/swap-back/ (DIRECTOR_STATE defaults to $HOME/.dire
   proposals/*.md   one per reset that has a seat to move, named on stdout as "- PROPOSAL <path>"
   said.json        the resets already proposed, so that each is proposed once
 
-Anything it could not read is a "- GAP" line. A GAP exits 0. A said.json that cannot be read or
-written exits 2 and proposes nothing.
+Anything it could not read or judge is a "- GAP" line, and a GAP exits 0. A role with no preferred
+login recorded is named in a GAP on every run; it does not hold a reset back. A said.json that cannot
+be read or written, or a proposal that cannot be written, stops the run with exit 2; proposals written
+earlier in that run may already be there.
 
 What a proposal cannot know:
   - one window reset. Another window of the same account may still be full (a five-hour reset says
@@ -37,6 +39,7 @@ Usage: swap-back [--help]
 """
 import datetime
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -63,6 +66,11 @@ PAIR = re.compile(r'(\w+):\s*("[^"]*"|[^,"]*)')
 
 class StateError(Exception):
     pass
+
+
+def shown(value):
+    """A value as printed or written: control characters escaped, so that it cannot add a line."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(value))
 
 
 def marvel(args):
@@ -135,12 +143,16 @@ def read_seats(cluster, gaps):
     if out is not None:
         try:
             rows = json.loads(out)
+            if rows is not None and not isinstance(rows, list):
+                raise ValueError
             seats = []
-            for s in rows if rows is not None else []:
+            for s in rows or []:
+                runtime = s.get("Runtime")
+                harness = runtime.get("Name") if isinstance(runtime, dict) else None
+                if not isinstance(harness, str) or not harness:
+                    raise ValueError
                 if s.get("State") == "succeeded":
                     continue  # a one-shot seat that ran to the end; any other state can start again
-                runtime = s.get("Runtime") or {}
-                harness = runtime.get("Name")
                 if harness == "claude":
                     home = (runtime.get("Env") or {}).get("CLAUDE_CONFIG_DIR")
                 elif harness == "codex":
@@ -232,7 +244,17 @@ def save_said(path, said):
         raise StateError("cannot write %s (%s)" % (path, type(e).__name__))
 
 
+def unjudged(seats, table):
+    """One GAP naming the roles that have seats and no preferred login, or None."""
+    roles = sorted({(s["cluster"], s["workspace"], s["team"], s["role"]) for c in seats.values() for s in c or []} - set(table))
+    if not roles:
+        return None
+    return "- GAP roles: no preferred login recorded, so these are not judged: %s" % ", ".join("/".join(r) for r in roles)
+
+
 def seat_line(seat, preferred):
+    seat = {k: shown(v) for k, v in seat.items()}
+    preferred = None if preferred is None else shown(preferred)
     head = "- %s %s/%s (%s %s): " % (seat["cluster"], seat["workspace"], seat["name"], seat["team"], seat["role"])
     if preferred is None:
         return head + "no preferred login recorded"
@@ -251,6 +273,7 @@ def newest_record(state, seat):
 
 
 def proposal_text(state, reset, movers, others, gaps):
+    reset = {k: shown(v) for k, v in reset.items() if k != "stamp"}
     where = " on cluster %s" % reset["cluster"] if reset["cluster"] else ""
     head = "reset at" if reset["kind"] == "at" else "reset, next reset"
     lines = [
@@ -265,18 +288,20 @@ def proposal_text(state, reset, movers, others, gaps):
         record = newest_record(state, seat)
         if record and record not in records:
             records.append(record)
-    lines += ["before record: %s" % r for r in records] or ["No swap record was found for these teams."]
+    lines += ["before record: %s" % shown(r) for r in records] or ["No swap record was found for these teams."]
     if others:
         lines += ["", "Also off their preferred login:"] + [seat_line(s, p) for s, p in others]
     if gaps:
-        lines += ["", "Not read:"] + gaps
+        lines += ["", "Not read or not judged:"] + [shown(g) for g in gaps]
     return "\n".join(lines + ["", LIMITS, ""])
 
 
 def proposal_name(reset):
     stamp = datetime.datetime.fromtimestamp(reset["stamp"], datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     words = "-".join((stamp, reset["harness"], reset["home"], reset["cluster"], reset["window"], reset["kind"]))
-    return re.sub(r"[^A-Za-z0-9]+", "-", words).strip("-") + ".md"
+    # The readable part folds punctuation, so the digest keeps two folders apart.
+    digest = hashlib.sha256(json.dumps(reset, sort_keys=True).encode()).hexdigest()[:8]
+    return "%s-%s.md" % (re.sub(r"[^A-Za-z0-9]+", "-", words).strip("-"), digest)
 
 
 def propose(state, resets, seats, clusters, table, gaps):
@@ -315,7 +340,7 @@ def propose(state, resets, seats, clusters, table, gaps):
             said.append(reset)
             save_said(said_path, said)
             if movers:
-                print("- PROPOSAL %s" % path)
+                print("- PROPOSAL %s" % shown(path))
 
 
 def main(argv):
@@ -330,15 +355,19 @@ def main(argv):
     for cluster in clusters:
         resets += read_resets(cluster, gaps)
         seats[cluster] = read_seats(cluster, gaps)
+    if table is not None:
+        gap = unjudged(seats, table)
+        if gap:
+            gaps.append(gap)
     try:
         if table is not None and resets:
             propose(state, resets, seats, clusters, table, gaps)
     except StateError as e:
-        print("swap-back: %s" % e, file=sys.stderr)
+        print("swap-back: %s" % shown(e), file=sys.stderr)
         return 2
     finally:
         for gap in gaps:
-            print(gap)
+            print(shown(gap))
     return 0
 
 
