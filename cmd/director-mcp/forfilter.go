@@ -728,7 +728,9 @@ func (g *globalTier) foreignDoubtWith(ctx context.Context, e *Envelope, roster f
 // message reads again, as it did before, so a transient failure costs the
 // messages whose own read failed and not the whole list. A burst of N waiting
 // messages is then one scan of the presence rows and not N, inside the one read
-// deadline the count has (I-685 item 8).
+// deadline the count has (I-685 item 8). A read cut short by that deadline is a
+// failed one, and the filter's read (keepRoster) does not start another on a
+// context that has ended.
 func rosterOnce(read func(context.Context) ([]map[string]any, error)) func(context.Context) ([]map[string]any, error) {
 	var (
 		done bool

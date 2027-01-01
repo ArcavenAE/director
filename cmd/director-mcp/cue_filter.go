@@ -115,7 +115,7 @@ func (c *cueFilterCache) put(k cueFilterKey, now time.Time, drops uint64) {
 // it. It is a diagnostic: nothing reads it to decide a count, a cue or a cache. A
 // counted hit on a stored entry moves at most one key; one peek can move
 // maybe_consumed and a roster key together. saved_roster is the one key that is
-// not a doubt: it counts the peeks the saved roster settled.
+// not a doubt: it counts the peeks where the saved roster left a message out.
 type cueDoubts struct {
 	peekError atomic.Uint64 // the peek failed, so the durable's whole number was counted
 	peekFull  atomic.Uint64 // the peek returned cueFilterPeekMax or more, so the whole number was counted
@@ -252,7 +252,9 @@ func leaveOutDroppedIn(ctx context.Context, c tierCounts, slot *cueFilterCache, 
 		rosterDoubted := false // a message was delivered only because the roster could not place it
 		doubtedAtDeadline := false
 		// One roster read for the whole list: a burst of N messages is one scan of
-		// the presence rows, not N inside the one read deadline (I-685 item 8).
+		// the presence rows, not N inside the one read deadline (I-685 item 8). A
+		// read that fails is tried again by the next message, and once the deadline
+		// has ended that try reads nothing (keepRoster).
 		roster := rosterOnce(g.forFilter.roster)
 		// The cue's slot, which the presence beat shares, may fall back to the
 		// saved roster when the read is late; the drain's count does not.
