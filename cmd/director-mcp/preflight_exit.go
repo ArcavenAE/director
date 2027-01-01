@@ -50,6 +50,11 @@ func connectUnreachable(err error) bool {
 	if errors.As(err, &parse) {
 		return false
 	}
+	// A port out of range dials as a *net.OpError too, around this.
+	var addr *net.AddrError
+	if errors.As(err, &addr) {
+		return false
+	}
 	if errors.Is(err, nats.ErrNoServers) || errors.Is(err, nats.ErrTimeout) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
@@ -130,6 +135,30 @@ func urlLogins(servers string) []string {
 	return out
 }
 
+// unreadableServers reports that no part of servers, nor an error about it, is
+// fit to print: where a login ends cannot be told, so redaction can leave a
+// piece of a password behind. nats.go splits the list at every comma, one
+// inside a password too, so a list that carries a login is unreadable.
+func unreadableServers(servers string) bool {
+	hasLogin := strings.Contains(servers, "@")
+	list := strings.Split(servers, ",")
+	if hasLogin && len(list) > 1 {
+		return true
+	}
+	for _, s := range list {
+		s = strings.TrimSpace(s)
+		if !strings.Contains(s, "://") {
+			s = "nats://" + s
+		}
+		u, err := url.Parse(s)
+		// An "@" that did not parse as a login is in a host, path or query.
+		if err != nil || u.Hostname() == "" || (hasLogin && u.User == nil) {
+			return true
+		}
+	}
+	return false
+}
+
 // redactLogins removes every login in servers from text.
 func redactLogins(text, servers string) string {
 	for _, login := range urlLogins(servers) {
@@ -154,15 +183,19 @@ type redactedError struct {
 func (e redactedError) Error() string { return e.msg }
 func (e redactedError) Unwrap() error { return e.err }
 
-// redactConnectError is a connect error fit to print. A URL that does not parse
-// gets no detail: the parser quotes pieces of it, which can be pieces of a
-// password.
-func redactConnectError(err error, servers string) error {
+// brokerUnreachable is a first connect's failure fit to print. Servers that
+// cannot be read safely are not named and their error gets no detail; a URL
+// that does not parse gets none either, since the parser quotes pieces of it.
+func brokerUnreachable(err error, servers string) error {
+	if unreadableServers(servers) {
+		return redactedError{msg: "broker unreachable: NATS_URL cannot be read safely, so it and the error about it are not printed", err: err}
+	}
+	detail := redactLogins(err.Error(), servers)
 	var parse *url.Error
 	if errors.As(err, &parse) {
-		return redactedError{msg: "NATS_URL does not parse", err: err}
+		detail = "NATS_URL does not parse"
 	}
-	return redactedError{msg: redactLogins(err.Error(), servers), err: err}
+	return redactedError{msg: "broker unreachable at " + redactLogins(servers, servers) + ": " + detail, err: err}
 }
 
 // hasOwnLogin reports that the environment carries a bus login for this seat:

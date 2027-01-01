@@ -368,7 +368,7 @@ func preflight(ctx context.Context, url string, self Sender, gcfg *globalConfig)
 				err, unreachable = refused, false
 			}
 		}
-		err = fmt.Errorf("broker unreachable at %s: %w", redactLogins(url, url), redactConnectError(err, url))
+		err = brokerUnreachable(err, url)
 		if unreachable {
 			return unreachableError{err}
 		}
