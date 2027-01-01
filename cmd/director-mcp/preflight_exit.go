@@ -3,7 +3,8 @@ package main
 // What a --preflight failure exits with. A caller that runs the preflight before
 // it starts a seat tries again on 75 (EX_TEMPFAIL) and holds on anything else,
 // so 75 means only that the bus or the hub could not be reached or did not
-// answer within its wait. Every choice here is made by the error's type.
+// answer within its wait. Every choice here is made by the error's type, but for
+// one: refusedCredential (refusedexit.go) still falls back to the error's text.
 //
 // One refusal cannot be told from an unreachable hub by type: a wrong hub domain
 // name, or a credential without this cluster's stream, answers "no responders"
@@ -153,6 +154,13 @@ func unreadableServers(servers string) bool {
 		u, err := url.Parse(s)
 		// An "@" that did not parse as a login is in a host, path or query.
 		if err != nil || u.Hostname() == "" || (hasLogin && u.User == nil) {
+			return true
+		}
+		// The authority ends at the first "/", "?" or "#". An "@" after it is
+		// the real end of a login that was cut there. The raw text is read, so
+		// an escaped "%40" does not count.
+		_, rest, _ := strings.Cut(s, "://")
+		if end := strings.IndexAny(rest, "/?#"); end >= 0 && strings.Contains(rest[end:], "@") {
 			return true
 		}
 	}
