@@ -17,8 +17,7 @@ import (
 // row (unread_deliverable_global), its pending age and the heartbeat. It acks
 // nothing and sends no notice, and it is kept for savedCountReuse at most.
 //
-// A drop that a cut-short read gives and the saved roster does not confirm is a
-// doubt: a partial roster may lack the very row that would name the seat.
+// A cut-short read is a failed read (keepRoster), so on its own it is a doubt.
 //
 // A message is left out only when every name on its FOR lines resolves, in the
 // saved roster, to another seat. A name that is new, missing, stale or shared
@@ -99,21 +98,32 @@ func (s *savedRoster) get() ([]map[string]any, time.Time) {
 	return s.rows, s.at
 }
 
-// keepRoster wraps the FOR filter's roster read so a complete answer is kept
-// for the cue. An answer is complete when it came back inside its deadline with
-// every row readable: records returns the rows it got, and no error, when the
-// deadline ends part way through.
+// keepRoster wraps the FOR filter's roster read. A read whose context ended
+// before it returned is a failed read: records returns the rows it got, and no
+// error, when the deadline ends part way through, and a name missing from part
+// of a roster must not get a message acked. With the context already ended it
+// answers so without reading, so the rest of a list costs no further reads. A
+// complete answer, with every row readable, is kept for the cue.
 func (g *globalTier) keepRoster(read func(context.Context) ([]map[string]any, presenceScan, error)) func(context.Context) ([]map[string]any, error) {
 	return func(ctx context.Context) ([]map[string]any, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var began time.Time
 		if g.forFilter != nil && g.forFilter.now != nil {
 			began = g.forFilter.now()
 		}
 		rows, scan, err := read(ctx)
-		if err == nil && ctx.Err() == nil && scan.Unreadable == 0 && !began.IsZero() {
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			return nil, err
+		}
+		if scan.Unreadable == 0 && !began.IsZero() {
 			g.saved.put(rows, began)
 		}
-		return rows, err
+		return rows, nil
 	}
 }
 
