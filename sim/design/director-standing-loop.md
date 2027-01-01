@@ -152,7 +152,9 @@ It never:
   nothing else overdue sends nothing. A record of the last send that does not
   parse means the current set is sent and a gap shows. A record that cannot be
   read for another reason means nothing is sent and every pass shows a gap,
-  since sending then would repeat the message at every pass;
+  since sending then would repeat the message at every pass. When two ticks
+  overlap and the slower one writes its input last, its older set can be sent;
+  the next tick corrects it;
 - writes the Desk;
 - merges, relays, answers a card, files a ticket, or starts a session.
 

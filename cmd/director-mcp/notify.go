@@ -30,7 +30,7 @@ import (
 // pass fails until it can be read, since sending then would repeat the message
 // at every pass.
 
-const notifyUsage = "director-mcp notify --status <loop-status.json> [--to <address>]"
+const notifyUsage = "director-mcp notify --status <notify-input.json> [--to <address>]"
 
 // notifyLastName holds, in the state directory, what the last accepted send
 // listed.
@@ -251,8 +251,8 @@ func runNotifyCmd(ctx context.Context, url string, cli cliArgs, out, errw io.Wri
 		return fail("%v; nothing sent", err)
 	}
 	defer unlock()
-	// Read under the lock: a pass that waited sends what the status holds now,
-	// so an older set is not sent over a newer one.
+	// Read under the lock: a pass that waited sends what the file holds then,
+	// not what it held before the wait.
 	raw, err := os.ReadFile(cli.statusPath)
 	if err != nil {
 		return fail("%v; nothing sent", err)

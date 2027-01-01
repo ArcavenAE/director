@@ -372,6 +372,15 @@ d="$(fresh_state us_nobin)"; tick "$d" PATH="$nogh"; s="$(status "$d")"
 [[ "$(pyq "$s" 'd["steps"]["unjoined_seats"]["status"] + "|" + d["steps"]["unjoined_seats"]["reason"]')" == "gap|marvel is not on PATH" ]] \
   && okay "unjoined_seats_missing_marvel_is_gap: no marvel is a gap" || miss "unjoined_seats_missing_marvel_is_gap: with no marvel on PATH the step should be a gap"
 
+# no dbi, then no roster-gap, beside the tick
+for case_ in "dbi|stalled_ideas" "roster-gap|unjoined_seats"; do
+  tool="${case_%%|*}"; name="${case_#*|}"; d="$(fresh_state "no_$tool")"; mkdir -p "$d/beside"
+  for f in "$here"/*; do case "$(basename "$f")" in director-tick|"$tool") ;; *) ln -s "$f" "$d/beside/" ;; esac; done
+  cp "$TICK" "$d/beside/director-tick"; saved="$TICK"; TICK="$d/beside/director-tick"; tick "$d"; TICK="$saved"; s="$(status "$d")"
+  [[ "$(pyq "$s" "d['steps']['$name']['status'] + '|' + d['steps']['$name']['reason']")" == "gap|$tool is not installed beside director-tick" ]] \
+    && okay "missing_tool_is_gap: no $tool makes $name a gap" || miss "missing_tool_is_gap: with no $tool beside the tick, $name should be a gap"
+done
+
 # --- open_intakes: asks with no close event a day after their last relay (aae-orc-dppgo) ----------------------
 # NOW is 2026-11-18T12:00Z and intakes_since is 2026-11-10. I-1 relayed twice, last 25h old: listed. I-2 last relay
 # 23h old: not. I-3 closed: not. I-4 received before the cutoff: triage file only. I-5 never relayed, received
