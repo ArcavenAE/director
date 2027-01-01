@@ -367,10 +367,36 @@ ev north "$(by_time "$ALPHA" 2026-01-05T11:10:00Z)"
 run
 check "23 ten minutes apart is a new reset" eval '[[ "$first" == 1 && "$(count)" == 1 && $rc == 0 ]]'
 
+# 24. a seat that ran to the end is not a seat to move; a crashed one can start again
+# ended CLUSTER NAME STATE: give one session of the fixture a State.
+ended() {
+  "$PY" -I -c 'import json,sys; p,n,st=sys.argv[1:4]; rows=json.load(open(p)); [s.update(State=st) for s in rows if s["Name"]==n]; json.dump(rows,open(p,"w"))' "$FIX/sessions.$1" "$2" "$3"
+}
+swapped
+seat north red-2 red builder claude "$BETA"
+seat north red-3 red builder claude "$BETA"
+seat north blue-2 blue reader claude "$BETA"
+ended north red-2 succeeded
+ended north red-3 crashed
+ended north blue-2 succeeded
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+run
+text="$(proposal)"; back="$(section "Move back:" "$text")"
+check "24 a succeeded seat is in neither list, a crashed one stays" eval 'has "w1/red-1 " "$back" && has "w1/red-3 " "$back" && lacks "w1/red-2 " "$text" && lacks "w1/blue-2 " "$text"'
+swapped
+ended north red-1 succeeded
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+run
+check "24b only a succeeded seat to move: no proposal" eval '[[ $rc == 0 && "$(count)" == 0 ]] && grep -q "get sessions" "$FIX/calls"'
+swapped
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+run
+check "24c the proposal says another window may still be full" has "may still be full" "$(proposal)"
+
 # 12. the help says what a proposal cannot know
 world
 run --help
-check "12 help names both limits" eval '[[ $rc == 0 ]] && grep -q restarted "$root/out" && grep -q "marvel recorded" "$root/out"'
+check "12 help names both limits" eval '[[ $rc == 0 ]] && grep -q restarted "$root/out" && grep -q "marvel recorded" "$root/out" && grep -q "may still be full" "$root/out"'
 
 # 9. director-tick runs the step, and a failing step is a gap
 tick() { # STUB_BODY: run a copy of director-tick beside a stub swap-back
