@@ -354,24 +354,48 @@ func busClosedError(last error) error {
 // but no leaf link, or against a hub whose streams were never provisioned,
 // would otherwise come up looking healthy and be unreachable from the director.
 func preflight(ctx context.Context, url string, self Sender, gcfg *globalConfig) error {
-	// The ring keeps a local publish refusal, which the hub wait must not
-	// mistake for a hub that does not answer.
-	ring := &violationRing{}
+	// The ring keeps a local permission refusal, of a publish or a subscription,
+	// which must not be mistaken for a bus or hub that does not answer.
+	ring := &violationRing{all: true}
+	// A failure that is only want of an answer is marked unreachableError
+	// (preflight_exit.go).
+	since := time.Now()
 	nc, js, err := dialConn(url, self, ring, false)
 	if err != nil {
-		return fmt.Errorf("broker unreachable at %s: %w", url, err)
+		unreachable := connectUnreachable(err)
+		if unreachable {
+			if refused := refusedBesideUnreachable(url, self); refused != nil {
+				err, unreachable = refused, false
+			}
+		}
+		err = brokerUnreachable(err, url)
+		if unreachable {
+			return unreachableError{err}
+		}
+		return err
 	}
 	defer nc.Close()
+	mark := func(failed error, unanswered bool) error {
+		if unanswered {
+			return unreachableError{failed}
+		}
+		return failed
+	}
 	if _, err := js.KeyValue(ctx, "AGENT_STATE"); err != nil {
-		return fmt.Errorf("presence KV AGENT_STATE missing: %w (provision the broker first; the streams and KV come from the broker setup, not the shim)", err)
+		return mark(fmt.Errorf("presence KV AGENT_STATE missing: %w (provision the broker first; the streams and KV come from the broker setup, not the shim)", err),
+			requestUnanswered(err, nc, ring, since))
 	}
 	if _, err := js.Stream(ctx, "AGENT_INBOX"); err != nil {
-		return fmt.Errorf("stream AGENT_INBOX missing: %w (provision the broker first)", err)
+		return mark(fmt.Errorf("stream AGENT_INBOX missing: %w (provision the broker first)", err),
+			requestUnanswered(err, nc, ring, since))
 	}
 	if gcfg == nil {
 		return nil
 	}
-	return preflightGlobalWaiting(ctx, nc, *gcfg, ring)
+	if err := preflightGlobalWaiting(ctx, nc, *gcfg, ring); err != nil {
+		return mark(err, hubUnanswered(err, nc, ring, since))
+	}
+	return nil
 }
 
 // instanceEntropy is the entropy behind the per-session instance id. It mirrors
