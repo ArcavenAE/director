@@ -8,9 +8,16 @@
 schema = 1
 adapter = "claude"
 args = ["-n", "{session}"]
+# The library's own cast line, in place of the one cast-launch writes, then the role text.
+prompt = ["template:cast", "definition"]
 
 [params.cue]
 type = "bool"
+
+# The cast line says the seat's scope, so every role using this recipe sets one.
+[params.scope]
+type = "string"
+required = true
 
 [env]
 DIRECTOR_ROLE = "{role}"
@@ -19,9 +26,11 @@ DIRECTOR_ROLE = "{role}"
 command = "tool:director-mcp"
 strict = true
 
+# --own-login checks the seat's own bus login, so a pass on another login is not
+# read as this seat's.
 # No timeout: the default and the ceiling are marvel's, filled from per-host measurement.
 [preflight]
-command = ["tool:director-mcp", "--preflight"]
+command = ["tool:director-mcp", "--preflight", "--own-login"]
 
 [when.cue]
 env = { DIRECTOR_CUE = "1" }

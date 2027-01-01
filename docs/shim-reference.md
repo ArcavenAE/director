@@ -58,7 +58,7 @@ two are required. The role is one of exactly two words.
 | `DIRECTOR_GLOBAL_DOMAIN` | the hub's JetStream domain, reached over the local broker's leaf link (for example `global`) |
 | `DIRECTOR_CLUSTER` | this cluster's subject token (for example `kinu`, `mokuzai`) |
 | `DIRECTOR_GLOBAL_ROLE` | `supervisor` or `director` |
-| `DIRECTOR_FOR_FILTER` | optional, default off. `1` makes the shim ack and log, not deliver, a global message whose first line is `FOR <seat>` and whose every named seat provably belongs to another team. Any doubt delivers: no FOR line, an unparsed line, an unknown name, a stale presence row, an unreadable roster. A FOR line further down the body counts only when it names this seat by its agent id, the id without the generation and replica suffix, or the id of another generation of the same replica, older or newer. A name with a generation and no replica number (`operator-g2`) matches every replica, and for a stand-in seat the stood-in team's ids in its own role count, live or gone. Such a message is delivered, and a role or team name on a later line does not count |
+| `DIRECTOR_FOR_FILTER` | optional, default off. `1` makes the shim ack and log, not deliver, a global message whose first line is `FOR <seat>` and whose every named seat provably belongs to another team. Any doubt delivers: no FOR line, an unparsed line, an unknown name, a stale presence row, an unreadable roster, a roster read cut short by its deadline. A FOR line further down the body counts only when it names this seat by its agent id, the id without the generation and replica suffix, or the id of another generation of the same replica, older or newer. A name with a generation and no replica number (`operator-g2`) matches every replica, and for a stand-in seat the stood-in team's ids in its own role count, live or gone. Such a message is delivered, and a role or team name on a later line does not count |
 | `DIRECTOR_START` | optional, default `inherit` (the start rules the shim applies today). `head` starts a new durable after the stream's last message, `after:<seq>` after that stream sequence, `since:<RFC3339>` at the first message at or after that time, `all` at the first message the stream holds. Read only when a durable is created, and it never moves one that exists. It applies to the global durable and to the local own and role durables, not to the inherit durable or to a rebuild after the broker lost a durable. `after:<seq>` is a sequence in each tier's own stream. A value that does not parse is logged and read as `inherit` |
 | `DIRECTOR_STANDS_IN_FOR` | optional, default unset. One team name, for a mirror seat that stands in for a swapped-out team (for example `cue` on a `cue-ent` supervisor). With it set and the FOR filter on, the seat also answers to the stood-in team's names for its own role (`<team>-<role>`, `role://<team>/<role>`, and the ids of that team's seats in that role), so mail the hub fans out for the replaced seat is delivered and not dropped. It does not subscribe to anything new: per-id local mail to the replaced seat is not read, and replies go out under this seat's own identity. A value that is not one team name, or that equals the seat's own team, is logged with its reason and ignored. Both presence rows carry `stands_in_for` while it is set. A FOR line that names a seat of the stood-in team by its id, in this seat's own role, matches this seat whether that seat's roster row is live or gone. Unset, nothing changes |
 | `DIRECTOR_PREFLIGHT_HUB_WAIT` | optional, default `10m`, a Go duration. Read by `--preflight` when the global tier is on: how long it waits for a hub that does not answer before it refuses. `0` makes one attempt and refuses at once. A value that does not parse, or is negative, is reported and read as the default. A local broker that drops during the wait gets 5s to come back before the preflight refuses |
@@ -632,7 +632,7 @@ counts live in memory since the shim started, and the field is absent with no
 global tier. The presence beat's and the drain's reads are not counted, except
 that the reason a beat's count was stored for is counted once, by the first poll
 that reads it. A read of a stored count moves at most one key; one peek can move
-`maybe_consumed` and a roster key together. It always carries six keys:
+`maybe_consumed`, `saved_roster` and a roster key together. It always carries seven keys:
 
 | Key | Counts |
 |---|---|
@@ -642,8 +642,26 @@ that reads it. A read of a stored count moves at most one key; one peek can move
 | `roster_unread` | the same before the deadline: the roster could not be read, or did not place the name |
 | `maybe_consumed` | a peek where listed messages the durable no longer counts cancelled drops |
 | `cached_doubt` | a later read of a stored full-limit count, answered with no peek |
+| `saved_roster` | a peek where the roster read was late and the saved roster left a message out |
 
 A failed off-roster notice keeps its message counted and moves no key.
+
+When the roster read behind the cue runs past its deadline, the cue decides from
+the last complete roster the shim read, if that read began no more than 90 s
+ago (the age at which a presence row stops proving a seat). It leaves a message
+out only when every name on its FOR lines is another seat in that roster. A new,
+missing, stale or shared name still wakes the seat, as does a read that fails
+without being late. The 90 s are wall time. They limit how long the saved
+roster is trusted, not how late mail can be: mail that a newer roster would hand
+this seat can be announced 90 s later, plus the wait for the next successful
+sample (one is tried every 2 s). The same count feeds the seat's
+presence row (`unread_deliverable_global`), its pending age and the heartbeat,
+so they change with the cue. The drain, `inbox_summary` and the heartbeat sweep
+always read the roster live. A count decided this way is reused for up to 5 s
+while nothing arrives or leaves. Behind a late cue read, and not while a saved
+roster is under 30 s old, one read with a 5 s deadline runs so that it keeps up. A
+presence row that cannot be read means no read counts as complete, so nothing new
+is saved while it stays.
 
 ```json
 {

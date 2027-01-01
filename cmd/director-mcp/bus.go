@@ -67,8 +67,10 @@ type Bus struct {
 	// keeps serving, a global publish fails loud). globalWarn holds the last
 	// reported attach or presence failure so a hub outage logs on the
 	// transition instead of every 30 seconds.
-	globalCfg  *globalConfig
-	globalMu   sync.Mutex
+	globalCfg *globalConfig
+	globalMu  sync.Mutex
+	// savedSlot is the attached tier's saved roster, so close can end its read.
+	savedSlot  atomic.Pointer[savedRoster]
 	global     *globalTier
 	globalWarn string
 
@@ -1948,10 +1950,10 @@ func (b *Bus) globalReady(ctx context.Context) (*globalTier, error) {
 	g.violations = b.violations
 	log.Print(forFilterStatus(os.Getenv("DIRECTOR_FOR_FILTER"), b.self.Team, gcfg.Cluster, gcfg.Role))
 	if os.Getenv("DIRECTOR_FOR_FILTER") == "1" {
-		g.forFilter = newForFilter(b.self, gcfg, func(ctx context.Context) ([]map[string]any, error) {
-			rows, _, err := g.records(ctx, "")
-			return rows, err
-		})
+		g.forFilter = newForFilter(b.self, gcfg, g.keepRoster(func(ctx context.Context) ([]map[string]any, presenceScan, error) {
+			return g.records(ctx, "")
+		}))
+		b.savedSlot.Store(&g.saved)
 	}
 	b.global = g
 	b.adopt.mu.Lock()
@@ -2578,6 +2580,9 @@ func (b *Bus) roster(ctx context.Context) ([]map[string]any, error) {
 
 func (b *Bus) close() {
 	b.loginExpiry.close()
+	if s := b.savedSlot.Load(); s != nil {
+		s.stop() // no lock: globalMu is held for as long as a hub attach takes
+	}
 	if b.handled != nil {
 		b.handled.stop()
 	}
