@@ -557,7 +557,7 @@ scheduler = "marvel"                     # when marvel holds the schedule
 ```
 
 The normal form is the tick's own team supervisor, who passes on what the
-director must act on. A team's bus user publishes only under its own team, so
+director must act on. The tick role's bus user publishes only under its own team, so
 this works with the tick role declared in that team (checked on a scratch broker
 with those grants), and an address in another team is refused. Give the
 director's address directly only where the tick role can sit in the director's
@@ -567,7 +567,8 @@ Delivery is at least once, and a changed `notify_to` hears nothing until the set
 changes.
 
 **As a marvel scheduled role.** The tick is a plain command, so it needs no model
-and no prompt. A scheduled role carries no `restart_policy` or `healthcheck`:
+and no prompt. marvel refuses `restart_policy` on a scheduled role; leave `healthcheck` out, as a run
+that ends needs none:
 
 ```toml
 [[team.role]]
@@ -590,7 +591,12 @@ stale_after = "2h"
 The command needs `director-mcp` on its `PATH`. Under a sandbox profile, a plain
 command needs a marvel that includes marvel#1907, and the profile decides what
 the tick can reach: `gh` needs the network, and the `marvel` reads need marvel's
-socket. A step that cannot run shows as a gap, never as an empty list.
+socket. A step that cannot run is a gap or, when `director-mcp` is missing, `notify` and
+`presence` are skipped; neither is ever an empty list. `PATH` also needs `python3` 3.11
+or newer, and `gh` and `marvel` for their steps. Under a sandbox profile that names
+`DIRECTOR_MCP_BIN`, marvel sets `DIRECTOR_STATE` to a folder in the seat's own tree, so
+the tick reads and writes there and not in `~/.director/state`. A `tick_interval` of 60
+or more needs another cron form than `*/N`, such as `0 * * * *` for 60.
 
 **Without marvel.** Any scheduler the host's owner allows can run one
 `director-tick` every `tick_interval` minutes, with `director-mcp` on `PATH` and
@@ -604,7 +610,9 @@ running. marvel's built-in services cannot hold it. Until it has run, the tick's
 for some other change, so a tick that cannot read a source and has nothing else
 overdue sends nothing. A tick that stops running sends nothing either: watch
 marvel's missed-run and stale signals for the scheduled role, or your
-scheduler's equivalent.
+scheduler's equivalent. The tick exits 0
+whatever its steps found, so a run that could not send still counts as succeeded: after
+setting it up, read `steps.notify` in `loop-status.json`.
 
 ## 10. Join the global tier
 
