@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -618,4 +619,152 @@ func (s *deafSeat) wait(t *testing.T, secs int) string {
 	defer s.c.waitEnd()
 	id, _, _ := waitOnce(t, s.bus, secs)
 	return id
+}
+
+// slowHubSeat is a seat whose global tier is attached, on a link with a round
+// trip of 1.4 s: a 1 s wait gives up on the hub and a 5 s wait hears it.
+func slowHubSeat(t *testing.T, ctx context.Context) (*Bus, *globalTier, *linkProxy) {
+	t.Helper()
+	bus, _, link := proxiedSeat(t, ctx)
+	g, err := bus.globalReady(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link.slow(700 * time.Millisecond)
+	return bus, g, link
+}
+
+func askWithin(ctx context.Context, b *Bus, d time.Duration) error {
+	_, err := b.globalReady(withHubBudget(ctx, d))
+	return err
+}
+
+// The wait gives up first and the answer comes after: it is kept, for one wait.
+func TestLateHubAnswerIsKeptForOneWait(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	bus, g, _ := slowHubSeat(t, ctx)
+	if err := askWithin(ctx, bus, time.Second); err == nil {
+		t.Fatal("setup: a 1 s wait heard a hub 1.4 s away")
+	}
+	time.Sleep(time.Second)
+	if !g.takeLate() {
+		t.Fatal("the late answer was not kept")
+	}
+	if g.takeLate() {
+		t.Error("the late answer was handed out twice")
+	}
+}
+
+// A wait that joins an abandoned question and hears the answer has used it.
+func TestHubAnswerTakenByAJoiningWaitIsNotKept(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	bus, g, _ := slowHubSeat(t, ctx)
+	if err := askWithin(ctx, bus, time.Second); err == nil {
+		t.Fatal("setup: a 1 s wait heard a hub 1.4 s away")
+	}
+	if err := askWithin(ctx, bus, 5*time.Second); err != nil {
+		t.Fatalf("setup: the joining wait: %v", err)
+	}
+	if g.takeLate() {
+		t.Error("the joining wait used the answer and it is still kept for another")
+	}
+}
+
+// A cancelled wait gives the question up, so its answer is kept.
+func TestHubAnswerOfACancelledWaitIsKept(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	bus, g, _ := slowHubSeat(t, ctx)
+	wctx, stop := context.WithCancel(ctx)
+	time.AfterFunc(100*time.Millisecond, stop)
+	if err := askWithin(wctx, bus, 5*time.Second); !errors.Is(err, context.Canceled) {
+		t.Fatalf("setup: want a cancelled wait, got %v", err)
+	}
+	time.Sleep(2 * time.Second)
+	if !g.takeLate() {
+		t.Error("the answer to a cancelled wait's question was lost")
+	}
+}
+
+// The answer is in before the wait gives up, and the wait sees it is done for
+// and the answer at once. Either it takes the answer or the answer is kept.
+func TestHubAnswerThatLandsAsAWaitGivesUpIsNotLost(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	s := newDeafSeat(t, ctx, true)
+	g, err := s.bus.globalReady(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, stop := context.WithCancel(ctx)
+	stop()
+	lost := 0
+	for i := 0; i < 100; i++ {
+		a := &hubAsk{done: make(chan struct{})}
+		close(a.done)
+		g.mu.Lock()
+		g.hub.ask = a
+		g.mu.Unlock()
+		err := askWithin(gone, s.bus, 5*time.Second)
+		g.mu.Lock()
+		g.hub.ask = nil
+		g.mu.Unlock()
+		if kept := g.takeLate(); err != nil && !kept {
+			lost++
+		}
+	}
+	if lost > 0 {
+		t.Errorf("%d of 100 answers were neither taken nor kept", lost)
+	}
+}
+
+// A kept answer says nothing about the link seconds later.
+func TestOldLateHubAnswerDoesNotStandForTheHub(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	bus, _, link := slowHubSeat(t, ctx)
+	wait := json.RawMessage(`{"timeout_seconds":1}`)
+	if _, err := toolWait(context.Background(), bus, wait); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second) // the answer arrives
+	link.stall(true)
+	time.Sleep(6 * time.Second)
+	res, err := toolWait(context.Background(), bus, wait)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if warn, _ := res.(map[string]any)["global_warning"].(string); warn == "" {
+		t.Errorf("the link is dead and the wait said nothing: %v", res)
+	}
+}
+
+// Only a fresh answer from the hub ends the cue's outage. A later step of the
+// same wait has heard nothing new.
+func TestALaterStepOfAWaitDoesNotEndTheCuesOutage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	s := newDeafSeat(t, ctx, true)
+	s.bus.attachCue(s.c)
+	if _, err := s.bus.globalReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wctx := withHubBudget(ctx, 5*time.Second)
+	if _, err := s.bus.globalReady(wctx); err != nil {
+		t.Fatal(err)
+	}
+	s.c.mu.Lock()
+	s.c.outage.since = s.now
+	s.c.mu.Unlock()
+	if _, err := s.bus.globalReady(wctx); err != nil {
+		t.Fatal(err)
+	}
+	s.c.mu.Lock()
+	since := s.c.outage.since
+	s.c.mu.Unlock()
+	if !since.Equal(s.now) {
+		t.Errorf("a step that asked the hub nothing moved the outage's start to %s", since)
+	}
 }
