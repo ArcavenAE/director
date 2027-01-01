@@ -96,7 +96,7 @@ when the notes have accumulated. Say which mode you are in, once, at the start.
 
 ## Mode: sweep
 
-The skill's scripts (`dsi`, `dsx`, `dws`, `merge-guard`, `draft-sweep`, `dbi`, `freebusy`, `idle-shadow`, `sweep-firings`, `board-html`, `card-ingest`, `composer-check`, `dash-writer`, `desk-snapshot`, `director-session`, `introspect`, `nav-sync`, `page-namespace`, `relay-log`, `route-ledger`, `schedule-ack`, `shelf-row`, `standing-hook`, `unattached`, `never-polled`) are installed by `install.sh` into `${DIRECTOR_HOME:-$HOME/.director}/bin/`. Run them from there, and fall back to the checkout's `skills/director/scripts/<name>` only when the installed copy is missing.
+The skill's scripts (`dsi`, `dsx`, `dws`, `merge-guard`, `draft-sweep`, `dbi`, `freebusy`, `idle-shadow`, `sweep-firings`, `swap-back`, `board-html`, `card-ingest`, `composer-check`, `dash-writer`, `desk-snapshot`, `director-session`, `introspect`, `nav-sync`, `page-namespace`, `relay-log`, `route-ledger`, `schedule-ack`, `shelf-row`, `standing-hook`, `unattached`, `never-polled`) are installed by `install.sh` into `${DIRECTOR_HOME:-$HOME/.director}/bin/`. Run them from there, and fall back to the checkout's `skills/director/scripts/<name>` only when the installed copy is missing.
 
 1. Run `${DIRECTOR_HOME:-$HOME/.director}/bin/dsi`. It writes `$DIRECTOR_STATE/sessions.json` (props) and
    `roster.md` (scenery). Defaults to `~/.director/state`, 4-day window.
@@ -147,6 +147,12 @@ The skill's scripts (`dsi`, `dsx`, `dws`, `merge-guard`, `draft-sweep`, `dbi`, `
    `- GAP` lines and its count line in the sweep reply under `Waiting on you:`, outside the fence above: they are not appended to
    `board.md`. A GAP line means it could not read an input; show it, never skip the step silently. It exits 0 whether it finds
    nothing or a lot, so read its lines, never its exit code.
+   Then run `${DIRECTOR_HOME:-$HOME/.director}/bin/swap-back`, with `SWAP_BACK_TABLE` naming the preferred-login table.
+   After an account window resets it writes a proposal that the seats belonging on that account move back, and prints
+   `- PROPOSAL <path>`. It moves and sends nothing. The same files are listed under `swap_back.unsent` in
+   `loop-status.json` until they leave `$DIRECTOR_STATE/swap-back/proposals/`. Read each one, send it to the
+   affected team's supervisor, then move it into `proposals/sent/`. Show its `- GAP` lines. Exit 2 means it could
+   not use its own state and proposed nothing.
    Then run `${DIRECTOR_HOME:-$HOME/.director}/bin/introspect --since today`. It is a script, not a seat: it reads the
    runtime's own record (classifier denials, bus errors, components merged but not installed, disk, the stalled-streams
    page, undrained asks) and prints a header and at most 7 lines, each a fact with one id and the owner of the fix

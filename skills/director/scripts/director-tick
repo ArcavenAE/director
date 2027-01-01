@@ -19,7 +19,7 @@ $DIRECTOR_STATE/loop-status.json (default $HOME/.director/state):
 
 Steps, in order: desk_refresh (dws refresh --local), waiting_write (dws waiting write),
 stalled_ideas (dbi --json), presence (director-mcp roster --json), ask_alarms (below),
-reviewed_unmerged (below), open_intakes (below), unjoined_seats (below), decided_not_built (below), digest (below).
+reviewed_unmerged (below), open_intakes (below), unjoined_seats (below), decided_not_built (below), swap_back, digest (below).
 A step that fails is a gap
 carrying the first line of its error and never fails the tick; a step whose tool is not
 installed beside this script, or not on PATH, is skipped with that reason. A "profile" step
@@ -74,6 +74,9 @@ value verbatim, in file order. Keys are written sorted within a row, as everywhe
 step, with its count and rows in the status. A line that is not valid UTF-8, not a JSON object, or
 has no such "card" is a bad line: the step is a gap whose reason holds one "line <n>: <why>" entry
 (1-based) per bad line, and the valid lines are still counted and carried.
+
+swap_back runs swap-back (after an account window reset, propose that its seats move back). Its
+PROPOSAL and GAP lines, and the proposals not yet sent, are carried under "swap_back".
 
 digest (slice 17, operator card i652r-1, choice 1) runs `dws digest` when $DIRECTOR_STATE/digest.md
 is absent or last written more than digest_max_age hours ago (12 by default, from [loop]), so the
@@ -693,6 +696,28 @@ def write_json(state, name, doc):
         raise
 
 
+def run_swap_back(state, steps):
+    """swap-back's PROPOSAL and GAP lines, and every proposal not yet moved to proposals/sent/.
+    swap-back names a proposal once, and the next tick rewrites the status, so the files are listed too."""
+    table = os.environ.get("SWAP_BACK_TABLE") or os.path.join(state, "preferred-logins.yaml")
+    out = None
+    if sibling("swap-back") and not os.path.isfile(table):
+        # Said here, so that an install with no table makes no marvel call for it.
+        steps["swap_back"] = {"status": "gap", "reason": "no preferred-login table at %s" % table}
+    else:
+        out = run_step(steps, "swap_back", "swap-back", [])
+    lines = [l for l in (out or "").splitlines() if l.startswith(("- PROPOSAL ", "- GAP"))]
+    gaps = [l[2:] for l in lines if l.startswith("- GAP")]
+    if gaps:
+        steps["swap_back"] = {"status": "gap", "reason": "; ".join(gaps)}
+    directory = os.path.join(state, "swap-back", "proposals")
+    try:
+        unsent = sorted(os.path.join(directory, n) for n in os.listdir(directory) if n.endswith(".md"))
+    except OSError:
+        unsent = []
+    return {"lines": lines, "unsent": unsent} if lines or unsent else None
+
+
 def main():
     state = state_dir()
     now = clock()
@@ -707,6 +732,7 @@ def main():
     intakes = read_open_intakes(state, steps, lists["intakes_since"], now)
     unjoined = read_unjoined_seats(state, steps, roster, lists["roster_since"], now)
     seed = read_decided_not_built(state, steps)
+    swaps = run_swap_back(state, steps)
     run_digest(state, now, hours, steps)
     doc = {
         "schema": 1,
@@ -730,6 +756,8 @@ def main():
         doc["unjoined_seats_no_mcp"] = unjoined[1]
     if seed is not None:
         doc["decided_not_built"] = seed
+    if swaps is not None:
+        doc["swap_back"] = swaps
     write_json(state, "loop-status.json", doc)
     gaps = sum(1 for s in steps.values() if s["status"] == "gap")
     print("director-tick: %d steps, %d gaps, due: %s -> %s" % (
