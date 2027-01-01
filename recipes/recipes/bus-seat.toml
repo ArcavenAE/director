@@ -8,7 +8,7 @@
 schema = 1
 adapter = "claude"
 args = ["-n", "{session}"]
-# The library's cast line, then the role text: the first text cast-launch gives.
+# The library's own cast line, in place of the one cast-launch writes, then the role text.
 prompt = ["template:cast", "definition"]
 
 [params.cue]

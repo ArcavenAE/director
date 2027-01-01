@@ -134,17 +134,18 @@ func TestUnreadableServersHoldsAnAtSignInAPathOrQuery(t *testing.T) {
 	for name, tc := range map[string]struct {
 		url  string
 		held bool
+		addr string // what an accepted row's message still names
 	}{
-		"at sign in a path":            {"nats://zqhost:4222/zq@tail", true},
-		"at sign in a query":           {"nats://zqhost:4222?zq=a@tail", true},
-		"at sign in a path, no scheme": {"zqhost:4222/zq@tail", true},
-		"at sign in a path, IPv6":      {"nats://[::1]:4222/zq@tail", true},
-		"no scheme":                    {"zqhost:4222", false},
-		"no scheme with a login":       {"u:url-secret@zqhost:4222", false},
-		"IPv6":                         {"nats://[::1]:4222", false},
-		"IPv6 with a login":            {"nats://u:url-secret@[::1]:4222", false},
-		"IPv6 with a login, no scheme": {"u:url-secret@[::1]:4222", false},
-		"escaped at sign in a path":    {"nats://u:url-secret@zqhost:4222/a%40b", false},
+		"at sign in a path":            {"nats://zqhost:4222/zq@tail", true, ""},
+		"at sign in a query":           {"nats://zqhost:4222?zq=a@tail", true, ""},
+		"at sign in a path, no scheme": {"zqhost:4222/zq@tail", true, ""},
+		"at sign in a path, IPv6":      {"nats://[::1]:4222/zq@tail", true, ""},
+		"no scheme":                    {"zqhost:4222", false, "zqhost:4222"},
+		"no scheme with a login":       {"u:url-secret@zqhost:4222", false, "zqhost:4222"},
+		"IPv6":                         {"nats://[::1]:4222", false, "[::1]:4222"},
+		"IPv6 with a login":            {"nats://u:url-secret@[::1]:4222", false, "[::1]:4222"},
+		"IPv6 with a login, no scheme": {"u:url-secret@[::1]:4222", false, "[::1]:4222"},
+		"escaped at sign in a path":    {"nats://u:url-secret@zqhost:4222/a%40b", false, "zqhost:4222"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := unreadableServers(tc.url); got != tc.held {
@@ -153,6 +154,9 @@ func TestUnreadableServersHoldsAnAtSignInAPathOrQuery(t *testing.T) {
 			msg := brokerUnreachable(errors.New("no answer"), tc.url).Error()
 			if strings.Contains(msg, "url-secret") || (tc.held && strings.Contains(msg, "tail")) {
 				t.Errorf("the message carries what it must not: %s", msg)
+			}
+			if !strings.Contains(msg, tc.addr) {
+				t.Errorf("the message does not name %s: %s", tc.addr, msg)
 			}
 		})
 	}
