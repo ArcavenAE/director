@@ -359,6 +359,14 @@ ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
 run
 check "22c a bad line does not hide a good one" eval '[[ "$(count)" == 1 ]] && grep -q "^- GAP cluster north" "$root/out"'
 
+# 23. the same kind of time 10 minutes apart is a new reset
+swapped
+ev north "$(by_time "$ALPHA" 2026-01-05T11:00:00Z)"
+run; first="$(count)"
+ev north "$(by_time "$ALPHA" 2026-01-05T11:10:00Z)"
+run
+check "23 ten minutes apart is a new reset" eval '[[ "$first" == 1 && "$(count)" == 1 && $rc == 0 ]]'
+
 # 12. the help says what a proposal cannot know
 world
 run --help
