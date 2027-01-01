@@ -208,6 +208,12 @@ run -- check "$work/since.toml"
 [[ $rc -eq 0 && "$out" == *"loop.intakes_since: 2026-11-10T00:00:00Z"* ]] || miss "intakes-since-accepted: check must accept and print loop.intakes_since: rc=$rc out=$out"
 refuse "intakes-since-accepted: intakes_since must be a string" "loop.intakes_since must be a string" 'schema_version = 1' '[loop]' 'intakes_since = 7'
 
+# ---- notify-to-accepted: where the tick's notify step sends its one INFORM (aae-orc-52bji) ----
+wprof "$work/notify.toml" 'schema_version = 1' '[loop]' 'notify_to = "role://ops/supervisor"'
+run -- check "$work/notify.toml"
+[[ $rc -eq 0 && "$out" == *"loop.notify_to: role://ops/supervisor"* ]] || miss "notify-to-accepted: rc=$rc out=$out"
+refuse "notify-to-accepted: notify_to must be an address" "loop.notify_to must be an agent://, role:// or global:// address" 'schema_version = 1' '[loop]' 'notify_to = "--all"'
+
 # ---- roster-since-accepted: where the tick's unjoined_seats step starts (aae-orc-q031q) ----
 wprof "$work/rs.toml" 'schema_version = 1' '[loop]' 'roster_since = "2026-11-15T00:00:00Z"'
 run -- check "$work/rs.toml"

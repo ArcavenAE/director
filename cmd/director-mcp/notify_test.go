@@ -1,0 +1,341 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+)
+
+// The tick's reminder: one INFORM when the overdue set changes, none when it
+// does not, and a refused send leaves the old key so the next pass tries again
+// (aae-orc-52bji).
+
+// notifySeat sets the environment a marvel scheduled role runs in: a session
+// name, a team and a workspace, and no role.
+func notifySeat(t *testing.T) (stateDir string) {
+	t.Helper()
+	for _, k := range []string{"DIRECTOR_AGENT_ID", "DIRECTOR_TEAM", "DIRECTOR_WORKSPACE", "DIRECTOR_ROLE",
+		"DIRECTOR_NATS_CREDS", "DIRECTOR_NATS_USER", "DIRECTOR_NATS_PASS", "DIRECTOR_NATS_PASS_FILE",
+		"DIRECTOR_GLOBAL_DOMAIN", "DIRECTOR_GLOBAL_ROLE"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("MARVEL_SESSION", "ops-tick-g1-0")
+	t.Setenv("MARVEL_TEAM", "ops")
+	t.Setenv("MARVEL_WORKSPACE", "w")
+	t.Setenv("MARVEL_BUS_STATE", t.TempDir())
+	t.Setenv("DIRECTOR_CLUSTER", "alpha")
+	dir := t.TempDir()
+	t.Setenv("DIRECTOR_STATE", dir)
+	return dir
+}
+
+// holder writes a live presence row, so a send to it resolves.
+func holder(t *testing.T, ctx context.Context, js jetstream.JetStream, team, id, role string) {
+	t.Helper()
+	kv, err := js.KeyValue(ctx, "AGENT_STATE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := json.Marshal(map[string]any{"agent_id": id, "team": team, "workspace": "w", "role": role,
+		"ts": time.Now().UTC().Format(time.RFC3339)})
+	if _, err := kv.Put(ctx, "presence."+team+"."+id+".i1", rec); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// inboxBodies is every envelope stored on one inbox subject, oldest first.
+func inboxBodies(t *testing.T, ctx context.Context, js jetstream.JetStream, subject string) []Envelope {
+	t.Helper()
+	stream, err := js.Stream(ctx, "AGENT_INBOX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []Envelope
+	for seq := info.State.FirstSeq; seq <= info.State.LastSeq && seq > 0; seq++ {
+		msg, err := stream.GetMsg(ctx, seq)
+		if err != nil || msg.Subject != subject {
+			continue
+		}
+		var e Envelope
+		if err := json.Unmarshal(msg.Data, &e); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// status writes a loop-status.json with the given steps and overdue classes.
+func status(t *testing.T, dir string, steps, overdue map[string]any) string {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"schema": 1, "ran_at": "2026-11-18T12:00:00Z", "steps": steps, "overdue": overdue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "loop-status.json")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+var allStepsOK = map[string]any{
+	"ask_alarms":        map[string]any{"status": "ok"},
+	"reviewed_unmerged": map[string]any{"status": "ok"},
+	"open_intakes":      map[string]any{"status": "ok"},
+	"unjoined_seats":    map[string]any{"status": "ok"},
+}
+
+func intake(ids ...string) []any {
+	var out []any
+	for _, id := range ids {
+		out = append(out, map[string]any{"intake": id, "due_at": "2026-11-17T12:00:00Z", "last_relay": "none"})
+	}
+	return out
+}
+
+func notify(t *testing.T, url, path, to string) (int, string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var out, errw bytes.Buffer
+	code := runNotifyCmd(ctx, url, cliArgs{mode: "notify", statusPath: path, notifyTo: to}, &out, &errw)
+	return code, errw.String()
+}
+
+func lastSent(t *testing.T, dir string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "notify-last.json"))
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+const supInbox = "agent.w.ops.role.supervisor.inbox"
+
+func TestNotifySendsOnceOnChangedSet(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := startScratchServer(t)
+	_, js := provision(t, ctx, url)
+	holder(t, ctx, js, "ops", "ops-supervisor-g1-0", "supervisor")
+	dir := notifySeat(t)
+
+	path := status(t, dir, allStepsOK, map[string]any{"intakes": intake("I-1")})
+	for pass := 1; pass <= 2; pass++ {
+		if code, errs := notify(t, url, path, "role://ops/supervisor"); code != 0 {
+			t.Fatalf("pass %d: exit %d, stderr %q", pass, code, errs)
+		}
+	}
+	got := inboxBodies(t, ctx, js, supInbox)
+	if len(got) != 1 {
+		t.Fatalf("two passes on the same status sent %d messages, want 1", len(got))
+	}
+	if got[0].Performative != "INFORM" || got[0].Sender.AgentID != "ops-tick-g1-0" {
+		t.Fatalf("sent %s from %q, want an INFORM from the role's session", got[0].Performative, got[0].Sender.AgentID)
+	}
+
+	path = status(t, dir, allStepsOK, map[string]any{
+		"intakes": intake("I-1"),
+		"requests": []any{map[string]any{"ask": "01ASK", "owner": "agent://ops/b", "age_seconds": 1200,
+			"line": "SECRET BODY TEXT", "why": "lead -> builder: SECRET BODY TEXT (sent 20m ago, unacked)"}},
+		"reviewed_unmerged": []any{map[string]any{"pr": "o/r#7", "author": "a", "reviewed_at": "2026-11-16T00:00:00Z"}},
+		"unjoined_seats": []any{map[string]any{"seat": "w/ops-builder-g1-0", "cluster": "alpha", "team": "ops",
+			"age_minutes": 30, "class": "at the startup prompt"}},
+	})
+	if code, errs := notify(t, url, path, "role://ops/supervisor"); code != 0 {
+		t.Fatalf("changed set: exit %d, stderr %q", code, errs)
+	}
+	got = inboxBodies(t, ctx, js, supInbox)
+	if len(got) != 2 {
+		t.Fatalf("a changed set left %d messages, want a second one", len(got))
+	}
+	body := got[1].Content.Data
+	for _, want := range []string{"alpha", "I-1", "01ASK", "o/r#7", "w/ops-builder-g1-0",
+		"no AGREE or status reply in 15 minutes", "open intake", "reviewed-unmerged", "at the startup prompt"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the body lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "SECRET") {
+		t.Errorf("the body carries message text:\n%s", body)
+	}
+}
+
+func TestNotifyRefusedSendKeepsOldKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := startScratchServer(t)
+	_, js := provision(t, ctx, url)
+	holder(t, ctx, js, "ops", "ops-supervisor-g1-0", "supervisor")
+	dir := notifySeat(t)
+
+	path := status(t, dir, allStepsOK, map[string]any{"intakes": intake("I-1")})
+	if code, errs := notify(t, url, path, "role://ops/supervisor"); code != 0 {
+		t.Fatalf("first send: exit %d, stderr %q", code, errs)
+	}
+	before := lastSent(t, dir)
+	if before == "" {
+		t.Fatal("an accepted send recorded no key")
+	}
+	path = status(t, dir, allStepsOK, map[string]any{"intakes": intake("I-1", "I-2")})
+	code, errs := notify(t, url, path, "agent://ops/nobody")
+	if code == 0 || !strings.Contains(errs, "no live presence") {
+		t.Fatalf("a refused send: exit %d, stderr %q, want a failure in the refusal's words", code, errs)
+	}
+	if after := lastSent(t, dir); after != before {
+		t.Fatalf("a refused send changed the recorded key:\n%s\n%s", before, after)
+	}
+	if code, errs := notify(t, url, path, "role://ops/supervisor"); code != 0 {
+		t.Fatalf("the next pass: exit %d, stderr %q", code, errs)
+	}
+	if n := len(inboxBodies(t, ctx, js, supInbox)); n != 2 {
+		t.Fatalf("after the refusal the next pass left %d messages, want 2", n)
+	}
+}
+
+func TestNotifyWithNoAddressSendsNothing(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := startScratchServer(t)
+	_, js := provision(t, ctx, url)
+	dir := notifySeat(t)
+	path := status(t, dir, allStepsOK, map[string]any{"intakes": intake("I-1")})
+	code, errs := notify(t, url, path, "")
+	if code == 0 || !strings.Contains(errs, "no address configured") {
+		t.Fatalf("exit %d, stderr %q, want a failure saying no address is configured", code, errs)
+	}
+	if lastSent(t, dir) != "" {
+		t.Fatal("nothing was sent, yet a key was recorded")
+	}
+	if n := len(inboxBodies(t, ctx, js, supInbox)); n != 0 {
+		t.Fatalf("%d messages with no address", n)
+	}
+}
+
+// A step that could not be read takes nothing out of the set, so a gap that
+// comes and goes does not send a message each way.
+func TestNotifyUnreadClassKeepsItsItems(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	url := startScratchServer(t)
+	_, js := provision(t, ctx, url)
+	holder(t, ctx, js, "ops", "ops-supervisor-g1-0", "supervisor")
+	dir := notifySeat(t)
+	full := map[string]any{"intakes": intake("I-1")}
+	gap := map[string]any{"open_intakes": map[string]any{"status": "gap", "reason": "unread"}}
+	for i, path := range []func() string{
+		func() string { return status(t, dir, allStepsOK, full) },
+		func() string { return status(t, dir, gap, map[string]any{}) },
+		func() string { return status(t, dir, allStepsOK, full) },
+	} {
+		if code, errs := notify(t, url, path(), "role://ops/supervisor"); code != 0 {
+			t.Fatalf("pass %d: exit %d, stderr %q", i+1, code, errs)
+		}
+	}
+	if n := len(inboxBodies(t, ctx, js, supInbox)); n != 1 {
+		t.Fatalf("a gap between two equal passes left %d messages, want 1", n)
+	}
+	// Read and empty is a change: the item is gone.
+	if code, errs := notify(t, url, status(t, dir, allStepsOK, map[string]any{"intakes": []any{}}), "role://ops/supervisor"); code != 0 {
+		t.Fatalf("cleared: exit %d, stderr %q", code, errs)
+	}
+	got := inboxBodies(t, ctx, js, supInbox)
+	if len(got) != 2 || !strings.Contains(got[1].Content.Data, "nothing is overdue") {
+		t.Fatalf("a cleared set left %d messages, want a second saying nothing is overdue", len(got))
+	}
+}
+
+// startTeamUserServer is a broker whose seat user holds only what marvel grants
+// a team user (marvel internal/bus/declared.go): its own subtree, the audit
+// subject and the JetStream plumbing.
+func startTeamUserServer(t *testing.T) (adminURL, teamURL string) {
+	t.Helper()
+	bin, err := exec.LookPath("nats-server")
+	if err != nil {
+		t.Skip("nats-server not on PATH")
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	_ = l.Close()
+	dir := t.TempDir()
+	body := fmt.Sprintf(`listen: 127.0.0.1:%d
+jetstream { store_dir: %q, domain: global }
+authorization {
+  users = [
+    {user: admin, password: admin}
+    {user: ops, password: ops, permissions: {
+      publish: {allow: ["agent.w.ops.>", "agent.audit", "$JS.API.>", "$JS.ACK.>", "$KV.AGENT_STATE.>", "_INBOX.>"]}
+      subscribe: {allow: ["agent.w.ops.>", "agent.w.broadcast", "$KV.AGENT_STATE.>", "_INBOX.>"]}
+    }}
+  ]
+}
+`, port, filepath.Join(dir, "js"))
+	conf := filepath.Join(dir, "s.conf")
+	if err := os.WriteFile(conf, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "-c", conf)
+	if err := startNatsProcess(t, cmd); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })
+	adminURL = fmt.Sprintf("nats://admin:admin@127.0.0.1:%d", port)
+	teamURL = fmt.Sprintf("nats://ops:ops@127.0.0.1:%d", port)
+	for range 50 {
+		if nc, err := nats.Connect(adminURL); err == nil {
+			nc.Close()
+			return adminURL, teamURL
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("scratch nats-server did not come up")
+	return "", ""
+}
+
+// A tick role declared in a team reaches that team's supervisor under the
+// team user's own grant, and another team's address is refused and recorded as
+// not sent.
+func TestNotifyUnderATeamUsersGrant(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	admin, team := startTeamUserServer(t)
+	_, js := provision(t, ctx, admin)
+	holder(t, ctx, js, "ops", "ops-supervisor-g1-0", "supervisor")
+	holder(t, ctx, js, "other", "other-supervisor-g1-0", "supervisor")
+	dir := notifySeat(t)
+	path := status(t, dir, allStepsOK, map[string]any{"intakes": intake("I-1")})
+
+	code, errs := notify(t, team, path, "role://other/supervisor")
+	if code == 0 || !strings.Contains(strings.ToLower(errs), "permission") {
+		t.Fatalf("another team's inbox: exit %d, stderr %q, want the broker's permissions refusal", code, errs)
+	}
+	if lastSent(t, dir) != "" {
+		t.Fatal("a refused send recorded a key")
+	}
+	if code, errs := notify(t, team, path, "role://ops/supervisor"); code != 0 {
+		t.Fatalf("own team's supervisor: exit %d, stderr %q", code, errs)
+	}
+	if n := len(inboxBodies(t, ctx, js, supInbox)); n != 1 {
+		t.Fatalf("own team's supervisor got %d messages, want 1", n)
+	}
+}

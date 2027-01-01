@@ -66,6 +66,13 @@ EOF
 cat >"$bin/director-mcp" <<'EOF'
 #!/bin/sh
 printf 'director-mcp %s\n' "$*" >>"$CALLS_LOG"
+if [ "$1" = notify ]; then
+  # keep the status file as notify saw it, so the test can tell what ran before it
+  cp "$3" "$DIRECTOR_STATE/seen-by-notify.json"
+  if [ "$4" != --to ]; then echo "director-mcp notify: no address configured; nothing sent" >&2; exit 1; fi
+  if [ "${FAKE_NOTIFY:-ok}" = refused ]; then echo "director-mcp notify: not sent: no live presence for role://t/supervisor" >&2; exit 1; fi
+  exit 0
+fi
 if [ "$1" = asks ]; then
   case "${FAKE_ASKS:-none}" in
     one) cat <<'JSON'
@@ -161,8 +168,8 @@ s="$(status "$d")"
 [[ "$(cat "$d/rc" 2>/dev/null || echo none)" == 0 ]] && okay "tick exits 0" || miss "tick exits 0 (rc $(cat "$d/rc" 2>/dev/null || echo none): $(head -c 200 "$d/err" 2>/dev/null))"
 [[ "$(pyq "$s" 'd["schema"]')" == 1 ]] && okay "schema is 1" || miss "status-written-and-valid-json: schema 1 in $s"
 [[ "$(pyq "$s" 'd["ran_at"]')" == "$NOW" ]] && okay "ran_at is the tick clock" || miss "ran_at equals TICK_NOW"
-[[ "$(pyq "$s" 'sorted(d["steps"])')" == "['ask_alarms', 'decided_not_built', 'desk_refresh', 'digest', 'open_intakes', 'presence', 'reviewed_unmerged', 'stalled_ideas', 'swap_back', 'unjoined_seats', 'waiting_write']" ]] \
-  && okay "the eleven steps are named" || miss "steps should be ask_alarms, decided_not_built, desk_refresh, digest, open_intakes, presence, reviewed_unmerged, stalled_ideas, swap_back, unjoined_seats, waiting_write"
+[[ "$(pyq "$s" 'sorted(d["steps"])')" == "['ask_alarms', 'decided_not_built', 'desk_refresh', 'digest', 'notify', 'open_intakes', 'presence', 'reviewed_unmerged', 'stalled_ideas', 'swap_back', 'unjoined_seats', 'waiting_write']" ]] \
+  && okay "the twelve steps are named" || miss "steps should be ask_alarms, decided_not_built, desk_refresh, digest, notify, open_intakes, presence, reviewed_unmerged, stalled_ideas, swap_back, unjoined_seats, waiting_write"
 [[ "$(pyq "$s" 'all(v["status"] in ("ok","skipped","gap") for v in d["steps"].values())')" == True ]] \
   && okay "every step is ok, skipped or gap" || miss "step statuses are ok, skipped or gap"
 [[ "$(pyq "$s" 'sorted(d["due"])')" == "['dashboard', 'desk_read', 'drain']" && "$(pyq "$s" 'all(isinstance(v,bool) for v in d["due"].values())')" == True ]] \
@@ -190,12 +197,29 @@ d="$(fresh_state badread)"; tick "$d" FAKE_ROSTER=badread; s="$(status "$d")"
 want_bound never unknown
 
 # --- no-tmux-or-nats-call ----------------------------------------------------------------------------
-if [[ -f "$s" ]] && ! grep -Eq '^(tmux|nats|nats-server) ' "$calls" && ! grep -E '^director-mcp ' "$calls" | grep -Evqx 'director-mcp (roster --json|asks --json --all)' ; then
-  grep -q '^director-mcp roster --json$' "$calls" && okay "no tmux or nats call; director-mcp is called only to read the roster and the asks" \
+if [[ -f "$s" ]] && ! grep -Eq '^(tmux|nats|nats-server) ' "$calls" && ! grep -E '^director-mcp ' "$calls" | grep -Evqx 'director-mcp (roster --json|asks --json --all|notify --status [^ ]*/loop-status\.json( --to [^ ]+)?)' ; then
+  grep -q '^director-mcp roster --json$' "$calls" && okay "no tmux or nats call; director-mcp is called only to read the roster and the asks, and to notify" \
     || miss "no-tmux-or-nats-call: presence was not read through director-mcp roster --json"
 else
   miss "no-tmux-or-nats-call: a pane, bus or non-roster call was logged, or no status was written ($(tr '\n' ';' <"$calls"))"
 fi
+
+# --- notify_step_last: the tick ends by handing the finished status to director-mcp notify (aae-orc-52bji) -----------
+d="$(fresh_state notify)"; : >"$calls"
+printf 'schema_version = 1\n[loop]\nnotify_to = "role://t/supervisor"\n' >"$d/profile.toml"
+tick "$d" DIRECTOR_PROFILE="$d/profile.toml"; s="$(status "$d")"
+[[ "$(grep '^director-mcp ' "$calls" | tail -1)" == "director-mcp notify --status $d/state/loop-status.json --to role://t/supervisor" ]] \
+  && okay "notify_step_last: notify is the last director-mcp call, with the profile's address" || miss "notify_step_last: the last director-mcp call should be notify with the profile's address"
+[[ "$(pyq "$d/state/seen-by-notify.json" '"digest" in d["steps"] and "overdue" in d')" == True ]] \
+  && okay "notify_step_last: the status notify reads holds every earlier step" || miss "notify_step_last: notify should read a status file written after every other step"
+[[ "$(pyq "$s" 'd["steps"]["notify"]')" == "{'status': 'ok'}" ]] \
+  && okay "notify_step_last: the step is ok" || miss "notify_step_last: there should be an ok notify step"
+tick "$d" DIRECTOR_PROFILE="$d/profile.toml" FAKE_NOTIFY=refused
+[[ "$(cat "$d/rc" 2>/dev/null || echo none)" == 0 && "$(pyq "$s" 'd["steps"]["notify"]["status"] + "|" + d["steps"]["notify"]["reason"]')" == gap\|*"no live presence"* ]] \
+  && okay "notify_refused_is_gap: the refusal's words are the gap's reason" || miss "notify_refused_is_gap: a refused send should be a gap carrying the refusal, and the tick should exit 0"
+d="$(fresh_state notify_none)"; tick "$d"; s="$(status "$d")"
+[[ "$(pyq "$s" 'd["steps"]["notify"]["status"] + "|" + d["steps"]["notify"]["reason"]')" == gap\|*"no address configured"* ]] \
+  && okay "notify_no_address_is_gap" || miss "notify_no_address_is_gap: with no [loop] notify_to the step should be a gap"
 
 # --- dashboard-untouched --------------------------------------------------------------------------------
 d="$(fresh_state dash)"; printf '{"last_run":"2026-11-18T01:00:00Z"}\n' >"$d/state/dash-writer.json"
