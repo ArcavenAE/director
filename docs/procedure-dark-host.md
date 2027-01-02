@@ -14,7 +14,7 @@ Status: draft for the supervisor (I-870). It names who acts at each step and gra
 2. **Connections on the host's broker (on the host, read only).** `lsof -nP -iTCP:4222 -sTCP:ESTABLISHED`, or the broker's `connz` page if monitoring is on. Zero shim connections with the broker up means the shims gave up (section 3 below), not that the bus is down.
 3. **Each seat's MCP log (on the host).** Claude Code writes the shim's stderr to `~/Library/Caches/claude-cli-nodejs/<cwd-slug>/mcp-logs-director/<timestamp>.jsonl` as `{"error":"Server stderr: director-mcp: ..."}`. Two lines decide the recovery: a pass-file line such as `DIRECTOR_NATS_PASS_FILE .../marvel-tokens-<tag>/<hash>.pass: no such file or directory` (needs a shift, see 2b), or a closed or refused connection (reconnect, see 2a).
 4. **marvel daemon events (on the host).**
-   - `heartbeat.refused` with cause `no-token` means the seat's token file is gone, not that the bus is down. Cause `stale-token` means an orphan from an earlier daemon is still sending heartbeats (marvel `internal/daemon/daemon.go:2297-2321`).
+   - `heartbeat.refused` with cause `no-token` means the seat's token file is gone, not that the bus is down. `heartbeat.stale` means an orphan from an earlier daemon is still sending heartbeats; a marvel built before d51d7c0e shows that case as `heartbeat.refused` with the message `token does not match the session claimed`. `heartbeat.revoked` means the token being presented was revoked (marvel `internal/daemon/daemon.go:2464-2502` at d51d7c0e).
    - `bus.stopped` and `bus.leaf.down` cover the broker and the leaf to the hub.
    - A session whose harness state reads `uncovered` or `other` may be sitting on a prompt (see 2c).
 
