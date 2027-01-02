@@ -77,9 +77,9 @@ account low-1 acct-low; account high-1 acct-high; account split-1 acct-split
 readings local "acct-low 20 $DAY $W" "acct-low 30 $NEWEST $W" "acct-low 99 $NEWEST $W five_hour" \
   "acct-high 55 $DAY $W" "acct-high 80 $NEWEST $W" "acct-split 58 $DAY $W" "acct-split 60 $NEWEST $W"
 out="$root/paces.md"; render "$out"
-exact "both paces under 80: pull work forward" "\`low-1\` 30% used, 64% of week gone. Ends about 47% at average pace, 54% at the last day's pace. Resets Sun 01:00 CET. Pull waiting work forward." "$out"
-exact "both paces over 100: work can move, to the account with room" "\`high-1\` 80% used, 64% of week gone. Ends about 126% at average pace, 141% at the last day's pace. Resets Sun 01:00 CET. Work can move: reviews and research to \`low-1\` first, then per-token seats; builds in flight stay." "$out"
-exact "paces that do not agree: figures and no advice" "\`split-1\` 60% used, 64% of week gone. Ends about 94% at average pace, 65% at the last day's pace. Resets Sun 01:00 CET." "$out"
+exact "both paces under 80: pull work forward" "\`low-1\` 30% used, 64% of week gone. Ends about 47% at average pace, 54% at the last day's pace. Resets Sun 01:00 CET. Read Thu 12:00 CET. Pull waiting work forward." "$out"
+exact "both paces over 100: work can move, to the account with room" "\`high-1\` 80% used, 64% of week gone. Ends about 126% at average pace, 141% at the last day's pace. Resets Sun 01:00 CET. Read Thu 12:00 CET. Work can move: reviews and research to \`low-1\` first, then per-token seats; builds in flight stay." "$out"
+exact "paces that do not agree: figures and no advice" "\`split-1\` 60% used, 64% of week gone. Ends about 94% at average pace, 65% at the last day's pace. Resets Sun 01:00 CET. Read Thu 12:00 CET." "$out"
 has "the section has its heading" "## Weekly quota" "$out"
 hasnt "marvel's account key, a path, is not printed" "/h/acct" "$out"
 if awk '/^## Weekly quota$/{q=NR} /^## Features$/{f=NR} END{exit !(q && f && q<f)}' "$out"; then ok "the section comes before Features"; else bad "the section comes before Features"; fi
@@ -96,8 +96,8 @@ fresh young
 account young-1 acct-young; account gap-1 acct-gap
 readings local "acct-young 5 $NEWEST 2026-11-19T00:00:00Z" "acct-gap 20 2026-11-09T11:00:00Z $W" "acct-gap 30 $NEWEST $W"
 out="$root/young.md"; render "$out"
-exact "a week under a day old: average pace only, no advice" "\`young-1\` 5% used, 7% of week gone. Ends about 76% at average pace; no last-day pace (week under a day old). Resets Thu 01:00 CET." "$out"
-exact "no reading from about a day ago: average pace only, no advice" "\`gap-1\` 30% used, 64% of week gone. Ends about 47% at average pace; no last-day pace (no reading from about a day ago). Resets Sun 01:00 CET." "$out"
+exact "a week under a day old: average pace only, no advice" "\`young-1\` 5% used, 7% of week gone. Ends about 76% at average pace; no last-day pace (week under a day old). Resets Thu 01:00 CET. Read Thu 12:00 CET." "$out"
+exact "no reading from about a day ago: average pace only, no advice" "\`gap-1\` 30% used, 64% of week gone. Ends about 47% at average pace; no last-day pace (no reading from about a day ago). Resets Sun 01:00 CET. Read Thu 12:00 CET." "$out"
 
 # --- old or missing readings are said, never shown as current ------------------------------------
 fresh old
@@ -127,7 +127,7 @@ readings local "acct-here 30 $NEWEST $W"
 : >"$DIRECTOR_STATE/fake-slow.slow"
 echo 'not json' >"$DIRECTOR_STATE/fake-junk.json"
 out="$root/dead.md"; started=$SECONDS; render "$out"; took=$((SECONDS - started))
-has "a forecast from what answered, and the silent cluster named" "Resets Sun 01:00 CET. (gone not reached)" "$out"
+has "a forecast from what answered, and the silent cluster named" "Resets Sun 01:00 CET. Read Thu 12:00 CET. (gone not reached)" "$out"
 exact "a cluster that fails is said" "\`lost-1\`: gone not reached" "$out"
 exact "a cluster that hangs is said" "\`slow-1\`: slow not reached" "$out"
 exact "an unreadable answer is said" "\`junk-1\`: junk not reached" "$out"
@@ -143,6 +143,28 @@ fresh noprogram
 account host-1 acct-here
 out="$root/noprogram.md"; DIRECTOR_MARVEL="$root/none" render "$out"
 exact "no marvel program reads as not reached" "\`host-1\`: this host not reached" "$out"
+
+# --- a reading that cannot be trusted ------------------------------------------------------------
+fresh twice
+account amb-1 acct-am
+readings local "acct-am1 20 $DAY $W" "acct-am2 80 $NEWEST $W"
+out="$root/amb.md"; render "$out"
+exact "a match that fits two accounts gives no forecast" "\`amb-1\`: the match in forecast.toml fits more than one account; no forecast" "$out"
+hasnt "and neither key is printed" "/h/acct" "$out"
+
+fresh future
+account near-1 acct-near; account far-1 acct-far
+readings local "acct-near 30 2026-11-12T12:05:00Z $W" "acct-far 30 2026-11-12T12:06:00Z $W"
+out="$root/future.md"; render "$out"
+has "a reading five minutes ahead of the page's clock still counts" "\`near-1\` 30% used" "$out"
+exact "a reading further ahead gives no forecast" "\`far-1\`: the last reading has a time in the future; no forecast" "$out"
+
+fresh same
+account dup-1 acct-one; account dup-1 acct-two
+readings local "acct-one 20 $NEWEST $W" "acct-two 30 $NEWEST $W"
+out="$root/same.md"; render "$out"
+exact "the same id twice is a settings file that is not read" "not read: forecast.toml" "$out"
+hasnt "and gives no line for it" "dup-1" "$out"
 
 # --- the settings file ----------------------------------------------------------------------------
 fresh absent
