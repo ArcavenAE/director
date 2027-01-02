@@ -4118,10 +4118,13 @@ def status_followups(t_now):
 #   [[account.source]]
 #   match = "..."              # part of marvel's account key; the key itself is never shown
 #   cluster = "second"         # left out: this host's daemon
+# A match must fit one account key per source, over the last week's readings. Where a key holds a
+# path, an account that moves to another key in that week fits twice until the old readings age out.
 FORECAST = os.path.join(STATE, "forecast.toml")
 MARVEL_TIMEOUT = 5  # seconds for each cluster, asked side by side
 WEEK = datetime.timedelta(days=7)
 STALE_AFTER = datetime.timedelta(hours=2)
+CLOCK_SLACK = datetime.timedelta(minutes=5)  # how far ahead of the page a reading may be timed
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 
 
@@ -4142,6 +4145,8 @@ def forecast_accounts():
             names = [entry["id"]] + [c for c, _ in sources if c]
             if not sources or not all(NAME.match(n) for n in names) or not all(m and isinstance(m, str) for _, m in sources):
                 raise ValueError("an account needs an id and a source with a match")
+            if any(entry["id"] == ident for ident, _ in found):
+                raise ValueError("an id is listed twice")
             found.append((entry["id"], sources))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None, "not read: forecast.toml"
@@ -4158,6 +4163,12 @@ def account_readings(cluster):
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     return found if isinstance(found, list) else None
+
+
+def fits_two(found, match):
+    """Whether match fits more than one account key among the seven-day readings."""
+    return len({str(r.get("account")) for r in found
+                if isinstance(r, dict) and r.get("window") == "seven_day" and match in str(r.get("account"))}) > 1
 
 
 def weekly_readings(found, match):
@@ -4178,6 +4189,8 @@ def quota_figures(ident, rows, missed, t):
     at, used, reset = max(rows, default=(None, None, None))
     if at is None or reset <= t or not reset - WEEK < at < reset:
         return f"`{ident}`: no reading since the reset{gone}", None
+    if at > t + CLOCK_SLACK:
+        return f"`{ident}`: the last reading has a time in the future; no forecast{gone}", None
     if t - at > STALE_AFTER:
         hours = int((t - at).total_seconds() // 3600)
         return (f"`{ident}`: last read {used:.0f}% at {local_time(at, '%a %H:%M %Z')}, {hours} h ago; "
@@ -4195,7 +4208,7 @@ def quota_figures(ident, rows, missed, t):
         day = round(used + max(0, used - older[1]) * ((reset - at) / (at - older[0])))
     pace = f"; no last-day pace ({why})" if why else f", {day}% at the last day's pace"
     line = (f"`{ident}` {used:.0f}% used, {round(100 * (elapsed / WEEK))}% of week gone. Ends about {average}% at "
-            f"average pace{pace}. Resets {local_time(reset, '%a %H:%M %Z')}.{gone}")
+            f"average pace{pace}. Resets {local_time(reset, '%a %H:%M %Z')}. Read {local_time(at, '%a %H:%M %Z')}.{gone}")
     return line, None if day is None else (average, day)
 
 
@@ -4207,6 +4220,9 @@ def quota_lines(accounts, t):
     for ident, sources in accounts:
         rows = [r for c, m in sources if answers[c] is not None for r in weekly_readings(answers[c], m)]
         missed = sorted({c or "this host" for c, _ in sources if answers[c] is None})
+        if any(answers[c] is not None and fits_two(answers[c], m) for c, m in sources):
+            figures.append((ident, f"`{ident}`: the match in forecast.toml fits more than one account; no forecast", None))
+            continue
         figures.append((ident,) + quota_figures(ident, rows, missed, t))
     # Advice only when both paces agree; room is an account that both paces put under 80.
     room = [ident for ident, _, ends in figures if ends and max(ends) < 80]
