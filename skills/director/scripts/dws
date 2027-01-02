@@ -4181,6 +4181,16 @@ def weekly_readings(found, match):
             yield at, used, reset
 
 
+def fell(rows):
+    """Whether the percent used falls by more than two points anywhere along these readings."""
+    high = 0
+    for _, used, _ in sorted(rows):
+        if high - used > 2:
+            return True
+        high = max(high, used)
+    return False
+
+
 def quota_figures(ident, rows, missed, t):
     """(the line, (end at average pace, end at the last day's pace) or None when both are not known)."""
     gone = f" ({', '.join(missed)} not reached)" if missed else ""
@@ -4198,12 +4208,15 @@ def quota_figures(ident, rows, missed, t):
     elapsed = at - (reset - WEEK)
     average, day, why = round(used * (WEEK / elapsed)), None, ""
     # The last day's pace runs from the newest reading of this week that is 24 to 30 hours older.
-    older = max((r for r in rows if abs(r[2] - reset) < datetime.timedelta(hours=1)
-                 and datetime.timedelta(hours=24) <= at - r[0] <= datetime.timedelta(hours=30)), default=None)
+    week = [r for r in rows if abs(r[2] - reset) < datetime.timedelta(hours=1)]
+    older = max((r for r in week if datetime.timedelta(hours=24) <= at - r[0] <= datetime.timedelta(hours=30)),
+                default=None)
     if elapsed < datetime.timedelta(hours=24):
         why = "week under a day old"
     elif older is None:
         why = "no reading from about a day ago"
+    elif fell([r for r in week if older[0] <= r[0] <= at]):
+        why = "percent used fell"
     else:
         day = round(used + max(0, used - older[1]) * ((reset - at) / (at - older[0])))
     pace = f"; no last-day pace ({why})" if why else f", {day}% at the last day's pace"
