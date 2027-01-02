@@ -71,57 +71,45 @@ unset rather than writing to a stray path.
 curl -s http://127.0.0.1:8222/varz | head -3     # it answers
 ```
 
-The broker is reversible: kill the process and remove `~/.director/nats`.
-
-### Keep it running across logins (macOS)
-
-A broker started with `&` ends with its terminal and does not come back after
-a reboot. To have launchd start it at login, give a user launch agent the
-script, not `nats-server`: launchd starts the agent with no shell environment,
-so a `ProgramArguments` copied from `ps` (which shows only what the script
-`exec`s) fails on every start with `variable reference for
-'DIRECTOR_PHASE0_STORE' ... can not be found`, and launchd restarts it every
-`ThrottleInterval` seconds without ever reporting the job as failed.
-
-Save as `~/Library/LaunchAgents/<your.label>.director-bus.plist`, with absolute
-paths (launchd does not expand `~`):
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key><string>your.label.director-bus</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>/bin/bash</string>
-        <string>/ABSOLUTE/PATH/TO/director/probe/nats-phase-0/start.sh</string>
-    </array>
-    <key>RunAtLoad</key><true/>
-    <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-    <key>ThrottleInterval</key><integer>30</integer>
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>HOME</key><string>/Users/YOU</string>
-        <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
-    </dict>
-    <key>StandardErrorPath</key><string>/Users/YOU/.director/launchd-logs/director-bus.err.log</string>
-</dict>
-</plist>
-```
-
-`PATH` must reach `nats-server` and `jq` (the script provisions the inbox
-stream with them). Load it and check that it runs, not only that it loaded:
+The broker is reversible: stop it and remove `~/.director/nats`. To stop a
+broker you started by hand with this script (sessions on it lose the bus until
+one answers again), first look at the process its PID file names:
 
 ```sh
-mkdir -p ~/.director/launchd-logs
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/your.label.director-bus.plist
-launchctl print gui/$(id -u)/your.label.director-bus | grep -E 'state =|last exit'   # state = running
-curl -s http://127.0.0.1:8222/varz | head -3
+f="${DIRECTOR_PHASE0_HOME:-$HOME/.director/nats}/nats-server.pid"
+pid="$(cat "$f")"
+[[ "$f" == /* ]] && ps -ww -o pid=,command= -p "$pid" | grep -F -- "--pid $f"
 ```
 
-A job that reads `state = spawn scheduled` with a nonzero `last exit code` is
-failing at start; its reason is in the error log.
+If that prints a `nats-server` started with this file, stop it, in the same
+shell:
+
+```sh
+kill "$pid"
+```
+
+If it prints nothing or something else, do not. The PID file stays behind after
+a stop or a crash, and nothing prints when `DIRECTOR_PHASE0_HOME` is relative.
+If it prints nothing, check with the `curl` command above. If that still
+answers, another broker is running, or this one was started with another home,
+or its PID file was replaced by a second `start.sh`.
+
+### After a reboot
+
+A broker started with `&` keeps running after its terminal closes, but it does
+not come back after a reboot. After a reboot, start it again:
+
+```sh
+probe/nats-phase-0/start.sh &
+```
+
+The JetStream store stays on disk under `DIRECTOR_PHASE0_HOME`.
+
+If you run marvel, it can run the broker as a managed service that the daemon
+starts and supervises ([section 9](#9-run-it-under-marvel)). That broker
+requires a credential. marvel sets one for each session it spawns, and a
+session you start by hand needs its own, so it does not drop in for the
+anonymous broker above. The daemon has to be started again after a reboot.
 
 ## 2. Provision the streams and the presence bucket
 
@@ -517,7 +505,8 @@ streams or accounts (the two-tier design, R-86).
 ## 9. Run it under marvel
 
 Everything above is what marvel does for you when a cluster declares a
-managed bus. In `~/.marvel/config.yaml`:
+managed bus. [Stop a hand-started broker](#1-start-the-broker) first, because both
+listen on port 4222. In `~/.marvel/config.yaml`:
 
 ```yaml
 clusters:

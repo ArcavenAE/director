@@ -307,6 +307,9 @@ jobs:
             exit 1
           fi
 
+      - name: Run the guide's stop command against scratch brokers
+        run: bash probe/nats-phase-0/verify-stop-command.sh
+
   install-verifiers:
     name: Install and release verifiers (scratch only)
     # First run is the first run: these nine were tried and six pass; they were chosen by reading each header ("touches only a temp
