@@ -149,7 +149,7 @@ writes nothing.
 The actor is a claim, not an identity: the writer table is an allowlist over
 --actor, and a caller that passes --actor refresh is believed (section 6).
 """
-import argparse, datetime, fcntl, hashlib, html as htmlmod, json, os, re, subprocess, sys, tempfile, time, unicodedata
+import argparse, concurrent.futures, datetime, fcntl, hashlib, html as htmlmod, json, os, re, subprocess, sys, tempfile, time, unicodedata
 
 HOME = os.path.expanduser("~")
 STATE = os.environ.get("DIRECTOR_STATE") or f"{HOME}/.director/state"
@@ -4111,6 +4111,133 @@ def status_followups(t_now):
     return blocks
 
 
+# The weekly quota section: one line for each account in forecast.toml, from the readings marvel holds.
+# It informs and blocks nothing. The file is the user's own:
+#   [[account]]
+#   id = "a1"                  # the name the page shows
+#   [[account.source]]
+#   match = "..."              # part of marvel's account key; the key itself is never shown
+#   cluster = "second"         # left out: this host's daemon
+FORECAST = os.path.join(STATE, "forecast.toml")
+MARVEL_TIMEOUT = 5  # seconds for each cluster, asked side by side
+WEEK = datetime.timedelta(days=7)
+STALE_AFTER = datetime.timedelta(hours=2)
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+
+
+def forecast_accounts():
+    """([(id, [(cluster, match)])], None), or (None, why the file was not read). No file, no accounts."""
+    if not os.path.lexists(FORECAST):
+        return [], None
+    try:
+        import tomllib
+    except ImportError:
+        return None, "not read: forecast.toml (needs Python 3.11 or newer)"
+    try:
+        with open(FORECAST, "rb") as f:
+            data = tomllib.load(f)
+        found = []
+        for entry in data["account"]:
+            sources = [(s.get("cluster") or "", s["match"]) for s in entry["source"]]
+            names = [entry["id"]] + [c for c, _ in sources if c]
+            if not sources or not all(NAME.match(n) for n in names) or not all(m and isinstance(m, str) for _, m in sources):
+                raise ValueError("an account needs an id and a source with a match")
+            found.append((entry["id"], sources))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None, "not read: forecast.toml"
+    return found, None
+
+
+def account_readings(cluster):
+    """The readings one marvel daemon holds from the last week, or None when it did not answer."""
+    cmd = [os.environ.get("DIRECTOR_MARVEL") or "marvel"] + (["--cluster", cluster] if cluster else [])
+    try:
+        out = subprocess.run(cmd + ["get", "account-readings", "--since", "168h", "-o", "json"], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=MARVEL_TIMEOUT)
+        found = json.loads(out.stdout) if out.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return found if isinstance(found, list) else None
+
+
+def weekly_readings(found, match):
+    """(at, percent used, reset) for the seven-day readings of the accounts whose key holds match."""
+    for r in found:
+        if not isinstance(r, dict) or r.get("window") != "seven_day" or match not in str(r.get("account")):
+            continue
+        at, reset, used = instant(r.get("at")), instant(r.get("resets_at")), r.get("used_percent")
+        if at and reset and isinstance(used, (int, float)):
+            yield at, used, reset
+
+
+def quota_figures(ident, rows, missed, t):
+    """(the line, (end at average pace, end at the last day's pace) or None when both are not known)."""
+    gone = f" ({', '.join(missed)} not reached)" if missed else ""
+    if not rows and missed:
+        return f"`{ident}`: {', '.join(missed)} not reached", None
+    at, used, reset = max(rows, default=(None, None, None))
+    if at is None or reset <= t or not reset - WEEK < at < reset:
+        return f"`{ident}`: no reading since the reset{gone}", None
+    if t - at > STALE_AFTER:
+        hours = int((t - at).total_seconds() // 3600)
+        return (f"`{ident}`: last read {used:.0f}% at {local_time(at, '%a %H:%M %Z')}, {hours} h ago; "
+                f"no forecast{gone}"), None
+    elapsed = at - (reset - WEEK)
+    average, day, why = round(used * (WEEK / elapsed)), None, ""
+    # The last day's pace runs from the newest reading of this week that is 24 to 30 hours older.
+    older = max((r for r in rows if abs(r[2] - reset) < datetime.timedelta(hours=1)
+                 and datetime.timedelta(hours=24) <= at - r[0] <= datetime.timedelta(hours=30)), default=None)
+    if elapsed < datetime.timedelta(hours=24):
+        why = "week under a day old"
+    elif older is None:
+        why = "no reading from about a day ago"
+    else:
+        day = round(used + max(0, used - older[1]) * ((reset - at) / (at - older[0])))
+    pace = f"; no last-day pace ({why})" if why else f", {day}% at the last day's pace"
+    line = (f"`{ident}` {used:.0f}% used, {round(100 * (elapsed / WEEK))}% of week gone. Ends about {average}% at "
+            f"average pace{pace}. Resets {local_time(reset, '%a %H:%M %Z')}.{gone}")
+    return line, None if day is None else (average, day)
+
+
+def quota_lines(accounts, t):
+    clusters = sorted({c for _, sources in accounts for c, _ in sources})
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(clusters)) as pool:
+        answers = dict(zip(clusters, pool.map(account_readings, clusters)))
+    figures = []
+    for ident, sources in accounts:
+        rows = [r for c, m in sources if answers[c] is not None for r in weekly_readings(answers[c], m)]
+        missed = sorted({c or "this host" for c, _ in sources if answers[c] is None})
+        figures.append((ident,) + quota_figures(ident, rows, missed, t))
+    # Advice only when both paces agree; room is an account that both paces put under 80.
+    room = [ident for ident, _, ends in figures if ends and max(ends) < 80]
+    lines = []
+    for ident, line, ends in figures:
+        if ends and max(ends) < 80:
+            line += " Pull waiting work forward."
+        elif ends and min(ends) > 100:
+            to = ", ".join(f"`{i}`" for i in room)
+            line += (f" Work can move: reviews and research to {to} first, then per-token seats;" if to else
+                     " Work can move: no other account has room by both paces, so reviews and research go to per-token seats;")
+            line += " builds in flight stay."
+        lines.append(line)
+    return lines
+
+
+def status_quota(t_now):
+    """The page's blocks for the section; nothing without a settings file. It never stops the page."""
+    try:
+        accounts, why = forecast_accounts()
+        if why:
+            lines = [why]
+        elif accounts:
+            lines = quota_lines(accounts, instant(t_now))
+        else:
+            return []
+    except Exception as err:  # a diagnostic section: the rest of the page matters more
+        lines = [f"not read: weekly quota ({type(err).__name__})"]
+    return [["## Weekly quota"]] + [[line] for line in lines]
+
+
 def status_page_text():
     t_now = now()
     rows, torn = fold()
@@ -4224,7 +4351,7 @@ def status_page_text():
             f"<!-- made: {t_now} -->"],
            [f"Features in progress: {in_progress}. Recorded decisions waiting: {waiting}."]]
     out += [[alert]] if alert else []
-    out += [["## Waiting for you"]] + blocks + status_followups(t_now) + [["## Features"]]
+    out += [["## Waiting for you"]] + blocks + status_followups(t_now) + status_quota(t_now) + [["## Features"]]
     if not os.path.isfile(LEDGER):
         out.append(["not read: the workstream ledger"])
     if stray:
