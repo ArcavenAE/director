@@ -166,6 +166,15 @@ out="$root/same.md"; render "$out"
 exact "the same id twice is a settings file that is not read" "not read: forecast.toml" "$out"
 hasnt "and gives no line for it" "dup-1" "$out"
 
+# --- a fall in the percent used ------------------------------------------------------------------
+fresh fell
+account fell-1 acct-fell; account dip-1 acct-dip
+readings local "acct-fell 80 $DAY $W" "acct-fell 0 2026-11-11T15:00:00Z $W" "acct-fell 30 $NEWEST $W" \
+  "acct-dip 20 $DAY $W" "acct-dip 19 2026-11-11T15:00:00Z $W" "acct-dip 30 $NEWEST $W"
+out="$root/fell.md"; render "$out"
+exact "a fall in the percent used gives no last-day pace and no advice" "\`fell-1\` 30% used, 64% of week gone. Ends about 47% at average pace; no last-day pace (percent used fell). Resets Sun 01:00 CET. Read Thu 12:00 CET." "$out"
+exact "a fall of one point changes nothing" "\`dip-1\` 30% used, 64% of week gone. Ends about 47% at average pace, 54% at the last day's pace. Resets Sun 01:00 CET. Read Thu 12:00 CET. Pull waiting work forward." "$out"
+
 # --- the settings file ----------------------------------------------------------------------------
 fresh absent
 out="$root/absent.md"; render "$out"
